@@ -82,7 +82,7 @@ def main() -> None:
     run([compiler, "/nologo", "/LD", "/MT", "/EHsc", "/std:c++17", "/utf-8", "/O2", "/Brepro", source,
          "/link", "/MACHINE:X64", "/INCREMENTAL:NO", "/OUT:" + str(output), "WebView2LoaderStatic.lib",
          "user32.lib", "ole32.lib", "version.lib", "advapi32.lib", "shell32.lib", "shlwapi.lib"], build, env)
-    manifest = {"abi": 7, "architecture": "x64", "sdkVersion": VERSION, "sdkUrl": SDK_URL,
+    manifest = {"abi": 8, "architecture": "x64", "sdkVersion": VERSION, "sdkUrl": SDK_URL,
                 "sdkSha256": SDK_SHA256, "compiler": str(compiler), "windowsSdk": sdk_version,
                 "runtime": "Evergreen; static WebView2 loader and MSVC CRT", "dllSha256": digest(output),
                 "sourceSha256": digest(source), "buildScriptSha256": digest(Path(__file__))}
@@ -95,7 +95,8 @@ def main() -> None:
                               ("abi2", ["/DOLD_ABI"]), ("abi3", ["/DABI3"]),
                               ("abi4", ["/DABI4"]), ("abi5", ["/DABI5"]),
                               ("abi6", ["/DABI6"]),
-                              ("abi7-incomplete", ["/DCURRENT_ABI"]),
+                              ("abi7", ["/DABI7"]),
+                              ("abi8-incomplete", ["/DCURRENT_ABI"]),
                               ("runtime-missing/mihon-source-browser", ["/DMISSING_RUNTIME"])):
             target = fixtures / f"{name}.dll"
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -152,6 +153,7 @@ def main() -> None:
         manifest["testFixtures"]["initializationSourceSha256"] = digest(initialization_fixture)
         manifest["testFixtures"]["networkFaultSourceSha256"] = digest(network_fixture)
         manifest["testFixtures"]["dialogSourceSha256"] = digest(source.parent / "test/dialog_fixture.cpp")
+        manifest["testFixtures"]["historySourceSha256"] = digest(source.parent / "test/history_fixture.cpp")
     output.with_suffix(".build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(extracted / "LICENSE.txt", output.parent / "WebView2-LICENSE.txt")
     print(f"Source browser DLL: {output}", flush=True)

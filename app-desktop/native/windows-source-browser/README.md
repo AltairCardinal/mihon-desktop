@@ -1,6 +1,6 @@
 # Windows 图源浏览器原生 port（验收状态见 roadmap）
 
-此目录是由 `WindowsSourceBrowserHost` 经现有 JNA 消费的 Windows x64 C ABI，测试宿主已使用真实 WebView2。当前没有作品/图源页面入口或默认打包接线；不表示用户已经能够使用内置浏览器。宿主冻结、恢复机制和完整 Cookie 能力的实际状态统一见 roadmap，SB-03 接线须满足其前置，不能将 native profile 枚举结果直接当作任意图源的完整会话提交。
+此目录是由 `WindowsSourceBrowserHost` 经现有 JNA 消费的 Windows x64 C ABI，测试宿主已使用真实 WebView2。仓库已有页面入口/controller 的 production 接线，默认打包与完整用户验收仍按 roadmap 单独收口；本文不作发布可用性声明。宿主冻结、恢复机制和完整 Cookie 能力的实际状态统一见 roadmap，SB-03 接线须满足其前置，不能将 native profile 枚举结果直接当作任意图源的完整会话提交。
 
 ## 构建与来源
 
@@ -21,7 +21,7 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 ## ABI 与所有权
 
-- `sb_abi`：`70064` 表示 ABI 7/x64；新增固定 `sb_open_context` 初始化 UA、来源头授权 origin 与代理路由，保留固定 Cookie CDP 命令和焦点意图票据；拒绝 ABI 1–6。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
+- `sb_abi`：`80064` 表示 ABI 8/x64；新增固定网页历史命令与历史事件序号，保留 `sb_open_context`、Cookie CDP 命令和焦点意图票据；拒绝 ABI 1–7。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
 
 `sb_open_context` 只接收有界 UA、最多 64 个 origin、最多 64 个头（UTF-8 合计 64 KiB）和固定路由 token，不接收任意 Chromium 参数。Direct 强制不使用代理；HTTP 代理固定包含 loopback 不绕过策略；System 使用 WebView2 系统代理，仅供上层已经核实的默认系统路由。Settings2 UA 同时作用于网络与脚本。所有资源类型通过 WebResourceRequested 按 exact scheme/host/port 授权来源头；跨 origin 只移除值仍与来源配置相等的继承头，保留其它独立 SSO 值。处理失败以本地 403 封闭，不记录头或 URL。原 `sb_open` 仍保留无配置的低层兼容路径。配置是本次 owner 的冻结快照；上层负责在来源或路由失效时停止该会话，不借 native 回调读取 JVM 可变配置。
 
@@ -48,9 +48,17 @@ JVM `navigate` 的有限 `isCurrent` 准入回调在实际 IO/Host monitor 内�
 
 每次登记产生独立 lease，即使重用同一个 port 对象，旧 lease 的重复 close 也不能撤销新登记。`DesktopCookieProjectionPort.withLease` 把准入谓词传到真正的 native 执行点：在 IO/Host monitor 排队后、首次读写前复核，并在能力验证和枚举结束、首次用户 Cookie mutation 前再次复核，不能只在协程调度前或 COM 返回后检查。谓词只读 Atomic/volatile 状态，不取工作流、Jar 或文件锁，不调用 COM。该检查后已准入的有限批次可继续完成；同一 Host 后续批次由 monitor 排序。关闭/替换登记后尚未准入的旧批次零写入，投影完成后仍复核 resolver identity，旧结果不能解除新 owner 的屏障。
 
+## 网页历史与返回
+
+固定 `sb_call` 操作 8 不接收 URL 或脚本；在同一 STA 动作中查询 CanGoBack，存在历史时调用实际 GoBack，并返回该动作前的 HistoryChanged/文档导航基线。Host 的 `goBack` 返回 false 仅表示实际没有网页历史，不关闭引擎；Session 此时进入原有返回链，执行 capture/apply 或 Prepared 提交并等待结果，再关闭 native。历史操作失败不会伪装成历史为空并导入。
+
+原生 Alt+Left 消费标准 KEY_DOWN/SYSTEM_KEY_DOWN 的 Alt context bit，仅接受没有 Ctrl/Shift/Windows 附加修饰键的组合；新物理按键才递增 `backRequestedSerial`，WasKeyDown repeats 不再发请求；更高层默认脚本弹窗存在时不退回应用。Session 与工具栏均使用 `backOrReturn`，公开 `historyNavigating` 反映有限异步操作。完成依据真实 HistoryChanged 序号或文档完成计数，不能要求 fragment/pushState 一定产生 NavigationCompleted；focus 元数据通过 StateFlow CAS 合并，避免覆盖并发历史状态。Escape 继续沿原分层返回语义。事件注册/解绑遵循原 STA/弱 owner 所有权，不引入系统键盘 hook。
+
+`WindowsSourceBrowserHistoryNativeTest` 使用真实本地网页、pageshow/popstate、实际 native GoBack 与真实 capture/apply，证明有历史先回网页、无历史才提交返回，并验证同文档历史能及时完成。test-only `history_fixture.cpp` 把标准 Alt+Left COM args 送入已注册 production handler，并用固定带 userGesture 的 Runtime.evaluate 建立 pushState 前置；没有任意脚本参数，也不产生桌面键盘输入。该前置避免把 Chromium 对无用户激活自动历史的跳过策略当作产品 GoBack 故障。隐藏测试不替代可见 Alt+Left 实机验收。API 边界见 [Microsoft navigation events](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/navigation-events) 与 [Chromium history intervention](https://chromium.googlesource.com/chromium/src/+/refs/heads/lkgr/docs/history_manipulation_intervention.md)。
+
 ## 组合宿主的原生契约
 
-`WindowsSourceBrowserSession`/`DesktopSourceBrowserWindow` 使用真实 ComposeWindow 与 SwingPanel Canvas 消费此 port；尚无图源/作品页面入口，也没有通用会话提交接线。组合 owner **必须以 `open(visible=false)` 创建 host**，原生 HWND 只作隐藏 STA/lifecycle anchor；`attachTo` 不自动隐藏既有可见 owned-window。宿主形态与实际输入验收状态统一见 roadmap §6，隐藏集成测试不能代替真实键源验收。
+`WindowsSourceBrowserSession`/`DesktopSourceBrowserWindow` 使用真实 ComposeWindow 与 SwingPanel Canvas 消费此 port；页面入口经单 profile controller 对接捕获/提交，整体进度及验收边界见 roadmap。组合 owner **必须以 `open(visible=false)` 创建 host**，原生 HWND 只作隐藏 STA/lifecycle anchor；`attachTo` 不自动隐藏既有可见 owned-window。宿主形态与实际输入验收状态统一见 roadmap §6，隐藏集成测试不能代替真实键源验收。
 
 `attachTo(parent: Pointer)` 在 IO 的同一 host monitor 内，等待 STA 校验现存同 PID HWND，再同步实际 GetClientRect、controller ParentWindow/Bounds/IsVisible 与 NotifyParentWindowPositionChanged。调用者负责提供真实 AWT peer 并保有它；同 parent 只同步，不重复 reparent。controller 可见性跟随 parent 的实际可见性及顶层未最小化状态，不强制隐藏页面预渲染。挂接后 anchor 的 WM_SIZE 不再覆盖 Canvas bounds。失败可能已完成部分 COM 更新，调用者须保留 owner 并执行 close/retry，不能先移除 Canvas。
 
@@ -76,7 +84,7 @@ ready 必须同时具有 CookieManager 且初始化 HRESULT 成功，必需事�
 
 已覆盖 HttpOnly、hostOnly、不同 path、session/明确 expiry、Secure 和 SameSite 的原生写入读回，过期删除及首个 HTTP 导航等待播种；`.source.test` 仅验证父域 Cookie 的原生元数据，不代表真实父域网络导航。受控枚举结果还经生产 jar/实际 HTTP 验证。覆盖 DLL 缺失、旧 ABI/缺 ABI/当前 ABI 缺必需导出、无效 owner、profile busy、实例隔离、初始化取消、等待 host 锁时取消导航、重复关闭和重开。兼容 DLL 是小型静态测试源，产物在 `build/windows-source-browser/test-fixtures`，由测试专用参数生成，不进入应用资源。
 
-真实本地 HTTPS 和父域跨 host 导航已通过下述隔离 TLS 夹具验证。真实站点、网络策略/代理和通用返回提交 UI 尚未接线；中文 Unicode 键入、本机 DPI/缩放、焦点、默认弹窗及宿主比较的分层证据统一见 roadmap §6，不扩大为实体 IME 或不同 DPI 显示器热迁移已验收；缺 Runtime 的真实环境尚未测。此前只读检查的两张既有 localhost 开发证书均为 UntrustedRoot，未访问其私钥或修改信任；后续测试改用全新 build 目录临时证书，不改变生产 TLS 策略。
+真实本地 HTTPS 和父域跨 host 导航已通过下述隔离 TLS 夹具验证。冻结网络上下文与通用返回提交已有 production 接线及本地 focused 证据；真实站点和完整路由对照仍以 roadmap 缺口为准；中文 Unicode 键入、本机 DPI/缩放、焦点、默认弹窗及宿主比较的分层证据统一见 roadmap §6，不扩大为实体 IME 或不同 DPI 显示器热迁移已验收；缺 Runtime 的真实环境尚未测。此前只读检查的两张既有 localhost 开发证书均为 UntrustedRoot，未访问其私钥或修改信任；后续测试改用全新 build 目录临时证书，不改变生产 TLS 策略。
 
 最小十次开关检查已通过，完整资源指标验收仍为 NOT_RUN；宿主冻结与 SB-01 完成状态以 roadmap 为准。`WindowsSourceBrowserResourceNativeTest` 在测量前固定：2 次暖机；10 次测量；每次关闭后稳定 250ms，3 次间隔 50ms 的 JVM HANDLE 中位数；每次不超过基线+16，末次不超过基线+8，拒绝全程非递减且至少 8 次严格增长。每次本次 browser/捕获子进程须 5 秒内退出、当前 JVM 浏览器 HWND 数为 0、profile 锁可独占打开。不强制 GC、不自适应放宽阈值。这里只检查此 host 的所有权/句柄收尾，不代表内存、CPU/GPU、缓存、包体或完整 SB-16 基准。日志和累计证据见 roadmap §6。
 

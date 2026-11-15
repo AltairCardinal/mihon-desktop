@@ -80,6 +80,15 @@ sealed interface CookieApplyInspection {
  */
 interface CookieApplyStore {
     val status: StateFlow<CookieApplyStatus>
+    fun prepareClear(
+        operationId: String,
+        projectionId: String,
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain> = emptySet(),
+    ): CookieApplyPrepareResult = CookieApplyPrepareResult.Rejected(CookieRejection.NeedsAdapter)
+
     fun prepare(
         operationId: String,
         projectionId: String?,

@@ -1139,7 +1139,12 @@ internal suspend fun initUILayer(
         deviceConditionsOverride ?: mihon.desktop.platform.createDesktopDeviceConditions(),
     )
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val sourceBrowserController = mihon.desktop.platform.browser.DesktopSourceBrowserController(paths, networkHelper)
+    val sourceBrowserController = mihon.desktop.platform.browser.DesktopSourceBrowserController(
+        paths,
+        networkHelper,
+        registeredSources = { Injekt.get<SourceManager>().getOnlineSources() },
+        registeredSourceId = { Injekt.get<SourceManager>().getRegisteredSourceId(it) },
+    )
     val feedbackRuntime = mihon.desktop.feedback.DesktopFeedbackRuntime(
         mihon.desktop.feedback.createDesktopDiagnosticStore(paths, preferenceStore, applicationScope),
     )

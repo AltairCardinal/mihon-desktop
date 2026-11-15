@@ -124,3 +124,4 @@ extern "C" __declspec(dllexport) int sb_test_tls_remove() noexcept {
 #include "attachment_fixture.cpp"
 #include "focus_intent_fixture.cpp"
 #include "dialog_fixture.cpp"
+#include "history_fixture.cpp"

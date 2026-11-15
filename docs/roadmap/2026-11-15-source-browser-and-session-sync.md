@@ -4,7 +4,7 @@
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
-`active-task: SB-03`（IN_PROGRESS；入口、Prepared 提交、原生网络上下文及基础返回链已实现并取得 focused 证据；两类请求策略故障封闭已补验证，清站/历史、完整 UA 绑定与可见闭环尚未收口）。
+`active-task: SB-03`（IN_PROGRESS；入口、Prepared 提交、原生网络上下文及基础返回链已实现并取得 focused 证据；两类请求策略故障封闭、网页历史与本机 Cookie 清除已有 focused 证据；完整清站、UA 绑定与可见闭环尚未收口）。
 
 设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
 
@@ -445,3 +445,18 @@ python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261
 - 原范围格式：37 个受改 Kotlin 文件检查通过；Main11、DI Module7、Helper10、MangaDetailComponents17 合计45条旧 HEAD baseline 以规则/消息/对应行文本逐项比对，新增0，不为此整文件重排。后续故障补充的4个 Kotlin 文件在 `sb03-network-failure-commit-before-close-green-20261115` 限定检查通过；`git diff --check` 通过。
 - **新增安全收口已通过**：用户批准额外15–25分钟后，真实 COM 薄代理注入 SetHeader 与拒绝响应创建/安装失败，初次 `sb03-network-failclosed-red-20261115-xml` 两支各发出2个 HTTP 请求且 Host/Session 仍 Ready。首版 deferral→Close→Complete 仍各1请求；路径诊断确认 `/policy-1`、`/policy-2` 是原请求。仅 Close 后释放和 URI 读回后先 Close 再 Complete 也分别未满足零 HTTP，全部失败证据保留，不把读回或关闭成功当取消证明。最终只在固定 `about:blank` 修改并读回成功后，于仍有效的 request/controller 上完成 deferral，再排队受控 Close；未中和条目永不 Complete/释放，保 CleanupPending/STA/profile，不保证任意 COM 整体失联可恢复。`sb03-network-failure-commit-before-close-green-20261115` 的新故障类1项含两支，**两支真实 HTTP 均0、实际 GetDeferral/put_Uri 调用、Host 终态、真实 Window/Session 反馈、同 profile 重开全部通过**，0失败/错误/跳过。原有8项相关原生回归在 `sb03-network-failclosed-green-20261115-xml` 已通过，后续只改失败分支，复用其证据；与前述84项合计85个唯一平台/用例组合。GetDeferral 本身失败不属于此次两支实证。未实施目标部分者复核最终次序、owner/claim及主 Jar 门禁，必要修正轮已关闭；没有增加全量测试或体验验收。
 - **SB-03 保持未完成**：清除此站的确认/原子 epoch 与 native 清理、网页历史/无历史返回、完整请求期 UA 绑定、HTTPS/系统路由对照及可见作品→登录→返回闭环仍需逐项实施/验证。当前没有清站或历史空按钮，不能借暂不暴露而移除这些必做项。Mac/跨端仍属后续任务；本节不更新公共能力承诺，不等同用户验收。
+
+
+### SB-03 — 网页历史与本机 Cookie 清除（第二批，整项未完成）
+
+- 基线 `2abf7abbb59a222d58bcff458a2f0e22124672e5`，沿用同一隔离 worktree 与两个代理。历史/native、清除/Jar 分别由既有代理实施；主代理负责确认 UI、受管 HTTP 接线和高风险独审，历史实施者独审 UI/HTTP。本批跨 shared workflow、唯一 Jar、native owner、DI 和实际页面，超过8文件/400行属于同一清除生命周期的必要接线，不创建另一套会话权威。UI 固定验收先补 page-contracts 第二批，预算45–70分钟，无外部桌面输入。
+- 首红 `sb03-history-controls-red-20261115-xml` 真实 Window 缺 Back/清除入口，实际引擎 first/second 前置后 goBack=false、已注册 Alt-Left 未消费。后续 scene 的 IllegalStateException 是实际缺生产控件/绑定，不是编译或环境红；确认/取消/重复确认、工具栏纯 Alt-Left 与忙碌禁用均执行共用 production Body，独立 Canvas 留在真实 Window/native 测试。根与内容绑定同一 shortcut/latch，避免未聚焦工具栏时丢失 Escape 或双推进。
+- 历史最初自动 JS 跳页/无激活 pushState 的夹具没有取得 Session 回访/popstate，超时不当作完成事件缺失。改为实际 Host.navigate 和测试专用固定 userGesture=true 后，`sb03-clear-observation-history-focused2-20261115-xml` 确认真实 popstate 已到、navCount未增且后退仍占用；最小增加 HistoryChanged，以及同STA动作前基线。`sb03-clear-final-red-history-green-20261115-xml` 的 History3 已绿；后续只修独立 focus 更新与 busy 的CAS竞争、严格组合键边界。ABI8 固定 operation8，无任意协议/URL入口；原 Escape/默认网页弹窗保留。
+- 明确清 Cookie、不宣称整个站点登录态已撤销。确认固定原实例/Session/Source/action代次与 revision/epoch；取消无删除。先实际关闭旧 browser/process/profile，再开同 profile 隐藏无导航 Host；显式 clear 分支与 epoch/receipt同次耐久提交，复用原 journal/projection/finish，禁止空导入代替。父域/子域范围不扩大为删除 sibling hostOnly；相关源按真实登记提供有界标签。仅 Applied(committed=true) 和 native 收尾完成算成功；原 pending 按 operationId重试，已补偿且未提交的失败提供安全关闭，不清后来新登录，不执行旧请求恢复。
+- `sb03-clear-red-history-green-20261115-xml` 的 Clear3 取得真实 prepare/commit/native pending/写盘失败补偿缺失红；新 PreparedApply 构造传播曾在 `sb03-clear-observation-history-focused-20261115` 编译失败，所有测试未执行，不计行为证据。随后 Core 只剩无效公共后缀元数据未拒绝，以及新用例选择了CAS的Stale契约而非reconcile的EpochMismatch；前者最小修合法性，后者改调用真实reconcile验证旧快照拒收，不改旧CAS。
+- 真实受管 HTTP 暂停响应跨清除后恢复 Cookie 的红位于 `sb03-clear-red-history-green-20261115-xml`。复用 Call首票据和既有域清除代际；独审进一步要求无关站在途响应仍可保存，`sb03-clear-final-red-history-green-20261115-xml` 的新Core第6项明确取得全profile失效过宽红后才收窄。纯缓存重放在 `sb03-clear-observation-history-focused2-20261115-xml` 另取得真实旧 Set-Cookie复活红；新cacheReplay只拒相关旧缓存凭据，保响应体、无关站及真实网络304新头，不清全局缓存。
+- receipt仅新增可选非秘密clearHosts/clearedSequence。跨实例只在明确相邻一次清除证据下失效相关RAM session；不明多代/旧格式与仍存RAM进入Repair，保无关数据而不猜另一进程的session。每次受保护Cookie准入核对durable fence，不能只信进程内序列。Helper新增末尾默认null的真实Jar注入，仅用于有限写盘故障测试，默认DI仍同一生产Jar，不使用fake service结果代替补偿。
+- 最终独立按实际分组XML聚合 **106个不同用例，0失败/错误/跳过**：`sb03-history-clear-final-focused-20261115-xml` 的Core79（Clear6/Observation6/旧Jar四组件50/CommonTransaction17）、App11、Native16；其中History3/PolicyFailure1/UI4以 `sb03-modifiers-green-cache-observer-red-20261115-xml` 最终绿替换同类早期记录，HTTP3/Knowledge4以 `sb03-cookie-observer-final-green-20261116-xml` 最终7绿替换。不是106项在最后代码重新整批执行；未受后续局部分支修改影响的绿按规则复用。新CtrlAlt负例先取得实际Handled1红再最小排除；缺cacheHit监听器的真实cache-only分支另取得旧凭据复活红后，fallback无可信Frame按unproven来源处理，最终同HTTP3/Knowledge4通过。
+- 本轮19个受改Kotlin文件格式检查通过；另外DI7/Helper10合计17条旧HEAD基线，以rule/message/对应源行Counter核对新增0/消失0，不为此重排旧代码。首次Format不可自动修长行，原日志保留；只做机械排版后重复限定Check及受影响小范围，不重复106。末次纯文案将失败关闭标示改为“未完成”，避免在整体结果无法证明时声称从未改过Cookie；XML已只读解析核验，不改变资源ID/动作。`git diff --check`通过。架构/UI/HTTP/native由未实施目标部分者独审，必要修正已关闭；无额外审查代理。
+- 原命令保留各 `.gradle-coordinator/<key>.json`，唯一协调器offline/no-parallel/max-workers=2，所有本批应退出worker/launcher已按确切PID核销。未执行完整模块/仓库全量、Android新clear consumer、体验包或可见OS输入；Cookie清除的部分能力不作为SB-03退出或用户验收。
+- **SB-03 仍有必做项**：站点本地存储/IndexedDB/service worker及插件令牌的完整清站边界、完整请求期UA绑定、HTTPS/系统出口对照、可见作品→网页登录→返回闭环。Cookie清除或隐藏测试不替代这些要求；Mac/双端同步继续按后续任务执行，不更新公共能力承诺。

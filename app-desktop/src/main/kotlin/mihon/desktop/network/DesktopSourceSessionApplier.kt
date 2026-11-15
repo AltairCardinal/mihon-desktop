@@ -1,9 +1,11 @@
 package mihon.desktop.network
 
+import eu.kanade.tachiyomi.network.CookieApplyDomain
 import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookieApplyTransaction
 import eu.kanade.tachiyomi.network.CookieProjectionPort
 import eu.kanade.tachiyomi.network.CookieRejection
+import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.CookieSnapshot
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import java.io.File
@@ -53,7 +55,20 @@ class DesktopSourceSessionApplier(
         return transaction.apply(UUID.randomUUID().toString(), port.id, base, web, tryClaim)
     }
 
-    suspend fun retry(): CookieApplyResult = transaction.retry()
+    suspend fun retry(operationId: String? = null): CookieApplyResult = transaction.retry(operationId)
+
+    suspend fun clear(
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain> = emptySet(),
+        tryClaim: () -> Boolean = { true },
+        operationId: String = UUID.randomUUID().toString(),
+    ): CookieApplyResult {
+        if (!active) return CookieApplyResult.OwnerClosed
+        val port = projection.get() ?: return CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
+        return transaction.clear(operationId, port.id, scope, expectedRevision, expectedEpoch, nativeDomains, tryClaim)
+    }
     suspend fun recover(): CookieApplyResult = transaction.recover()
 
     override fun close() {

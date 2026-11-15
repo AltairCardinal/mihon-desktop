@@ -56,7 +56,55 @@ class CookieApplyTransaction(
         }
     }
 
-    suspend fun retry(): CookieApplyResult = owned { settle(null) }
+    suspend fun retry(operationId: String? = null): CookieApplyResult = owned { settle(operationId) }
+
+    suspend fun clear(
+        operationId: String,
+        projectionId: String,
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain> = emptySet(),
+        tryClaim: () -> Boolean = { true },
+    ): CookieApplyResult = owned {
+        if (!tryClaim()) return@owned CookieApplyResult.Cancelled
+        var record: CookieApplyRecord? = null
+        try {
+            when (
+                val prepared = store.prepareClear(
+                    operationId,
+                    projectionId,
+                    scope,
+                    expectedRevision,
+                    expectedEpoch,
+                    nativeDomains,
+                )
+            ) {
+                is CookieApplyPrepareResult.Prepared -> {
+                    record = prepared.record
+                    when (val committed = store.commit(prepared.record)) {
+                        is CookieApplyCommitResult.Committed -> settle(committed.record.operationId)
+                        is CookieApplyCommitResult.Rejected -> settle(
+                            operationId,
+                            CookieApplyResult.Rejected(committed.reason),
+                        )
+                        CookieApplyCommitResult.Stale -> settle(operationId, CookieApplyResult.Stale)
+                        CookieApplyCommitResult.StorageFailure -> settle(operationId, CookieApplyResult.StorageFailure)
+                        CookieApplyCommitResult.RepairRequired -> repair(prepared.record)
+                    }
+                }
+                is CookieApplyPrepareResult.Rejected -> CookieApplyResult.Rejected(prepared.reason)
+                is CookieApplyPrepareResult.Conflict -> CookieApplyResult.Conflict(prepared.keys)
+                CookieApplyPrepareResult.Busy -> CookieApplyResult.Busy
+                CookieApplyPrepareResult.StorageFailure -> CookieApplyResult.StorageFailure
+                CookieApplyPrepareResult.RepairRequired -> repair(
+                    (store.status.value as? CookieApplyStatus.RepairRequired)?.record,
+                )
+            }
+        } catch (_: Exception) {
+            repair(record)
+        }
+    }
 
     suspend fun recover(): CookieApplyResult = owned { settle(null) }
 

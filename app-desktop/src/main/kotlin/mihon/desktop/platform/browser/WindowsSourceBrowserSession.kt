@@ -14,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -64,6 +65,7 @@ class WindowsSourceBrowserSession private constructor(
         val focusExitSerial: Long = 0,
         val focusExitDirection: Int = 0,
         val openReason: WindowsSourceBrowserHost.Reason? = null,
+        val historyNavigating: Boolean = false,
     )
 
     val displayHost: String = target.host
@@ -72,6 +74,7 @@ class WindowsSourceBrowserSession private constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
     private val returnGate = AtomicBoolean()
+    private val backGate = AtomicBoolean()
     private val syncGate = AtomicBoolean()
     private val syncDirty = AtomicBoolean()
 
@@ -93,6 +96,7 @@ class WindowsSourceBrowserSession private constructor(
 
     @Volatile private var closeAttempt: CompletableDeferred<Unit>? = null
     private var observedNativeReturn = false
+    private var observedBackRequest = 0L
     private var returnPrepared = false
 
     class ClosePendingException(val session: WindowsSourceBrowserSession) :
@@ -136,6 +140,7 @@ class WindowsSourceBrowserSession private constructor(
                     }
                     val current = checkNotNull(host)
                     observedNativeReturn = false
+                    observedBackRequest = 0
                     returnPrepared = false
                     synchronizeCanvas(canvas)
                     prepareNavigation(current)
@@ -175,11 +180,19 @@ class WindowsSourceBrowserSession private constructor(
                                     observedNativeReturn = true
                                     returnToApp()
                                 }
-                                if (!returnGate.get() && mutableState.value.phase == Phase.Ready) {
-                                    mutableState.value = mutableState.value.copy(
-                                        focusExitSerial = native.focusExitSerial,
-                                        focusExitDirection = native.focusExitDirection,
-                                    )
+                                if (native.backRequestedSerial != observedBackRequest) {
+                                    observedBackRequest = native.backRequestedSerial
+                                    backOrReturn()
+                                }
+                                mutableState.update { currentState ->
+                                    if (!returnGate.get() && currentState.phase == Phase.Ready) {
+                                        currentState.copy(
+                                            focusExitSerial = native.focusExitSerial,
+                                            focusExitDirection = native.focusExitDirection,
+                                        )
+                                    } else {
+                                        currentState
+                                    }
                                 }
                                 delay(50)
                             }
@@ -208,6 +221,60 @@ class WindowsSourceBrowserSession private constructor(
                     throw cancelled
                 } catch (_: Exception) {
                     mutableState.value = State(Phase.Failed, Failure.Open)
+                }
+            }
+        }
+    }
+
+    /** Page history has priority; only its actual absence enters the existing capture/return path. */
+    fun backOrReturn() {
+        synchronized(backGate) {
+            if (mutableState.value.phase != Phase.Ready || returnGate.get() || backGate.get()) return
+            backGate.set(true)
+            mutableState.update { it.copy(historyNavigating = true) }
+        }
+        scope.launch {
+            var atStart = false
+            try {
+                lock.withLock {
+                    if (mutableState.value.phase != Phase.Ready || returnGate.get()) return@withLock
+                    val current = host ?: return@withLock
+                    val before = current.state()
+                    if (before.policyFailed) throw NetworkPolicyFailure()
+                    val step = current.goBackStep {
+                        networkContext?.isCurrent?.invoke() != false && navigationAllowed()
+                    }
+                    if (step.wentBack) {
+                        kotlinx.coroutines.withTimeout(20_000) {
+                            while (true) {
+                                val native = current.state()
+                                if (native.policyFailed) throw NetworkPolicyFailure()
+                                if (native.historyChangedSerial > step.historySerial ||
+                                    native.navigations > step.navigations
+                                ) {
+                                    break
+                                }
+                                delay(25)
+                            }
+                        }
+                        mutableState.value = mutableState.value.copy(failure = null)
+                    } else {
+                        atStart = true
+                    }
+                }
+                if (atStart) returnToApp()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                lock.withLock {
+                    if (!returnGate.get() && mutableState.value.phase == Phase.Ready) {
+                        mutableState.value = mutableState.value.copy(failure = Failure.Open)
+                    }
+                }
+            } finally {
+                synchronized(backGate) {
+                    mutableState.update { it.copy(historyNavigating = false) }
+                    backGate.set(false)
                 }
             }
         }

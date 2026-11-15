@@ -22,16 +22,26 @@ class DesktopCookieHttpObservation(private val owner: DesktopCookieJar) {
         val frames = mutableListOf<Frame>()
         var bytes = 0
         var overflow = false
+
+        // Freeze the earliest request epoch for this Call, including redirects and nested loads.
+        // A later exchange cannot grant an older in-flight response a post-clear identity.
+        var clearStamp: String? = null
+        var cacheReplay = false
     }
 
     val cookieJar: CookieJar = object : CookieJar {
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val loaded = owner.loadForObservation(url)
             current.get()?.let { scope ->
                 // Even an unmanaged nested client sharing this wrapper must consume no outer evidence.
                 scope.pending = null
-                if (scope.observer === this@DesktopCookieHttpObservation) scope.index++
+                if (scope.observer === this@DesktopCookieHttpObservation) {
+                    scope.index++
+                    scope.cacheReplay = false
+                    if (scope.clearStamp == null) scope.clearStamp = loaded.clearStamp
+                }
             }
-            return owner.loadForRequest(url)
+            return loaded.cookies
         }
 
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -43,10 +53,17 @@ class DesktopCookieHttpObservation(private val owner: DesktopCookieJar) {
                 frame == null || frame.url != url || parsed == null || parsed.size != cookies.size ||
                 !parsed.zip(cookies).all { (rawCookie, cookie) -> matches(rawCookie.first, rawCookie.second, cookie) }
             ) {
-                owner.saveFromResponse(url, cookies)
+                if (scope?.observer === this@DesktopCookieHttpObservation && scope.clearStamp != null) {
+                    // Missing or mismatched evidence may be a cached response without cacheHit callbacks.
+                    // After a related clear, unproven credentials cannot acquire this Call's fresh epoch.
+                    owner.saveForObservation(url, cookies, scope.clearStamp, cacheReplay = true)
+                } else {
+                    // Bare callbacks outside a managed Call retain their existing compatibility semantics.
+                    owner.saveFromResponse(url, cookies)
+                }
                 return
             }
-            frame.receipt = owner.saveForObservation(url, cookies)
+            frame.receipt = owner.saveForObservation(url, cookies, scope.clearStamp, scope.cacheReplay)
             frame.attributes = cookies.zip(parsed).associate { (cookie, rawCookie) ->
                 CookieKey(cookie.name, cookie.domain, cookie.path) to CookieAttributes(
                     sameSite(rawCookie.first),
@@ -83,6 +100,8 @@ class DesktopCookieHttpObservation(private val owner: DesktopCookieJar) {
         } finally {
             scope.pending = null
             scope.frames.clear()
+            scope.clearStamp = null
+            scope.cacheReplay = false
             current.set(previous)
         }
     }
@@ -96,8 +115,13 @@ class DesktopCookieHttpObservation(private val owner: DesktopCookieJar) {
 
     private fun observe(call: Call, response: Response) {
         val scope = call.tag(Scope::class.java) ?: return
-        if (current.get() !== scope || !scope.trusted) return
+        if (current.get() !== scope) return
         val headers = response.headers.values("Set-Cookie")
+        // A new Call epoch does not grant old cached authentication headers a fresh identity.
+        // Fresh network Set-Cookie in a 304 merge remains eligible under the normal request fence.
+        scope.cacheReplay = response.cacheResponse != null &&
+            headers != response.networkResponse?.headers?.values("Set-Cookie").orEmpty()
+        if (!scope.trusted) return
         if (headers.any(::partitioned)) {
             response.close()
             throw IOException("Cookie attributes require an adapter")

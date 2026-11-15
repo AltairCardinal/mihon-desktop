@@ -76,7 +76,14 @@ class DesktopCookieJar(
     private var rollbackUncertain = false
     private class AuthoritySyncFailure : IOException("Cookie authority synchronization failed")
 
-    private data class PreparedApply(val record: CookieApplyRecord, val merged: CookieMergeResult.Merged)
+    private data class PreparedApply(
+        val record: CookieApplyRecord,
+        val expectedRevision: Long,
+        val expectedEpoch: String,
+        val cookies: List<SessionCookie>,
+        val clearHosts: Set<String>? = null,
+        val expectedScope: CookieScope = record.scope,
+    )
     private data class Authority(
         val store: PersistedCookieStore,
         val restored: List<Triple<String, Cookie, CookieAttributes>>,
@@ -97,6 +104,7 @@ class DesktopCookieJar(
         try {
             journal.locked { access ->
                 refreshGate(access)
+                synchronizeClearAuthority()
                 if (applyStatus.value is CookieApplyStatus.RepairRequired) {
                     return@locked CookieApplyPrepareResult.RepairRequired
                 }
@@ -123,7 +131,106 @@ class DesktopCookieJar(
                 journal.preflight(proposedRecord)?.let { return@locked CookieApplyPrepareResult.Rejected(it) }
                 val record = journal.verified(proposedRecord)
                 ensureAuthority()
-                preparedApply = PreparedApply(record, merged.copy(cookies = merged.cookies.toList()))
+                preparedApply = PreparedApply(record, merged.expectedRevision, merged.epoch, merged.cookies.toList())
+                if (!access.compareAndSet(null, record)) {
+                    preparedApply = null
+                    refreshGate(access)
+                    return@locked CookieApplyPrepareResult.Busy
+                }
+                applyStatus.value = CookieApplyStatus.Blocked(record)
+                CookieApplyPrepareResult.Prepared(record)
+            }
+        } catch (_: AuthoritySyncFailure) {
+            preparedApply = null
+            applyStatus.value = CookieApplyStatus.Ready
+            CookieApplyPrepareResult.StorageFailure
+        } catch (_: Exception) {
+            applyStatus.value = CookieApplyStatus.RepairRequired(null)
+            CookieApplyPrepareResult.RepairRequired
+        }
+    }
+
+    override fun prepareClear(
+        operationId: String,
+        projectionId: String,
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain>,
+    ): CookieApplyPrepareResult = synchronized(mutationLock) {
+        val journal = applyJournal ?: return@synchronized CookieApplyPrepareResult.StorageFailure
+        val frozenScope = scope.copy(allowedHosts = scope.allowedHosts.toSet())
+        val observed = nativeDomains.toSet()
+        val preflight = makeRecord(operationId, projectionId, frozenScope, emptyList())
+        journal.preflight(preflight)?.let { return@synchronized CookieApplyPrepareResult.Rejected(it) }
+        if (observed.size > 256) return@synchronized CookieApplyPrepareResult.Rejected(CookieRejection.BudgetExceeded)
+        if (observed.any {
+                it.includeSubdomains &&
+                    runCatching {
+                        HttpUrl.Builder().scheme("https").host(it.canonicalDomain).build().topPrivateDomain()
+                    }.getOrNull() ==
+                    null
+            }
+        ) {
+            return@synchronized CookieApplyPrepareResult.Rejected(CookieRejection.InvalidCookie)
+        }
+        if (observed.any { domain ->
+                SourceSessionMerge.canonicalCookieDomain(domain.canonicalDomain) != domain.canonicalDomain ||
+                    !frozenScope.allowedHosts.any { host ->
+                        domain.canonicalDomain == host || domain.canonicalDomain.endsWith(".$host") ||
+                            (domain.includeSubdomains && host.endsWith(".${domain.canonicalDomain}"))
+                    }
+            }
+        ) {
+            return@synchronized CookieApplyPrepareResult.Rejected(CookieRejection.InvalidSnapshot)
+        }
+        try {
+            journal.locked { access ->
+                refreshGate(access)
+                synchronizeClearAuthority()
+                if (applyStatus.value is CookieApplyStatus.RepairRequired) {
+                    return@locked CookieApplyPrepareResult.RepairRequired
+                }
+                if (applyStatus.value != CookieApplyStatus.Ready) return@locked CookieApplyPrepareResult.Busy
+                val current = snapshotLocked(frozenScope)
+                SourceSessionMerge.validate(current)?.let { return@locked CookieApplyPrepareResult.Rejected(it) }
+                if (current.revision != expectedRevision || current.epoch != expectedEpoch) {
+                    return@locked CookieApplyPrepareResult.Rejected(
+                        if (current.epoch !=
+                            expectedEpoch
+                        ) {
+                            CookieRejection.EpochMismatch
+                        } else {
+                            CookieRejection.RevisionMismatch
+                        },
+                    )
+                }
+                val removed = cookieStore.values.flatMap {
+                    it.values
+                }.filter { it.matchesClear(frozenScope.allowedHosts) }
+                val domains = observed + removed.map { CookieApplyDomain(it.domain, !it.hostOnly) }
+                val projectionHosts = frozenScope.allowedHosts + domains.map { it.canonicalDomain }.filter { domain ->
+                    frozenScope.allowedHosts.any { domain.endsWith(".$it") }
+                }
+                val record = CookieApplyRecord(
+                    operationId,
+                    frozenScope.copy(allowedHosts = projectionHosts),
+                    domains + frozenScope.allowedHosts.map { CookieApplyDomain(it, true) },
+                    CookieApplyPhase.Prepared,
+                    projectionId,
+                )
+                journal.preflight(record)?.let { return@locked CookieApplyPrepareResult.Rejected(it) }
+                journal.verified(record)
+                ensureAuthority()
+                preparedApply =
+                    PreparedApply(
+                        record,
+                        expectedRevision,
+                        expectedEpoch,
+                        emptyList(),
+                        frozenScope.allowedHosts,
+                        frozenScope,
+                    )
                 if (!access.compareAndSet(null, record)) {
                     preparedApply = null
                     refreshGate(access)
@@ -150,18 +257,41 @@ class DesktopCookieJar(
                     preparedApply?.takeIf { it.record == record } ?: return@locked CookieApplyCommitResult.Stale
                 val marker = access.read()
                 if (marker?.operationId != record.operationId) return@locked CookieApplyCommitResult.Stale
-                val current = snapshotLocked(record.scope)
-                if (current.revision != prepared.merged.expectedRevision ||
-                    current.epoch != prepared.merged.epoch
+                val current = snapshotLocked(prepared.expectedScope)
+                if (current.revision != prepared.expectedRevision ||
+                    current.epoch != prepared.expectedEpoch
                 ) {
                     return@locked CookieApplyCommitResult.Stale
                 }
-                SourceSessionMerge.validateImport(current, current.copy(cookies = prepared.merged.cookies))?.let {
-                    return@locked CookieApplyCommitResult.Rejected(it)
+                if (prepared.clearHosts == null) {
+                    SourceSessionMerge.validateImport(current, current.copy(cookies = prepared.cookies))?.let {
+                        return@locked CookieApplyCommitResult.Rejected(it)
+                    }
                 }
                 try {
-                    transactionCore(CookieMutationOrigin.Browser, record, record.projectionId != null) {
-                        replaceScope(record.scope, prepared.merged.cookies)
+                    transactionCore(
+                        if (prepared.clearHosts ==
+                            null
+                        ) {
+                            CookieMutationOrigin.Browser
+                        } else {
+                            CookieMutationOrigin.Clear
+                        },
+                        record,
+                        record.projectionId != null,
+                    ) {
+                        if (prepared.clearHosts !=
+                            null
+                        ) {
+                            clearDomainsLocked(
+                                prepared.clearHosts,
+                                record.domains.mapTo(linkedSetOf()) {
+                                    it.canonicalDomain
+                                },
+                            )
+                        } else {
+                            replaceScope(record.scope, prepared.cookies)
+                        }
                     }
                     val committed = checkNotNull(applyReceipt).record
                     applyStatus.value = CookieApplyStatus.Blocked(committed)
@@ -217,7 +347,7 @@ class DesktopCookieJar(
                 val initialCommitProof =
                     rollbackUncertain && owned != null && receipt != null &&
                         receipt.record.operationId == active.operationId &&
-                        receipt.record.committedRevision == owned.merged.expectedRevision + 1 &&
+                        receipt.record.committedRevision == owned.expectedRevision + 1 &&
                         authority.store.revision == receipt.record.committedRevision
                 if (owned != null &&
                     ((rollbackUncertain && !initialCommitProof) || (!rollbackUncertain && diskScope != liveScope))
@@ -230,7 +360,7 @@ class DesktopCookieJar(
                 } else {
                     val unrelated = sessionEntries().filterNot { it.second.inScope(active.scope) }
                     val newSessions = if (initialCommitProof) {
-                        owned!!.merged.cookies.filter {
+                        owned!!.cookies.filter {
                             it.expiresAt == null
                         }.map {
                             Triple(
@@ -458,6 +588,7 @@ class DesktopCookieJar(
         try {
             return journal.locked { access ->
                 refreshGate(access)
+                synchronizeClearAuthority()
                 if (applyStatus.value is CookieApplyStatus.RepairRequired) {
                     throw IOException(
                         "Cookie session recovery is required",
@@ -779,12 +910,9 @@ class DesktopCookieJar(
                 preparedApply =
                     PreparedApply(
                         record,
-                        CookieMergeResult.Merged(
-                            before.cookies,
-                            CookieDelta(emptyList()),
-                            before.revision,
-                            before.epoch,
-                        ),
+                        before.revision,
+                        before.epoch,
+                        before.cookies,
                     )
                 applyStatus.value = CookieApplyStatus.Blocked(record)
                 transactionCore(origin, record, false, action)
@@ -859,9 +987,7 @@ class DesktopCookieJar(
             action()
             if (record != null && preparedApply?.record?.operationId == record.operationId) {
                 preparedApply =
-                    preparedApply!!.copy(
-                        merged = preparedApply!!.merged.copy(cookies = snapshotLocked(record.scope).cookies),
-                    )
+                    preparedApply!!.copy(cookies = snapshotLocked(record.scope).cookies)
             }
             advanceRevision(origin)
             if (record !=
@@ -871,6 +997,10 @@ class DesktopCookieJar(
                     CookieApplyReceipt(
                         record.copy(phase = CookieApplyPhase.NativeApplyPending, committedRevision = revision),
                         pending,
+                        preparedApply?.takeIf { it.record.operationId == record.operationId }?.clearHosts,
+                        preparedApply?.takeIf {
+                            it.record.operationId == record.operationId && it.clearHosts != null
+                        }?.let { clearSequence },
                     )
             }
             persistToDiskOrThrow()
@@ -949,22 +1079,50 @@ class DesktopCookieJar(
     }
 
     /** The same single value write as the ordinary callback, with opaque identities for later metadata confirmation. */
+    internal fun loadForObservation(url: HttpUrl): CookieRequestCookies = synchronized(mutationLock) {
+        CookieRequestCookies(loadForRequest(url), "$incarnation:$clearSequence")
+    }
+
     internal fun saveForObservation(
         url: HttpUrl,
         cookies: List<Cookie>,
-    ): CookieObservationReceipt = synchronized(mutationLock) {
+        expectedClearStamp: String? = null,
+        cacheReplay: Boolean = false,
+    ): CookieObservationReceipt? = synchronized(mutationLock) {
         val frozen = cookies.toList()
-        saveFromResponse(url, frozen)
-        CookieObservationReceipt(
-            frozen.associate { cookie ->
-                CookieKey(cookie.name, cookie.domain, cookie.path) to
-                    checkNotNull(mutationTokens[CookieIdentity.from(cookie)])
-            },
-        )
+        writeAccess(incoming = frozen, targetHosts = setOf(url.host)) {
+            val capturedSequence = if (expectedClearStamp == null) {
+                clearSequence
+            } else {
+                if (expectedClearStamp.substringBeforeLast(':', "") != incarnation) return@writeAccess null
+                expectedClearStamp.substringAfterLast(':').toLongOrNull()?.takeIf { it in 0..clearSequence }
+                    ?: return@writeAccess null
+            }
+            val threshold = if (cacheReplay) 0L else capturedSequence
+            if (globalClearGeneration > threshold || domainClearGenerations.any { (domain, generation) ->
+                    generation > threshold && (
+                        url.host == domain || url.host.endsWith(".$domain") ||
+                            frozen.any { it.matchesClear(setOf(domain)) }
+                        )
+                }
+            ) {
+                return@writeAccess null
+            }
+            if (frozen.isNotEmpty()) {
+                mutateCookies(CookieMutationOrigin.Http) { frozen.forEach { putCookie(url.host, it) } }
+            }
+            CookieObservationReceipt(
+                frozen.associate { cookie ->
+                    CookieKey(cookie.name, cookie.domain, cookie.path) to
+                        checkNotNull(mutationTokens[CookieIdentity.from(cookie)])
+                },
+            )
+        }
     }
 
     /** Confirms attributes only while each exact value mutation is still current; it never writes Cookie values. */
-    internal fun confirmObserved(receipt: CookieObservationReceipt, attrs: Map<CookieKey, CookieAttributes>): Int {
+    internal fun confirmObserved(receipt: CookieObservationReceipt?, attrs: Map<CookieKey, CookieAttributes>): Int {
+        if (receipt == null) return 0
         val frozen = attrs.toMap()
         return synchronized(mutationLock) {
             val incoming = receipt.entries.mapNotNull { (key, token) ->
@@ -1035,6 +1193,7 @@ class DesktopCookieJar(
                 journal.locked { access ->
                     try {
                         refreshGate(access)
+                        synchronizeClearAuthority()
                     } catch (_: Exception) {
                         throw CookieApplyJournalException()
                     }
@@ -1104,37 +1263,39 @@ class DesktopCookieJar(
         return synchronized(mutationLock) {
             val normalized = domains.mapNotNull(SourceSessionMerge::canonicalCookieDomain).toSet()
             writeAccess(targetHosts = normalized) {
-                val affected = linkedSetOf<String>()
-                val clearedCookieDomains = linkedSetOf<String>()
+                var count = 0
                 if (normalized.isNotEmpty()) {
                     mutateCookies(CookieMutationOrigin.Clear) {
-                        val generation = nextClearGeneration()
-                        for ((bucket, cookies) in cookieStore.entries.toList()) {
-                            val wholeBucket = normalized.any { domain ->
-                                bucket.equals(domain, true) ||
-                                    bucket.endsWith(".$domain", true)
-                            }
-                            val removed = cookies.values.filter { cookie ->
-                                wholeBucket || normalized.any { domain ->
-                                    cookie.domain == domain || cookie.domain.endsWith(".$domain") ||
-                                        (!cookie.hostOnly && domain.endsWith(".${cookie.domain}"))
-                                }
-                            }
-                            if (removed.isNotEmpty()) {
-                                guardForeignAffected(removed)
-                                affected += bucket
-                                clearedCookieDomains += removed.map { it.domain }
-                                removed.forEach { cookies.remove(CookieIdentity.from(it)) }
-                                if (cookies.isEmpty()) cookieStore.remove(bucket)
-                            }
-                        }
-                        recordDomainClear(normalized + clearedCookieDomains, generation)
-                        retainAttributes()
+                        count = clearDomainsLocked(normalized)
                     }
                 }
-                affected.size
+                count
             }
         }
+    }
+
+    private fun Cookie.matchesClear(hosts: Set<String>): Boolean = hosts.any { host ->
+        domain == host || domain.endsWith(".$host") || (!hostOnly && host.endsWith(".$domain"))
+    }
+
+    private fun clearDomainsLocked(hosts: Set<String>, extraDomains: Set<String> = emptySet()): Int {
+        val generation = nextClearGeneration()
+        val affected = linkedSetOf<String>()
+        val clearedCookieDomains = linkedSetOf<String>()
+        for ((bucket, cookies) in cookieStore.entries.toList()) {
+            val wholeBucket = hosts.any { bucket.equals(it, true) || bucket.endsWith(".$it", true) }
+            val removed = cookies.values.filter { wholeBucket || it.matchesClear(hosts) }
+            if (removed.isNotEmpty()) {
+                guardForeignAffected(removed)
+                affected += bucket
+                clearedCookieDomains += removed.map { it.domain }
+                removed.forEach { cookies.remove(CookieIdentity.from(it)) }
+                if (cookies.isEmpty()) cookieStore.remove(bucket)
+            }
+        }
+        recordDomainClear(hosts + clearedCookieDomains + extraDomains, generation)
+        retainAttributes()
+        return affected.size
     }
 
     private fun nextClearGeneration(): Long {
@@ -1257,6 +1418,15 @@ class DesktopCookieJar(
             val committed = it.record.committedRevision
             require(committed != null && committed <= store.revision)
             applyJournal?.verified(it.record)
+            require((it.clearHosts == null) == (it.clearedSequence == null))
+            it.clearHosts?.let { hosts ->
+                require(
+                    hosts.size in 1..64 && hosts.all { host ->
+                        SourceSessionMerge.canonicalCookieDomain(host) == host && host in it.record.scope.allowedHosts
+                    },
+                )
+                require(it.clearedSequence!! in 1..store.clearSequence)
+            }
         }
         val now = System.currentTimeMillis()
         val restored = store.cookies.flatMap { (domain, cookies) ->
@@ -1265,6 +1435,16 @@ class DesktopCookieJar(
             }.map { Triple(domain, it.toCookie(), CookieAttributes(it.sameSite, it.partitionKnowledge)) }
         }
         return Authority(store, restored)
+    }
+
+    /** Reconcile only an evidenced clear; this is not cross-process sharing of RAM session secrets. */
+    private fun synchronizeClearAuthority() {
+        if (applyStatus.value != CookieApplyStatus.Ready || storageFile == null) return
+        val authority = readAuthority() ?: run {
+            if (clearSequence != 0L) throw CookieApplyJournalException()
+            return
+        }
+        if (authority.store.clearSequence != clearSequence) publishAuthority(authority, sessionEntries())
     }
 
     private fun publishAuthority(
@@ -1276,11 +1456,24 @@ class DesktopCookieJar(
         ) {
             return
         }
+        val store = authority.store
+        if (store.clearSequence < clearSequence) throw CookieApplyJournalException()
+        val retainedSessions = if (store.clearSequence != clearSequence && sessions.isNotEmpty()) {
+            val receipt = store.applyReceipt ?: throw CookieApplyJournalException()
+            val clearHosts = receipt.clearHosts ?: throw CookieApplyJournalException()
+            if (clearSequence == Long.MAX_VALUE || store.clearSequence != clearSequence + 1 ||
+                receipt.clearedSequence != store.clearSequence
+            ) {
+                throw CookieApplyJournalException()
+            }
+            sessions.filterNot { it.second.matchesClear(clearHosts) }
+        } else {
+            sessions
+        }
         cookieStore.clear()
         cookieAttributes.clear()
         mutationTokens.clear()
         domainClearGenerations.clear()
-        val store = authority.store
         revision = store.revision
         clearSequence = store.clearSequence
         globalClearGeneration =
@@ -1296,7 +1489,7 @@ class DesktopCookieJar(
         lastOrigin = store.lastOrigin
         applyReceipt =
             store.applyReceipt
-        (authority.restored + sessions).forEach { (domain, cookie, attributes) ->
+        (authority.restored + retainedSessions).forEach { (domain, cookie, attributes) ->
             putCookie(domain, cookie, attributes)
         }
     }
@@ -1413,6 +1606,10 @@ internal class CookieObservationReceipt internal constructor(internal val entrie
     override fun toString(): String = "CookieObservationReceipt(<redacted>)"
 }
 
+internal data class CookieRequestCookies(val cookies: List<Cookie>, val clearStamp: String) {
+    override fun toString(): String = "CookieRequestCookies(<redacted>)"
+}
+
 sealed interface CookieCommitResult {
     data class Committed(val snapshot: CookieSnapshot) : CookieCommitResult
     data object Stale : CookieCommitResult
@@ -1497,7 +1694,12 @@ private data class PersistedCookieStore(
 }
 
 @Serializable
-private data class CookieApplyReceipt(val record: CookieApplyRecord, val pending: Boolean) {
+private data class CookieApplyReceipt(
+    val record: CookieApplyRecord,
+    val pending: Boolean,
+    val clearHosts: Set<String>? = null,
+    val clearedSequence: Long? = null,
+) {
     override fun toString(): String = "CookieApplyReceipt(pending=$pending)"
 }
 

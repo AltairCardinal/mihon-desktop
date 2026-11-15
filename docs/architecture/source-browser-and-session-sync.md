@@ -135,7 +135,7 @@ Desktop 普通 Browse 与 LoginRecovery 共用每 profile 单实例 `DesktopSour
 
 原生返回交付 `BrowserPreparedCommit`，只有显式 opt-in 的 consumer 可以使用；既有 Cloudflare guarded committer 与 legacy Completed 保持原义。交付 Prepared 不代表取得提交权，`CookieApplyTransaction` 在真实 IO 准入、有限 prepare 之前才执行 claim。排队期间的 caller 取消、ticket 超时或 Source 替换仍可撤销；claim 后等待真实保存结果，取消返回 false，不能伪报已退出。取消未提交网页登录按当前权威 C 清理原生 scope，不回放打开时 B，也不解除既有 durable pending 门禁。无法无损投影旧 UNKNOWN 属性时只丢弃 native scope，下次首航仍先恢复和播种。
 
-页面入口、返回和失败反馈已接线；清站确认/epoch 联动、网页历史、完整请求期 UA 绑定及可见交互闭环尚未完成，不能将此节当作 SB-03 退出或用户验收。
+页面入口、返回和失败反馈已接线；网页历史及本机 Cookie 清除的当前协议见下节。站点本地存储、插件令牌、完整请求期 UA 绑定及可见交互闭环尚未完成，不能将此节当作 SB-03 退出或用户验收。
 
 ### 5.3 清除、取消与返回
 
@@ -149,6 +149,24 @@ Desktop 普通 Browse 与 LoginRecovery 共用每 profile 单实例 `DesktopSour
 | “清除此站登录态” | 确认框说明域共享及跨端范围；清除 jar、原生 profile 的该 scope、插件 adapter 令牌并推进 epoch；不清其他站点 |
 
 本地完整会话清除、单纯过期、站点拒绝以及用户跨端撤销分开建模。Cookie 字符串存在不表示登录成功；反馈区分“会话已保存”“原请求恢复成功”“站点要求重新登录”。
+
+### 5.4 SB-03 本机 Cookie 清除与旧响应边界
+
+“清除此站 Cookie”只承诺本机 Cookie 范围，不等同全部网页登录态撤销。确认对象固定原实例/Session、Source、动作代次及快照 revision/epoch；准备确认不删除数据。展示目标与子域、共享父域和真实登记关联源，关联标签不反向扩大删除范围。返回后重新 Ready 也推进动作代次，旧确认不能借此继续执行；返回、取消和清除用原 Active 的短预留竞争，锁内不等待 COM。
+
+显式 `CookieApplyStore.prepareClear` / `CookieApplyTransaction.clear` 复用同一 journal、工作流 mutex、投影门禁与补偿，不能用空普通导入代替清除。清除目标 host/子域及可交付该站点的共享父域记录；不因父域共享而删除 sibling 的 hostOnly Cookie。主存删除、epoch 推进、operation receipt 同次耐久提交；native 观察到的相关子域只作为有界投影域元数据，不当作属性完整快照。公共后缀等无效元数据为普通拒绝，不把有效主存升成 Repair。
+
+Controller 先关闭旧网页 Session，实际等待 browser 进程和 profile 锁释放；随后开同 profile 的隐藏、无导航 Host 绑定投影。旧网页的 JS/在途请求不作为“停止加载即静止”来推断。成功仅指 `Applied(committed=true)` 且 native 清理完成；旧组补偿 `Applied(false)`、StorageFailure 或 NothingPending 不证明清除成功。原 pending 只按 operationId 重试投影/关闭，不重新清除后来登录。已知未提交、旧组可用且无清理残留时提供“关闭（未完成）”；其他失败保留 owner 与门禁。清除不执行旧查询重试。
+
+v2 主存 receipt 可选 `clearHosts` / `clearedSequence` 只存非秘密边界和代次，旧文件缺省 null。跨实例发现明确相邻一次清除时，只根据该证据失效相关 RAM session，保留无关 RAM 与当前磁盘 persistent 组；无法证明的多代/旧格式清除与仍存 RAM session 进入 RepairRequired，不能猜测或复制另一进程的 session 秘密。
+
+受管 HTTP 在现有 Call scope 的首个 Cookie load 原子取得 Cookie 与清除票据，整个 Call（含 redirect/nested load）不换成后来的清除身份。保存时在真实 authority 刷新后、同短锁内按既有域清除代际检查 response URL/整批 Cookie；相关清除后旧响应整批不写值，普通响应体不因此丢弃，无关站响应保持原义。既有全局 fence 压缩边界仍可保守失效无关旧响应。纯缓存/304 合并中继承的旧 Set-Cookie 没有新登录身份：相关域曾被清除时拒绝其写回，真实 304 网络新头仍可接收，不清全局 HTTP cache。缺少可信 Frame（包括客户端替换 cacheHit 监听器）时按未证明来源保守处理，相关域清除后不借新 Call 票据重新授权；没有相关清除的兼容路径仍保留。非受管裸 callback 和私有扩展 Jar 不因此获得完整 Call 身份保证；插件 adapter 后续须单独接线。
+
+### 5.5 SB-03 网页历史
+
+Windows ABI8 固定操作 8 在所属 STA 同次检查 CanGoBack、取得本动作的历史/导航基线，再执行 GoBack；没有任意 URI/协议命令入口。HistoryChanged 与文档加载完成分别可完成后退，不能要求同文档 pushState/fragment 必须出现新文档。Session 公布有限 historyNavigating 状态，独立焦点投影用原子更新保留该状态；无历史才沿原采集、事务和关闭链返回应用。
+
+纯 Alt-Left 在 native accelerator 与 Compose 工具栏共用上述 Session 动作；同一物理按压的 repeats 不重复后退。窗口根与内容复用同一 shortcut closure/模态状态，根先消费时内容不重复推进；Escape 仍按原返回/弹层规则。此处接口与内部验证不能替代真实桌面焦点、键盘或可见闭环验收。
 
 ## 6. 浏览器平台 adapter 与网络约束
 

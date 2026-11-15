@@ -56,6 +56,8 @@ struct Host {
     bool networkPolicyFailed = false;
     std::vector<ComPtr<ICoreWebView2Deferral>> blockedNetworkRequests;
     unsigned long long focusExitSerial = 0;
+    unsigned long long backRequestedSerial = 0;
+    unsigned long long historyChangedSerial = 0;
     int focusExitDirection = 0;
     std::mutex queueMutex;
     std::deque<std::function<void()>> queue;
@@ -66,7 +68,7 @@ struct Host {
     HWND focusAttachedParent = nullptr;
     unsigned long long focusIntentGeneration = 0;
     unsigned long long focusIntentToken = 0;
-    EventRegistrationToken navigationToken{}, acceleratorToken{}, focusExitToken{};
+    EventRegistrationToken navigationToken{}, historyToken{}, acceleratorToken{}, focusExitToken{};
     EventRegistrationToken dialogOpeningToken{}, dialogClosedToken{};
     EventRegistrationToken networkToken{};
     std::promise<void> exited;
@@ -416,11 +418,29 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                         BOOL success; args->get_IsSuccess(&success);
                                         if (success) ++host->navigations; return S_OK;
                                     }).Get(), &host->navigationToken);
+                                checked(host->web->add_HistoryChanged(Callback<ICoreWebView2HistoryChangedEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, IUnknown*) -> HRESULT {
+                                        auto host = weak.lock();
+                                        if (host && !host->stopping) ++host->historyChangedSerial;
+                                        return S_OK;
+                                    }).Get(), &host->historyToken));
                                 host->acceleratorHandler = Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
                                     [weak = std::weak_ptr<Host>(host)](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
                                         auto host = weak.lock(); if (!host || host->stopping) return S_OK;
                                         UINT key = 0; COREWEBVIEW2_KEY_EVENT_KIND kind{};
-                                        if (FAILED(args->get_VirtualKey(&key)) || FAILED(args->get_KeyEventKind(&kind)) || key != VK_ESCAPE) return S_OK;
+                                        if (FAILED(args->get_VirtualKey(&key)) || FAILED(args->get_KeyEventKind(&kind))) return S_OK;
+                                        if (key == VK_LEFT && (kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN ||
+                                            kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN)) {
+                                            INT details = 0; COREWEBVIEW2_PHYSICAL_KEY_STATUS physical{};
+                                            if (FAILED(args->get_KeyEventLParam(&details)) || !(details & (1 << 29)) ||
+                                                FAILED(args->get_PhysicalKeyStatus(&physical))) return S_OK;
+                                            if ((GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_SHIFT) & 0x8000) ||
+                                                (GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) return S_OK;
+                                            if (FAILED(args->put_Handled(TRUE))) return S_OK;
+                                            if (!physical.WasKeyDown && !host->dialogActive) ++host->backRequestedSerial;
+                                            return S_OK;
+                                        }
+                                        if (key != VK_ESCAPE) return S_OK;
                                         if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP) { host->escapePressBlocked = false; return S_OK; }
                                         if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) return S_OK;
                                         COREWEBVIEW2_PHYSICAL_KEY_STATUS physical{};
@@ -499,6 +519,7 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
     invalidateFocusIntent(host, true);
     { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; host->queue.clear(); }
         if (host->web) host->web->remove_NavigationCompleted(host->navigationToken);
+        if (host->web) host->web->remove_HistoryChanged(host->historyToken);
         if (host->web && host->networkHandler) host->web->remove_WebResourceRequested(host->networkToken);
         host->networkHandler.Reset();
         if (host->dialogOpeningReceiver) host->dialogOpeningReceiver->remove_DevToolsProtocolEventReceived(host->dialogOpeningToken);
@@ -531,7 +552,7 @@ static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
     if (!PostThreadMessageW(host->threadId, dispatchMessage, 0, 0)) { host->queue.pop_back(); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) int sb_abi() noexcept { return 70064; }
+extern "C" __declspec(dllexport) int sb_abi() noexcept { return 80064; }
 extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* target) noexcept {
     try {
         auto host = findHost(id); if (!host) return -1;
@@ -668,10 +689,22 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                         ",\"focusExitSerial\":" + std::to_string(host->focusExitSerial) +
                         ",\"focusExitDirection\":" + std::to_string(host->focusExitDirection) +
                         ",\"policyFailed\":" + (host->networkPolicyFailed ? "true" : "false") +
+                        ",\"backRequestedSerial\":" + std::to_string(host->backRequestedSerial) +
+                        ",\"historyChangedSerial\":" + std::to_string(host->historyChangedSerial) +
                         ",\"browserPid\":" + std::to_string(pid) + "}"); return;
                 }
                 if (!host->cookies) { reply->set_value("!unavailable"); return; }
                 if (operation == 1) { checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return; }
+                if (operation == 8) {
+                    if (!text.empty() || host->dialogActive) throw std::runtime_error("History navigation unavailable");
+                    BOOL canGoBack = FALSE; checked(host->web->get_CanGoBack(&canGoBack));
+                    const auto historyBefore = host->historyChangedSerial;
+                    const auto navigationsBefore = host->navigations;
+                    if (canGoBack) checked(host->web->GoBack());
+                    reply->set_value(std::string("{\"wentBack\":") + (canGoBack ? "true" : "false") +
+                        ",\"historySerial\":" + std::to_string(historyBefore) +
+                        ",\"navigations\":" + std::to_string(navigationsBefore) + "}"); return;
+                }
                 // Only these fixed Cookie methods are exposed. The asynchronous callback owns
                 // its result and Host; no JVM buffer or arbitrary DevTools method crosses the ABI.
                 if (operation == 5 || operation == 6 || operation == 7) {

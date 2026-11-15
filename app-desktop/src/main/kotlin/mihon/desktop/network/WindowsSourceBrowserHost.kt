@@ -110,6 +110,8 @@ class WindowsSourceBrowserHost private constructor(
         val focusExitSerial: Long,
         val focusExitDirection: Int,
         val policyFailed: Boolean = false,
+        val backRequestedSerial: Long = 0,
+        val historyChangedSerial: Long = 0,
     )
 
     private var cookieProtocolSupported: Boolean? = null
@@ -252,7 +254,29 @@ class WindowsSourceBrowserHost private constructor(
             value.getValue("focusExitSerial").jsonPrimitive.long,
             value.getValue("focusExitDirection").jsonPrimitive.int,
             value["policyFailed"]?.jsonPrimitive?.boolean ?: false,
+            value["backRequestedSerial"]?.jsonPrimitive?.long ?: 0,
+            value.getValue("historyChangedSerial").jsonPrimitive.long,
         )
+    }
+
+    /** Query and GoBack execute in one STA action; false leaves the return/import decision to the Session. */
+    suspend fun goBack(isCurrent: () -> Boolean = { true }): Boolean = goBackStep(isCurrent).wentBack
+
+    internal data class HistoryStep(val wentBack: Boolean, val historySerial: Long, val navigations: Int)
+
+    internal suspend fun goBackStep(isCurrent: () -> Boolean): HistoryStep = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            context.ensureActive()
+            check(handle != 0L) { "Browser is closed" }
+            check(runCatching(isCurrent).getOrDefault(false)) { "Browser navigation policy changed" }
+            val result = Json.parseToJsonElement(call(8)).jsonObject
+            HistoryStep(
+                result.getValue("wentBack").jsonPrimitive.boolean,
+                result.getValue("historySerial").jsonPrimitive.long,
+                result.getValue("navigations").jsonPrimitive.int,
+            )
+        }
     }
 
     /** Enumerates this isolated profile, including HttpOnly and cookies outside the current URL's path. */
@@ -699,7 +723,7 @@ class WindowsSourceBrowserHost private constructor(
                             "sb_focus_with_intent",
                             "sb_close",
                         ).forEach(native::getFunction)
-                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 70064
+                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 80064
                     } catch (_: LinkageError) {
                         false
                     }

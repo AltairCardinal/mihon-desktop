@@ -57,6 +57,8 @@ class SourceBrowserWindowActionsNativeTest {
         val feedback =
             MutableStateFlow<DesktopSourceBrowserFailure?>(DesktopSourceBrowserFailure.NetworkContextUnsupported)
         val controller = mockk<DesktopSourceBrowserController>(relaxed = true) {
+            every { clearing } returns MutableStateFlow(false)
+            every { clearCanDismiss } returns MutableStateFlow(false)
             every { this@mockk.feedback } returns feedback
             every { cancel() } answers {
                 cancellations.incrementAndGet()

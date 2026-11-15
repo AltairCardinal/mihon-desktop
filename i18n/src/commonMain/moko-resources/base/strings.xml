@@ -2702,4 +2702,11 @@
     <string name="desktop_source_browser_cleanup_failed">The webpage could not close completely. Retry to finish closing.</string>
     <string name="desktop_source_browser_network_unsupported">The webpage cannot use this source\'s current network settings. Review its network mode or open it in an external browser.</string>
     <string name="desktop_source_browser_runtime_missing">Microsoft Edge WebView2 Runtime is required to open this webpage. Install the Runtime or use an external browser.</string>
+    <string name="desktop_source_browser_clear_cookies">Clear site cookies</string>
+    <string name="desktop_source_browser_clear_cookies_warning">This clears cookies for this site and its subdomains on this device. Shared parent-domain cookies may sign out related sources listed below. Other sites are kept. Site storage and plugin tokens are not cleared.</string>
+    <string name="desktop_source_browser_clear_cookies_progress">Clearing site cookies…</string>
+    <string name="desktop_source_browser_clear_cookies_prepare_failed">Could not prepare the site cookie confirmation. Try again.</string>
+    <string name="desktop_source_browser_clear_cookies_failed_kept">Cookie clearing could not be confirmed complete. Current local cookies are kept. Close this window and confirm again if needed.</string>
+    <string name="desktop_source_browser_clear_cookies_pending">Cookie cleanup has not finished. Retry to finish the same operation.</string>
+    <string name="desktop_source_browser_clear_cookies_close_failed">Close (not completed)</string>
 </resources>

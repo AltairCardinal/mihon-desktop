@@ -2494,4 +2494,11 @@
     <string name="desktop_source_browser_cleanup_failed">网页未能完全关闭，请重试以完成关闭。</string>
     <string name="desktop_source_browser_network_unsupported">网页无法使用此图源当前的网络设置。请检查网络模式，或在外部浏览器中打开。</string>
     <string name="desktop_source_browser_runtime_missing">打开此网页需要 Microsoft Edge WebView2 Runtime。请安装运行库，或使用外部浏览器。</string>
+    <string name="desktop_source_browser_clear_cookies">清除此站 Cookie</string>
+    <string name="desktop_source_browser_clear_cookies_warning">这会清除此设备上该站点及其子域的 Cookie。共享父域 Cookie 的清除可能使下列关联图源退出登录，其他站点会保留。此操作不清除站点本地存储或插件令牌。</string>
+    <string name="desktop_source_browser_clear_cookies_progress">正在清除此站 Cookie…</string>
+    <string name="desktop_source_browser_clear_cookies_prepare_failed">无法准备清除确认，请重试。</string>
+    <string name="desktop_source_browser_clear_cookies_failed_kept">未能确认 Cookie 清理已完成，当前本机 Cookie 会保留。可关闭此窗口，需要时重新打开并确认。</string>
+    <string name="desktop_source_browser_clear_cookies_pending">Cookie 清理尚未完成，请重试以完成原操作。</string>
+    <string name="desktop_source_browser_clear_cookies_close_failed">关闭（未完成）</string>
 </resources>

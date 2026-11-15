@@ -6,14 +6,18 @@ import eu.kanade.tachiyomi.network.CookieProjectionResult
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.CookieSnapshot
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +35,7 @@ import mihon.desktop.network.WindowsSourceBrowserHost
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.domain.source.service.BrowserCommitResult
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -58,11 +63,17 @@ enum class DesktopSourceBrowserFailure {
 class DesktopSourceBrowserController(
     private val paths: DesktopPlatformPaths,
     private val helper: DesktopNetworkHelper,
+    private val registeredSources: () -> List<Source> = { emptyList() },
+    private val registeredSourceId: (Source) -> Long? = { null },
 ) {
     private val sessionState = MutableStateFlow<WindowsSourceBrowserSession?>(null)
     val activeSession: StateFlow<WindowsSourceBrowserSession?> = sessionState.asStateFlow()
     private val feedbackState = MutableStateFlow<DesktopSourceBrowserFailure?>(null)
     val feedback: StateFlow<DesktopSourceBrowserFailure?> = feedbackState.asStateFlow()
+    private val clearingState = MutableStateFlow(false)
+    val clearing: StateFlow<Boolean> = clearingState.asStateFlow()
+    private val clearCanDismissState = MutableStateFlow(false)
+    val clearCanDismiss: StateFlow<Boolean> = clearCanDismissState.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val current = AtomicReference<Active?>()
     private val stopped = AtomicBoolean()
@@ -74,6 +85,8 @@ class DesktopSourceBrowserController(
         val purpose: DesktopSourceBrowserPurpose,
         val ticket: DesktopBrowserLoginTicket?,
         val isCurrentSource: () -> Boolean,
+        val sourceId: Long,
+        val source: Source,
     ) {
         val cancelled = AtomicBoolean()
         val imported = AtomicBoolean()
@@ -92,10 +105,189 @@ class DesktopSourceBrowserController(
         @Volatile var watch: Job? = null
 
         @Volatile var cleanup: Job? = null
+
+        @Volatile var returning = false
+
+        @Volatile var cancelling = false
+
+        @Volatile var clearAttempt: ClearAttempt? = null
+
+        @Volatile var actionToken: Any = Any()
+    }
+
+    private class ClearAttempt(
+        val confirmation: DesktopSourceBrowserClearConfirmation,
+        val service: DesktopSourceCookieClearer,
+    ) {
+        @Volatile var done = CompletableDeferred<Unit>()
+
+        @Volatile var result: CookieApplyResult? = null
     }
 
     private class WorkFailure(val reason: DesktopSourceBrowserFailure) :
         IllegalStateException("Source browser operation failed")
+
+    suspend fun prepareClear(
+        session: WindowsSourceBrowserSession,
+    ): Result<DesktopSourceBrowserClearConfirmation> = withContext(
+        Dispatchers.IO,
+    ) {
+        val owned = current.get()?.takeIf { it.session === session }
+            ?: return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource))
+        if (!sourceCurrent(owned) || owned.cancelled.get() || owned.clearAttempt != null || owned.returning ||
+            session.state.value.phase != WindowsSourceBrowserSession.Phase.Ready ||
+            helper.cookieJar.status.value != CookieApplyStatus.Ready
+        ) {
+            return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.Busy))
+        }
+        val actionToken = owned.actionToken
+        val snapshot = helper.cookieJar.snapshot(owned.cookieScope)
+        val boundaries = owned.cookieScope.allowedHosts.mapTo(linkedSetOf()) { host ->
+            HttpUrl.Builder().scheme("https").host(host).build().topPrivateDomain() ?: host
+        }
+        val sources = runCatching { registeredSources().asSequence().take(4097).toList() }.getOrNull()
+            ?: return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.Unavailable))
+        if (sources.size >
+            4096
+        ) {
+            return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.Unavailable))
+        }
+        val labels = linkedMapOf<Long, DesktopSourceBrowserRelatedSource>()
+        labels[owned.sourceId] =
+            DesktopSourceBrowserRelatedSource(owned.sourceId, safeSourceName(owned.source, session.displayHost))
+        for (source in sources) {
+            val host = runCatching { (source as? HttpSource)?.baseUrl?.toHttpUrlOrNull()?.host }.getOrNull() ?: continue
+            if (boundaries.none { host == it || host.endsWith(".$it") }) continue
+            val id = runCatching { registeredSourceId(source) }.getOrNull() ?: continue
+            labels[id] = DesktopSourceBrowserRelatedSource(id, safeSourceName(source, host))
+            if (labels.size >
+                256
+            ) {
+                return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.Unavailable))
+            }
+        }
+        Result.success(
+            DesktopSourceBrowserClearConfirmation(
+                session.displayHost,
+                (
+                    snapshot.scope.allowedHosts + snapshot.cookies.map {
+                        it.canonicalDomain
+                    } + boundaries
+                    ).toSet(),
+                labels.values.toList(),
+                owned,
+                snapshot.scope,
+                snapshot.revision,
+                snapshot.epoch,
+                session.state.value.phase,
+                actionToken,
+            ),
+        )
+    }
+
+    private fun safeSourceName(source: Source, fallback: String): String =
+        runCatching { source.name }.getOrDefault(fallback).asSequence().filterNot { it.isISOControl() }
+            .take(128).joinToString("").ifBlank { fallback }
+
+    suspend fun confirmClear(confirmation: DesktopSourceBrowserClearConfirmation): Result<Unit> {
+        currentCoroutineContext().ensureActive()
+        val owned = current.get()?.takeIf { it === confirmation.owner }
+            ?: return failure(DesktopSourceBrowserFailure.InvalidSource)
+        val attempt = synchronized(owned) {
+            val snapshot = helper.cookieJar.snapshot(owned.cookieScope)
+            if (!sourceCurrent(owned) || owned.cancelled.get() || owned.cancelling || owned.returning ||
+                owned.clearAttempt != null ||
+                owned.session.state.value.phase != confirmation.phase ||
+                confirmation.phase != WindowsSourceBrowserSession.Phase.Ready ||
+                helper.cookieJar.status.value != CookieApplyStatus.Ready ||
+                snapshot.revision != confirmation.revision ||
+                owned.actionToken !== confirmation.actionToken ||
+                snapshot.epoch != confirmation.epoch || !confirmation.consumed.compareAndSet(false, true) ||
+                (owned.operation != null && owned.result == null)
+            ) {
+                null
+            } else {
+                ClearAttempt(confirmation, DesktopSourceCookieClearer(paths, helper)).also {
+                    owned.clearAttempt = it
+                    clearingState.value = true
+                    clearCanDismissState.value = false
+                    feedbackState.value = null
+                }
+            }
+        } ?: return failure(DesktopSourceBrowserFailure.ConcurrentMutation)
+        return runClear(owned, attempt, retry = false)
+    }
+
+    private suspend fun runClear(owned: Active, attempt: ClearAttempt, retry: Boolean): Result<Unit> = withContext(
+        NonCancellable + Dispatchers.IO,
+    ) {
+        try {
+            // No return/import callback runs here. Host.close verifies the old process and profile release.
+            owned.session.discardAndClose()
+            owned.lease?.close()
+            owned.lease = null
+            val result = attempt.service.execute(attempt.confirmation, retry) {
+                sourceCurrent(owned) && !owned.cancelled.get() && owned.clearAttempt === attempt
+            }
+            attempt.result = result
+            owned.result = result
+            if (result is CookieApplyResult.Applied && result.committed) {
+                owned.cancelled.set(true)
+                owned.ticket?.cancel()
+                owned.clearAttempt = null
+                feedbackState.value = null
+                clearCanDismissState.value = false
+                windowClosed(owned.session)
+                Result.success(Unit)
+            } else {
+                clearCanDismissState.value =
+                    helper.cookieJar.status.value == CookieApplyStatus.Ready && !attempt.service.cleanupPending
+                failure(
+                    if (result is CookieApplyResult.Applied || result == CookieApplyResult.NothingPending) {
+                        DesktopSourceBrowserFailure.CommitFailed
+                    } else {
+                        reason(result)
+                    },
+                )
+            }
+        } catch (_: Exception) {
+            attempt.result = attempt.service.result
+            clearCanDismissState.value = owned.session.state.value.phase == WindowsSourceBrowserSession.Phase.Closed &&
+                helper.cookieJar.status.value == CookieApplyStatus.Ready && !attempt.service.cleanupPending
+            failure(
+                if (attempt.service.cleanupPending ||
+                    owned.session.state.value.phase != WindowsSourceBrowserSession.Phase.Closed
+                ) {
+                    DesktopSourceBrowserFailure.CleanupPending
+                } else {
+                    DesktopSourceBrowserFailure.CommitFailed
+                },
+            )
+        } finally {
+            clearingState.value = false
+            attempt.done.complete(Unit)
+        }
+    }
+
+    fun dismissClearFailure(session: WindowsSourceBrowserSession): Boolean {
+        val owned = current.get()?.takeIf { it.session === session } ?: return false
+        synchronized(owned) {
+            if (owned.clearAttempt == null || clearingState.value || !clearCanDismissState.value ||
+                helper.cookieJar.status.value != CookieApplyStatus.Ready ||
+                session.state.value.phase != WindowsSourceBrowserSession.Phase.Closed
+            ) {
+                return false
+            }
+            owned.clearAttempt = null
+            owned.cancelled.set(true)
+            owned.result = CookieApplyResult.StorageFailure
+        }
+        owned.ticket?.cancel()
+        clearCanDismissState.value = false
+        feedbackState.value = null
+        windowClosed(session)
+        return true
+    }
 
     suspend fun open(
         sourceId: Long,
@@ -118,7 +310,7 @@ class DesktopSourceBrowserController(
             url,
             networkContext = networkContext,
             prepareNavigation = { native -> prepare(owned, native) },
-            navigationAllowed = { sourceCurrent(owned) && !owned.cancelled.get() },
+            navigationAllowed = { sourceCurrent(owned) && !owned.cancelled.get() && owned.clearAttempt == null },
             onReturn = { native -> returned(owned, native) },
         )
         owned = Active(
@@ -131,6 +323,8 @@ class DesktopSourceBrowserController(
             purpose,
             ticket,
             isCurrentSource,
+            sourceId,
+            source,
         )
         if (!current.compareAndSet(null, owned)) return failure(DesktopSourceBrowserFailure.Busy)
         feedbackState.value = null
@@ -141,7 +335,9 @@ class DesktopSourceBrowserController(
         }
         owned.watch = scope.launch {
             while (current.get() === owned) {
-                if (session.state.value.phase == WindowsSourceBrowserSession.Phase.Closed) {
+                if (session.state.value.phase == WindowsSourceBrowserSession.Phase.Closed &&
+                    owned.clearAttempt == null
+                ) {
                     windowClosed(session)
                     break
                 }
@@ -196,6 +392,23 @@ class DesktopSourceBrowserController(
     }
 
     private suspend fun returned(owned: Active, native: WindowsSourceBrowserHost) {
+        synchronized(owned) {
+            if (owned.clearAttempt != null || owned.cancelling ||
+                owned.returning
+            ) {
+                throw failWork(DesktopSourceBrowserFailure.Busy)
+            }
+            owned.returning = true
+            owned.actionToken = Any()
+        }
+        try {
+            returnedWork(owned, native)
+        } finally {
+            synchronized(owned) { owned.returning = false }
+        }
+    }
+
+    private suspend fun returnedWork(owned: Active, native: WindowsSourceBrowserHost) {
         if (owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.Cancelled)
         if (helper.cookieJar.status.value != CookieApplyStatus.Ready) {
             // A prior claimed commit has a durable result. Retrying its projection is not a new import.
@@ -249,10 +462,29 @@ class DesktopSourceBrowserController(
     }
 
     fun returnToApp() {
-        current.get()?.session?.returnToApp()
+        current.get()?.let { owned ->
+            synchronized(owned) {
+                if (owned.clearAttempt != null) return
+                owned.actionToken = Any()
+            }
+            owned.session.returnToApp()
+        }
     }
     fun retry() {
+        current.get()?.let { owned ->
+            val attempt = owned.clearAttempt
+            if (attempt != null) {
+                synchronized(owned) {
+                    if (clearingState.value || clearCanDismissState.value) return
+                    clearingState.value = true
+                    attempt.done = CompletableDeferred()
+                }
+                scope.launch { runClear(owned, attempt, retry = true) }
+                return
+            }
+        }
         current.get()?.session?.let { session ->
+            current.get()?.actionToken = Any()
             if (session.state.value.phase == WindowsSourceBrowserSession.Phase.Ready) {
                 session.returnToApp()
             } else {
@@ -264,24 +496,35 @@ class DesktopSourceBrowserController(
     fun cancel(): Boolean = current.get()?.let(::cancelOwned) ?: true
 
     private fun cancelOwned(owned: Active): Boolean {
-        if (owned.retrying.get() || owned.imported.get()) return false
-        val operation = owned.operation
-        if (operation != null && !operation.cancel() && owned.result == null) return false
-        owned.cancelled.set(true)
-        owned.ticket?.cancel()
         synchronized(owned) {
-            if (owned.cleanup?.isActive != true) {
-                owned.cleanup = scope.launch {
-                    try {
-                        owned.session.discardAndClose { resetNative(owned, it) }
-                        windowClosed(owned.session)
-                    } catch (_: Exception) {
-                        feedbackState.value = DesktopSourceBrowserFailure.CleanupPending
+            if (owned.clearAttempt != null || owned.cancelling || owned.retrying.get() ||
+                owned.imported.get()
+            ) {
+                return false
+            }
+            owned.cancelling = true
+        }
+        try {
+            val operation = owned.operation
+            if (operation != null && !operation.cancel() && owned.result == null) return false
+            owned.cancelled.set(true)
+            owned.ticket?.cancel()
+            synchronized(owned) {
+                if (owned.cleanup?.isActive != true) {
+                    owned.cleanup = scope.launch {
+                        try {
+                            owned.session.discardAndClose { resetNative(owned, it) }
+                            windowClosed(owned.session)
+                        } catch (_: Exception) {
+                            feedbackState.value = DesktopSourceBrowserFailure.CleanupPending
+                        }
                     }
                 }
             }
+            return true
+        } finally {
+            owned.cancelling = false
         }
-        return true
     }
 
     private suspend fun resetNative(owned: Active, native: WindowsSourceBrowserHost) {
@@ -313,6 +556,19 @@ class DesktopSourceBrowserController(
     suspend fun closeAndJoin() = withContext(NonCancellable) {
         stopped.set(true)
         current.get()?.let { owned ->
+            val clearing = owned.clearAttempt
+            if (clearing != null) {
+                clearing.done.await()
+                clearing.service.close()
+                owned.session.discardAndClose()
+                owned.clearAttempt = null
+                owned.cancelled.set(true)
+                owned.result = clearing.result ?: CookieApplyResult.StorageFailure
+                owned.ticket?.cancel()
+                windowClosed(owned.session)
+                scope.cancel()
+                return@withContext
+            }
             val operation = owned.operation
             if (operation != null && !operation.cancel()) operation.awaitResult()
             owned.cancelled.set(true)
@@ -324,6 +580,7 @@ class DesktopSourceBrowserController(
 
     fun windowClosed(session: WindowsSourceBrowserSession) {
         val owned = current.get()?.takeIf { it.session === session } ?: return
+        if (owned.clearAttempt != null) return
         if (session.state.value.phase != WindowsSourceBrowserSession.Phase.Closed ||
             !current.compareAndSet(owned, null)
         ) {

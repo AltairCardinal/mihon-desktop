@@ -75,6 +75,7 @@ class DesktopNetworkHelper(
     private val connectionTestTimeoutMillis: Long = 15_000,
     challengeManager: CloudflareChallengeManager? = null,
     internal val extensionNetworkContext: DesktopExtensionNetworkContext = DesktopExtensionNetworkContext(),
+    cookieJarOverride: DesktopCookieJar? = null,
 ) : AutoCloseable, DesktopExtensionCookiePort, DesktopNetworkMaintenancePort, DesktopNetworkRoutingPort {
     private val routeMonitor = DesktopRouteMonitor()
     private val pluginClients = ConcurrentHashMap<String, OkHttpClient>()
@@ -86,7 +87,7 @@ class DesktopNetworkHelper(
     override val activeGlobalProxy: DesktopProxyRuntimeConfig? = proxyConfig
     val activeDohProvider: DohProvider = dohProvider
 
-    val cookieJar = DesktopCookieJar(
+    val cookieJar = cookieJarOverride ?: DesktopCookieJar(
         storageFile = cookieStorageFile,
     )
     private val cookieObservation = DesktopCookieHttpObservation(cookieJar)
