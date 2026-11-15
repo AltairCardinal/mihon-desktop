@@ -1,0 +1,83 @@
+package mihon.desktop.network
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.net.Proxy
+
+class SourceBrowserInputFixtureTest {
+    private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
+    private fun post(url: String, body: String) = client.newCall(
+        Request.Builder().url(url).post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build(),
+    ).execute().use { it.code }
+
+    @Test
+    fun `observations preserve real received UTF8 data without inventing inputs`() {
+        SourceBrowserInputFixture().use { fixture ->
+            assertEquals(
+                0,
+                Json.parseToJsonElement(fixture.observations()).jsonObject.getValue("accepted").jsonPrimitive.int,
+            )
+            assertEquals(
+                204,
+                post(
+                    fixture.eventsUrl,
+                    """{"kind":"focusin","activeId":"words","activeTag":"INPUT","documentFocused":true,"label":"中文"}""",
+                ),
+            )
+            val snapshot = client.newCall(Request.Builder().url(fixture.eventsUrl).build()).execute().use {
+                assertEquals(200, it.code)
+                Json.parseToJsonElement(it.body.string()).jsonObject
+            }
+            assertEquals(1, snapshot.getValue("accepted").jsonPrimitive.int)
+            assertEquals("中文", snapshot.getValue("last").jsonObject.getValue("label").jsonPrimitive.content)
+            assertEquals(1, snapshot.getValue("kinds").jsonObject.getValue("focusin").jsonPrimitive.int)
+            assertFalse(snapshot.getValue("kinds").jsonObject.containsKey("input"))
+        }
+    }
+
+    @Test
+    fun `invalid or over budget event bodies never count as input`() {
+        SourceBrowserInputFixture().use { fixture ->
+            assertEquals(400, post(fixture.eventsUrl, "not-json"))
+            assertEquals(400, post(fixture.eventsUrl, """{"kind":"unknown"}"""))
+            assertEquals(413, post(fixture.eventsUrl, "x".repeat(4097)))
+            assertEquals(
+                0,
+                Json.parseToJsonElement(fixture.observations()).jsonObject.getValue("accepted").jsonPrimitive.int,
+            )
+        }
+    }
+
+    @Test
+    fun `metadata is opt in and close requires the real POST action`() {
+        SourceBrowserInputFixture().use { fixture ->
+            assertEquals(
+                503,
+                client.newCall(Request.Builder().url(fixture.metadataUrl).build()).execute().use {
+                    it.code
+                },
+            )
+            fixture.metadataProvider = { """{"ready":true}""" }
+            assertEquals(
+                """{"ready":true}""",
+                client.newCall(Request.Builder().url(fixture.metadataUrl).build()).execute().use {
+                    it.body.string()
+                },
+            )
+            assertEquals(405, client.newCall(Request.Builder().url(fixture.closeUrl).build()).execute().use { it.code })
+            assertFalse(fixture.closeRequested.isCompleted)
+            assertEquals(200, post(fixture.closeUrl, ""))
+            assertTrue(fixture.closeRequested.isCompleted)
+        }
+    }
+}

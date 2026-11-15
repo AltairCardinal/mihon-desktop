@@ -316,3 +316,31 @@ Android app的具体变体按当前指南/任务实际配置选择；native测�
 - 最后 `sb01-focus-module-format-precompile-20261115` 定向 ktlint 六个 Kotlin/Gradle 文件与 JVM test classes 8 秒 PASS；之后 production CPP 与 17 项通过时相同，仅格式/注释/维护说明变化。主代理核对最终 7 类 XML 合计 17 项全零失败/错误/跳过，并结合未实施者 native 模块审查关闭本批代码问题；本条证据随本批修复提交保存。
 - 本轮末尾可见尝试 key `sb01-visible-20261115-c`、fresh profile `sb01-cua-20261115-c`：JVM30456/browser58748，实际父子进程/路径已核对；session1、WinSta0、host desktop Default、input desktop Default/error0。CUA 激活后同实例 GET /metadata 证实 foregroundPid=30456，threadFocus 从0变为非零子窗；controller/window均可见，DPI144/raster1.5。新候选一次当前截图仍为空白，未继续重复捕获；可访问性焦点从外层区域进入网页文档，但两次单独 Tab 及其后稳定观察均仍报告文档，未证实 editable input 聚焦。没有键入文字、调用 set_value 或打开中性弹窗；中文/网页内Tab/缩放/弹窗/Escape 仍未验收，不以协议层 COM 转发通过替代。
 - 已停止输入/观察。收尾 POST 时该服务已退出，连接被拒绝；没有据此重复启动或强杀。日志有 SB01_VISIBLE_CLOSED，协调器 exitCode=0，精确 JVM/browser PID 均不存在，确认实例已正常完成 finally 收尾；未由现有日志推断具体是哪种关闭触发。夹具的180秒上限保留，不凭 JUnit PASS 宣称交互验收完成。下一步应以实际 DOM/加速键事件观测区分“输入未到达”与“可访问性焦点呈现”，并接最终 Compose 组合宿主；SB-01/整个 roadmap 都保持未完成。
+
+
+### SB-01 — 真实 Compose 窗口与 Canvas 接线续批
+
+- 基线 `ab6014018b`。本批把此前 primitive 比较推进到真实 production Compose Window、Material 工具栏和 SwingPanel/Canvas adapter；仍属于 SB-01 宿主可行性，不提前声明 SB-03 的作品/图源入口、DI、代理/headers、Cookie reconcile 或原请求恢复完成。超过 400 行的增量围绕同一宿主 ABI、窗口生命周期及真实组合测试，未增加第二套导航或同步系统。
+- 固定窗口契约：复用 DesktopTheme、Material、Moko base/zh 字符串；显示目标域、加载、错误、重试、网页焦点及返回。owner 必须以 hidden anchor 创建 native host，再 attach 实际 Canvas；正常返回先执行 owner 保存回调，失败保留网页并显式重试，成功才 native.close → Closed → Compose Window 移除/peer 释放。外部 owner 必须先 await closeAndJoin 再卸载；任意外部强制移除 peer 不保证上述顺序，只保留 CleanupPending 所有权并尽力收尾，不伪称已安全保存会话。
+- ABI 升为 3，旧 ABI 2 明确拒绝。attach 同一真实 parent 仅同步 client bounds、可见性及位置，不反复 reparent；焦点请求只有同进程、可见、非最小化且前台 parent 已有实际 OS 焦点时才向真实 controller 委托，不主动激活/抢焦点。MoveFocusRequested 通过弱 owner、关闭解绑和串行状态供 Compose 把 Tab 边界交还工具栏；COM 事件契约测试不能替代真实键盘源验收。
+- 已确认的有效红测：`sb01-attach-red2-20261115` 实际 Canvas HWND 与 controller parent 不同；`sb01-exit-red-20261115` attached parent 已通过但实际注册 handler 的 Handled 为 0；`sb01-composed-red-20261115` 真实 Compose/SwingPanel 的 Canvas parent expected 42276558 / actual anchor 2232036，另捕获 anchor WM_SIZE 错误覆盖 attached Canvas bounds。最小实现接入真实 attach，并只让 anchor 自己仍是 parent 时消费其 WM_SIZE。并非类缺失/构建失败造成的红测。
+- 中性输入夹具复用单个 loopback 页面，DOM 实际事件回显 activeElement、document.hasFocus 与按键/输入计数，服务端只记录已收到的有限事件（每条最多 4KiB、固定类型计数及最后一条），不以观察器制造输入成功。显式 Compose 可见 fixture 复用 production Window/Session，并记录关闭原因；JUnit 生命周期通过不等于中文输入、缩放、弹窗或 Escape 已验收。
+
+- 第一轮 `sb01-composed-green-init-red-20261115` 停在测试返回类型/格式检查，未执行行为测试，不计有效红测。机械修正后 `sb01-composed-green-init-red2-20261115` 32 秒完成：Attachment 1 项、真实 Compose 返回组合 1 项、事件夹具 HTTP 3 项均 PASS/零跳过；初始化契约 1 项按预期失败。主代理已读取原始 XML 核对。
+- 初始化有效红测由 test-only 编译单元直接 include production source，在真实引擎初始化 ready 后通过相同 STA 注入 E_FAIL，再交回真实 JVM factory；旧实现实际返回 Opened，而测试期待 Unavailable/InitializationFailed。此测试仅证明受控初始化失败契约，不声称 WebView2 自然拒绝过事件注册。修复要求 ready 同时满足 CookieManager 存在与初始化 HRESULT 成功，拒绝失败 owner 并按既有关闭链释放 profile 锁；失败测试及相同范围补验随最终结果记录。
+
+- `sb01-monitor-red-init-green-20261115` 31 秒：初始化失败契约已 PASS（ready=false、InitializationFailed、真实 profile 锁释放）；原 Compose 返回项仍 PASS，新增监控项有效红为 expected Failed / actual Ready。该用例由真实 Material 返回动作进入公开 owner callback，callback 实际关闭 native host 后抛错；StateFlow 即时记录 Return 失败，再检查真实 state() 异常不得永久保留 Ready，Canvas/Window 必须仍存在。最小修复将取消独立传播，其它异常与返回 callback 的最终状态通过同一 session lock 串行化后反馈 Failed；正常 Returning/Closed 不被误报。主代理已核对两类原始 XML，未把并行编译/格式失败算作产品红测。
+
+- 最终 `sb01-composed-final-focused-20261115` 73 秒 BUILD SUCCESSFUL：指定 10 类 native 共 21 项（既有 Native7/Resource1/HTTPS4/Focus1/Module1/Shape2/Runtime1，加 Attachment1/Compose2/Initialization1），另事件夹具 JVM 3 项，全部 0 失败/错误/跳过；本批定向 ktlint 及 git diff --check 通过。主代理独立读取全部 XML，复审 native 执行时 parent/focus guard、弱事件解绑、初始化失败、session 取消及有序 close 的实际实现，前述问题关闭。原始日志含 Chrome_WidgetWin_0 unregister Error1411 行，但测试及现有窗口/进程/锁资源断言均通过，仅记录观察，不据此作因果推断或扩大验证。
+- 可重现的同范围命令如下；本次另经忽略目录的定向 ktlint init script 只检查本批文件，不运行完整模块/全量/发布构建：
+
+```powershell
+python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261115 -- .\gradlew.bat :app-desktop:nativeWindowTest --tests mihon.desktop.network.WindowsSourceBrowserFocusNativeTest --tests mihon.desktop.network.WindowsSourceBrowserHostShapeNativeTest --tests mihon.desktop.network.WindowsSourceBrowserHttpsNativeTest --tests mihon.desktop.network.WindowsSourceBrowserModuleLifecycleNativeTest --tests mihon.desktop.network.WindowsSourceBrowserNativeTest --tests mihon.desktop.network.WindowsSourceBrowserResourceNativeTest --tests mihon.desktop.network.WindowsSourceBrowserRuntimeNativeTest --tests mihon.desktop.network.WindowsSourceBrowserAttachmentNativeTest --tests mihon.desktop.network.WindowsSourceBrowserComposeWindowNativeTest --tests mihon.desktop.network.WindowsSourceBrowserInitializationNativeTest :app-desktop:jvmTest --tests mihon.desktop.network.SourceBrowserInputFixtureTest -PincludeSourceBrowserNative=true --offline --no-parallel --max-workers=2 --console=plain
+```
+
+- 实际 production DLL 242,688 bytes，SHA256 `86938db2b07eb3082dede50c29a6ce4365ec73e3195998ae838d86216cec89d7`；ABI3/x64、SDK 1.0.3537.50、MSVC14.44.35207/Windows SDK10.0.26100.0，与构建来源清单一致。这是磁盘 native 文件，不是预览包或内存测量。本批尚无作品/图源入口或可交付体验包；末尾可见观察单独记录，SB-01/roadmap 仍保持未完成。
+
+- 末尾实际 Compose 可见验收：key `sb01-compose-visible-20261115-d`，fresh profile `sb01-compose-cua-20261115-d`，实际 JVM43132、Adoptium21 java.exe、loopback50262，与 CUA 返回的唯一 `Source webpage — 127.0.0.1` 窗口匹配。无窗口 helper/CREATE_NO_WINDOW 启动；本轮截图真实显示 Compose 工具栏及网页内容，不再是空白；不能据此反推此前空白的原因。
+- 实际操作：点击中文字段后 DOM 显示 INPUT#words/documentFocused=true，尽管 UIA focused_element 仍报告 document；工具键入“你好，世界”，截图及字段值确认文字，实际 beforeinput/input 各1。单次 Tab 后 DOM 转 BUTTON#record，Enter 触发记录并显示相同文字；点击本地弹窗按钮后实际 alert 在网页上方显示、可读，popup-open=1。此为工具 Unicode 输入，不冒充实体中文 IME 候选窗验收；当前 devicePixelRatio=1.5/width946，不代表跨 DPI 或缩放已通过。
+- **新发现、尚未修复的真实产品失败**：alert 显示时单次 Escape 后弹窗关闭，但整个 Compose 浏览器也随后退出；稳定窗口枚举无该 Java 窗口，日志同步记录 owner return、Closed。未满足设计§9.2“弹框先消费 Escape”，不能凭隐藏测试全绿勾选 SB-01。根按桌面归还规则停止全部输入/观察，不在前台占用期修改/重编译；下一轮应先为这一真实 Escape 分层失败建立回归并最小修复，再复验受影响路径。
+- 收尾已由本次 Escape 进入正常 session/host finally：terminal reason=compose-or-native-return，事件22条（popup-open/close各1、record1、input1），SB01_COMPOSE_VISIBLE_CLOSED，协调器exit0；精确 JVM43132不存在，本profile WebView2查询无返回。未额外POST、未强杀用户进程。JUnit PASS只证明本次生命周期正常收尾，**不表示Escape交互验收通过**。真实双向Tab跨工具栏、缩放、跨DPI及完整输入法仍未验收，SB-01和完整roadmap保持active/未完成。

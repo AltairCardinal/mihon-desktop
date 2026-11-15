@@ -1,0 +1,369 @@
+package mihon.desktop.platform.browser
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.SwingPanel
+import com.sun.jna.Native
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import mihon.desktop.network.WindowsSourceBrowserHost
+import mihon.desktop.platform.DesktopPlatformPaths
+import okhttp3.HttpUrl
+import java.awt.BorderLayout
+import java.awt.Canvas
+import java.awt.EventQueue
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
+import java.awt.event.HierarchyBoundsAdapter
+import java.awt.event.HierarchyEvent
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.JPanel
+import javax.swing.SwingUtilities
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Owns the browser until native cleanup succeeds. Normal return closes native before Closed removes
+ * the Compose Window and disposes its Canvas peer. External owners must await closeAndJoin before
+ * unmounting the composition. Forced external unmount cannot promise native-before-peer ordering;
+ * peer loss retains this cleanup owner and attempts native close without claiming ordered shutdown.
+ */
+class WindowsSourceBrowserSession private constructor(
+    private val paths: DesktopPlatformPaths,
+    private val target: HttpUrl,
+    private val resources: File?,
+    private val onReturn: suspend (WindowsSourceBrowserHost) -> Unit,
+) {
+    enum class Phase { Opening, Ready, Returning, Failed, CleanupPending, Closed }
+    enum class Failure { Open, Return, Cleanup }
+    data class State(
+        val phase: Phase,
+        val failure: Failure? = null,
+        val focusExitSerial: Long = 0,
+        val focusExitDirection: Int = 0,
+    )
+
+    val displayHost: String = target.host
+    private val mutableState = MutableStateFlow(State(Phase.Opening))
+    val state = mutableState.asStateFlow()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lock = Mutex()
+    private val returnGate = AtomicBoolean()
+    private val syncGate = AtomicBoolean()
+    private val syncDirty = AtomicBoolean()
+    private var host: WindowsSourceBrowserHost? = null
+
+    @Volatile private var peer: BrowserCanvasPeer? = null
+
+    @Volatile private var opening: Job? = null
+    private var monitor: Job? = null
+    private val closed = CompletableDeferred<Unit>()
+
+    @Volatile private var closeAttempt: CompletableDeferred<Unit>? = null
+    private var observedNativeReturn = false
+    private var returnPrepared = false
+
+    class ClosePendingException(val session: WindowsSourceBrowserSession) :
+        IllegalStateException("Browser return or cleanup is pending; retain this session and retry")
+
+    private fun peerReady(canvas: BrowserCanvasPeer) {
+        peer = canvas
+        opening = scope.launch {
+            lock.withLock {
+                if (mutableState.value.phase == Phase.Closed || returnGate.get()) return@withLock
+                try {
+                    if (host != null) {
+                        synchronizeCanvas(canvas)
+                        return@withLock
+                    }
+                    val owner = browserEdt { Native.getComponentPointer(SwingUtilities.getWindowAncestor(canvas)) }
+                    val opened = if (resources == null) {
+                        WindowsSourceBrowserHost.open(paths, owner, visible = false)
+                    } else {
+                        WindowsSourceBrowserHost.open(paths, owner, visible = false, resourceDirectory = resources)
+                    }
+                    when (val result = opened) {
+                        is WindowsSourceBrowserHost.OpenResult.Opened -> host = result.host
+                        is WindowsSourceBrowserHost.OpenResult.CleanupPending -> {
+                            host = result.host
+                            mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
+                            return@withLock
+                        }
+                        is WindowsSourceBrowserHost.OpenResult.Unavailable -> {
+                            mutableState.value = State(Phase.Failed, Failure.Open)
+                            return@withLock
+                        }
+                    }
+                    val current = checkNotNull(host)
+                    observedNativeReturn = false
+                    returnPrepared = false
+                    synchronizeCanvas(canvas)
+                    current.navigate(target)
+                    kotlinx.coroutines.withTimeout(20_000) {
+                        while (current.state().navigations == 0) delay(25)
+                    }
+                    mutableState.value = State(Phase.Ready)
+                    if (browserEdt { canvas.isFocusOwner }) current.requestFocus()
+                    monitor = scope.launch {
+                        try {
+                            while (true) {
+                                val native = current.state()
+                                if (native.returnRequested && !observedNativeReturn) {
+                                    observedNativeReturn = true
+                                    returnToApp()
+                                }
+                                if (!returnGate.get() && mutableState.value.phase == Phase.Ready) {
+                                    mutableState.value = mutableState.value.copy(
+                                        focusExitSerial = native.focusExitSerial,
+                                        focusExitDirection = native.focusExitDirection,
+                                    )
+                                }
+                                delay(50)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Return may close the real backend and then fail. Serialize with the
+                            // callback's final state so a transient Returning cannot swallow failure.
+                            lock.withLock {
+                                if (!returnGate.get() && mutableState.value.phase == Phase.Ready) {
+                                    mutableState.value = State(Phase.Failed, Failure.Open)
+                                }
+                            }
+                        }
+                    }
+                } catch (pending: WindowsSourceBrowserHost.CleanupPendingException) {
+                    host = pending.host
+                    mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    mutableState.value = State(Phase.Failed, Failure.Open)
+                }
+            }
+        }
+    }
+
+    /** Failed save keeps the native owner and page available; retry never claims a session was saved. */
+    fun returnToApp() {
+        val attempt = synchronized(returnGate) {
+            if (!returnGate.compareAndSet(false, true)) return
+            CompletableDeferred<Unit>().also { closeAttempt = it }
+        }
+        opening?.cancel()
+        scope.launch {
+            try {
+                lock.withLock {
+                    val current = host
+                    if (current != null && !returnPrepared && mutableState.value.phase != Phase.CleanupPending) {
+                        mutableState.value = State(Phase.Returning)
+                        try {
+                            onReturn(current)
+                            returnPrepared = true
+                        } catch (_: Exception) {
+                            mutableState.value = State(Phase.Ready, Failure.Return)
+                            returnGate.set(false)
+                            throw ClosePendingException(this@WindowsSourceBrowserSession)
+                        }
+                    }
+                    finishClose()
+                    if (mutableState.value.phase !=
+                        Phase.Closed
+                    ) {
+                        throw ClosePendingException(this@WindowsSourceBrowserSession)
+                    }
+                }
+                attempt.complete(Unit)
+            } catch (error: Exception) {
+                attempt.completeExceptionally(error)
+            }
+        }
+    }
+
+    private suspend fun finishClose() {
+        mutableState.value = State(Phase.Returning)
+        try {
+            host?.close()
+            host = null
+            monitor?.cancel()
+            mutableState.value = State(Phase.Closed)
+            closed.complete(Unit)
+            scope.cancel()
+        } catch (_: Exception) {
+            mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
+            returnGate.set(false)
+        }
+    }
+
+    fun retry() {
+        if (mutableState.value.phase == Phase.CleanupPending) {
+            returnToApp()
+        } else if (mutableState.value.phase == Phase.Failed) {
+            scope.launch {
+                lock.withLock {
+                    try {
+                        host?.close()
+                        host = null
+                    } catch (_: Exception) {
+                        mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
+                        return@withLock
+                    }
+                    mutableState.value = State(Phase.Opening)
+                    peer?.let(::peerReady)
+                }
+            }
+        }
+    }
+
+    suspend fun closeAndJoin() {
+        if (closed.isCompleted) return
+        returnToApp()
+        checkNotNull(closeAttempt).await()
+    }
+
+    fun focusPage() {
+        EventQueue.invokeLater { peer?.requestFocusInWindow() }
+    }
+
+    /** The callback runs on EDT only when this real native window still owns foreground focus. */
+    suspend fun focusToolbar(direction: Int, action: () -> Unit): Boolean = browserEdt {
+        val canvas = peer
+        if (canvas != null && SwingUtilities.getWindowAncestor(canvas)?.isActive == true &&
+            mutableState.value.phase == Phase.Ready && !returnGate.get()
+        ) {
+            if (direction == 2) canvas.transferFocusBackward() else canvas.transferFocus()
+            action()
+            true
+        } else {
+            false
+        }
+    }
+
+    private suspend fun synchronizeCanvas(canvas: BrowserCanvasPeer) {
+        val parent = browserEdt {
+            check(canvas.isDisplayable) { "Browser Canvas peer is no longer displayable" }
+            Native.getComponentPointer(canvas)
+        }
+        host?.attachTo(parent)
+    }
+
+    private fun focusGained(event: FocusEvent) {
+        val reason = when (event.cause) {
+            FocusEvent.Cause.TRAVERSAL_FORWARD -> WindowsSourceBrowserHost.FocusReason.NEXT
+            FocusEvent.Cause.TRAVERSAL_BACKWARD -> WindowsSourceBrowserHost.FocusReason.PREVIOUS
+            else -> WindowsSourceBrowserHost.FocusReason.PROGRAMMATIC
+        }
+        scope.launch {
+            lock.withLock {
+                if (!returnGate.get() && mutableState.value.phase == Phase.Ready) host?.requestFocus(reason)
+            }
+        }
+    }
+
+    private fun syncPeer() {
+        // Canvas geometry events are coalesced; no native wait occurs inside an AWT callback.
+        syncDirty.set(true)
+        if (!syncGate.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                do {
+                    syncDirty.set(false)
+                    lock.withLock {
+                        if (!returnGate.get() &&
+                            mutableState.value.phase == Phase.Ready
+                        ) {
+                            peer?.let { synchronizeCanvas(it) }
+                        }
+                    }
+                } while (syncDirty.get())
+            } catch (_: Exception) {
+                if (!returnGate.get()) mutableState.value = State(Phase.Failed, Failure.Open)
+            } finally {
+                syncGate.set(false)
+                if (syncDirty.get() && mutableState.value.phase != Phase.Closed) syncPeer()
+            }
+        }
+    }
+
+    private fun peerLost() {
+        if (mutableState.value.phase != Phase.Closed) {
+            // An external owner violated close-before-unmount. Retain this owner until cleanup succeeds.
+            mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
+            returnToApp()
+        }
+    }
+
+    private class BrowserCanvasPeer(private val session: WindowsSourceBrowserSession) : Canvas() {
+        init {
+            isFocusable = true
+            addComponentListener(object : ComponentAdapter() {
+                override fun componentResized(e: ComponentEvent) = session.syncPeer()
+                override fun componentShown(e: ComponentEvent) = session.syncPeer()
+                override fun componentHidden(e: ComponentEvent) = session.syncPeer()
+            })
+            addHierarchyBoundsListener(object : HierarchyBoundsAdapter() {
+                override fun ancestorMoved(e: HierarchyEvent) = session.syncPeer()
+                override fun ancestorResized(e: HierarchyEvent) = session.syncPeer()
+            })
+            addHierarchyListener { session.syncPeer() }
+            addFocusListener(object : FocusAdapter() {
+                override fun focusGained(e: FocusEvent) {
+                    session.focusGained(e)
+                }
+            })
+        }
+        override fun addNotify() {
+            super.addNotify()
+            session.peerReady(this)
+        }
+        override fun removeNotify() {
+            session.peerLost()
+            super.removeNotify()
+        }
+    }
+
+    internal fun createPanel(): JPanel = JPanel(BorderLayout()).apply {
+        add(BrowserCanvasPeer(this@WindowsSourceBrowserSession))
+    }
+
+    companion object {
+        fun create(
+            paths: DesktopPlatformPaths,
+            target: HttpUrl,
+            resourceDirectory: File? = null,
+            onReturn: suspend (WindowsSourceBrowserHost) -> Unit,
+        ) = WindowsSourceBrowserSession(paths, target, resourceDirectory, onReturn)
+    }
+}
+
+@Composable
+fun SourceBrowserCanvas(session: WindowsSourceBrowserSession, modifier: Modifier = Modifier) {
+    SwingPanel(factory = session::createPanel, modifier = modifier)
+}
+
+internal suspend fun <T> browserEdt(action: () -> T): T = suspendCancellableCoroutine { continuation ->
+    EventQueue.invokeLater {
+        if (continuation.isActive) {
+            try {
+                continuation.resume(action())
+            } catch (error: Throwable) {
+                continuation.resumeWithException(error)
+            }
+        }
+    }
+}

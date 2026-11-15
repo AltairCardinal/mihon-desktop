@@ -313,8 +313,10 @@ val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser"
     outputs.file(sourceBrowserAppResources.map { it.file("windows/WebView2-LICENSE.txt") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("abi1.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("missing-abi.dll") })
-    outputs.file(sourceBrowserTestFixtures.map { it.file("abi2-incomplete.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi2.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi3-incomplete.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("runtime-missing/mihon-source-browser.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("initialization-error/mihon-source-browser.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("browser/mihon-source-browser.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("tls-fixture.p12") })
     // Only the opt-in native fixture uses this short-lived, isolated certificate.

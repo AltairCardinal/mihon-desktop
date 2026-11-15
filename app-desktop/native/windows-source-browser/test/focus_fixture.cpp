@@ -5,6 +5,7 @@ class FocusControllerObserver final : public Microsoft::WRL::RuntimeClass<
     ComPtr<ICoreWebView2Controller> actual;
 public:
     unsigned calls = 0;
+    unsigned parentWrites = 0;
     int reason = -1;
     HRESULT moveResult = E_PENDING;
     explicit FocusControllerObserver(ICoreWebView2Controller* controller) : actual(controller) {}
@@ -29,7 +30,7 @@ public:
     HRESULT STDMETHODCALLTYPE add_AcceleratorKeyPressed(ICoreWebView2AcceleratorKeyPressedEventHandler* handler, EventRegistrationToken* token) override { return actual->add_AcceleratorKeyPressed(handler, token); }
     HRESULT STDMETHODCALLTYPE remove_AcceleratorKeyPressed(EventRegistrationToken token) override { return actual->remove_AcceleratorKeyPressed(token); }
     HRESULT STDMETHODCALLTYPE get_ParentWindow(HWND* value) override { return actual->get_ParentWindow(value); }
-    HRESULT STDMETHODCALLTYPE put_ParentWindow(HWND value) override { return actual->put_ParentWindow(value); }
+    HRESULT STDMETHODCALLTYPE put_ParentWindow(HWND value) override { ++parentWrites; return actual->put_ParentWindow(value); }
     HRESULT STDMETHODCALLTYPE NotifyParentWindowPositionChanged() override { return actual->NotifyParentWindowPositionChanged(); }
     HRESULT STDMETHODCALLTYPE Close() override { return actual->Close(); }
     HRESULT STDMETHODCALLTYPE get_CoreWebView2(ICoreWebView2** value) override { return actual->get_CoreWebView2(value); }

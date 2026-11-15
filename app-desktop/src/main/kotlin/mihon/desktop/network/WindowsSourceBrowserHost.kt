@@ -34,12 +34,38 @@ class WindowsSourceBrowserHost private constructor(
     val profileDirectory: File,
     val runtimeVersion: String,
 ) {
+    enum class FocusReason(val nativeValue: Int) { PROGRAMMATIC(0), NEXT(1), PREVIOUS(2) }
+
+    /** Synchronizes a caller-owned in-process AWT peer; the caller must close this host before disposing it. */
+    suspend fun attachTo(parent: Pointer) = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            context.ensureActive()
+            require(Pointer.nativeValue(parent) != 0L) { "Invalid browser parent" }
+            check(handle != 0L) { "Browser is closed" }
+            check(api.sb_attach(handle, parent) == 0) { "Browser attachment failed" }
+        }
+    }
+
+    /** Never activates a window: the caller must first focus its visible foreground AWT peer. */
+    suspend fun requestFocus(reason: FocusReason = FocusReason.PROGRAMMATIC): Boolean = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            context.ensureActive()
+            check(handle != 0L) { "Browser is closed" }
+            val result = api.sb_focus(handle, reason.nativeValue)
+            check(result >= 0) { "Browser focus request failed" }
+            result == 1
+        }
+    }
     data class State(
         val ready: Boolean,
         val error: Int,
         val navigations: Int,
         val returnRequested: Boolean,
         val browserPid: Long,
+        val focusExitSerial: Long,
+        val focusExitDirection: Int,
     )
 
     class Cookie(
@@ -148,6 +174,8 @@ class WindowsSourceBrowserHost private constructor(
             value.getValue("navigations").jsonPrimitive.int,
             value.getValue("returnRequested").jsonPrimitive.boolean,
             value.getValue("browserPid").jsonPrimitive.long,
+            value.getValue("focusExitSerial").jsonPrimitive.long,
+            value.getValue("focusExitDirection").jsonPrimitive.int,
         )
     }
 
@@ -250,9 +278,11 @@ class WindowsSourceBrowserHost private constructor(
                             "sb_open",
                             "sb_call",
                             "sb_cookie",
+                            "sb_attach",
+                            "sb_focus",
                             "sb_close",
                         ).forEach(native::getFunction)
-                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 20064
+                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 30064
                     } catch (_: LinkageError) {
                         false
                     }
@@ -334,4 +364,6 @@ private interface SourceBrowserNativeApi : Library {
         sameSite: Int,
     ): Int
     fun sb_close(handle: Long): Int
+    fun sb_attach(handle: Long, parent: Pointer): Int
+    fun sb_focus(handle: Long, reason: Int): Int
 }

@@ -2695,4 +2695,9 @@
     <string name="sync_deferred_list_open">View items awaiting restoration</string>
     <string name="sync_invalid_saved_data">Some sync data failed validation; other progress is retained</string>
     <string name="sync_invalid_saved_hint">This data has not been restored and needs application investigation. Diagnostic details are available below.</string>
+    <string name="desktop_source_browser_title">Source webpage</string>
+    <string name="desktop_source_browser_return">Return to app</string>
+    <string name="desktop_source_browser_focus_content">Webpage content</string>
+    <string name="desktop_source_browser_return_failed">Could not finish returning. The webpage remains open. Try again.</string>
+    <string name="desktop_source_browser_cleanup_failed">The webpage could not close completely. Retry to finish closing.</string>
 </resources>

@@ -2,8 +2,6 @@ package mihon.desktop.network
 
 import com.sun.jna.Library
 import com.sun.jna.Native
-import com.sun.net.httpserver.HttpServer
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -14,7 +12,6 @@ import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.io.File
-import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicReference
 
 /** Explicit manual fixture in the existing native runner. Never selected by the normal native tag alone. */
@@ -35,63 +32,24 @@ class WindowsSourceBrowserVisibleFixtureTest {
                 "LOCALAPPDATA" to root.path,
             ),
         )
-        val close = CompletableDeferred<Unit>()
         val metadataApi = AtomicReference<VisiblePresentationMetadataApi?>()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/metadata") { exchange ->
-            val api = metadataApi.get()
-            if (exchange.requestMethod != "GET" || api == null) {
-                exchange.sendResponseHeaders(503, -1)
-                exchange.close()
-            } else {
+        val fixture = SourceBrowserInputFixture()
+        val close = fixture.closeRequested
+        fixture.metadataProvider = {
+            metadataApi.get()?.let { api ->
                 val buffer = ByteArray(16 * 1024)
                 val length = api.sb_test_presentation_metadata(buffer, buffer.size)
-                if (length <= 0) {
-                    exchange.sendResponseHeaders(503, -1)
-                    exchange.close()
-                } else {
-                    exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
-                    exchange.sendResponseHeaders(200, length.toLong())
-                    exchange.responseBody.use { it.write(buffer, 0, length) }
-                }
+                if (length > 0) buffer.decodeToString(0, length, throwOnInvalidSequence = true) else null
             }
         }
-        server.createContext("/close") { exchange ->
-            if (exchange.requestMethod == "POST") {
-                exchange.sendResponseHeaders(200, -1)
-                exchange.close()
-                close.complete(Unit)
-            } else {
-                exchange.sendResponseHeaders(405, -1)
-                exchange.close()
-            }
-        }
-        server.createContext("/") { exchange ->
-            val page = """
-                <!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>SB-01 中性输入夹具</title>
-                <style>body{font:18px sans-serif;max-width:760px;margin:40px;color:#203040;background:#f8fafc}input,button{font:inherit;padding:12px;margin:8px 0}input{width:90%}button{display:block}output{display:block;min-height:40px;background:white;padding:12px}:focus-visible{outline:3px solid #126acf}</style>
-                <h1>SB-01 可见原生夹具</h1><p>仅本地中性输入，不涉及账号或登录。</p>
-                <label for="words">中文输入</label><input id="words" placeholder="请键入：你好，世界" autocomplete="off">
-                <button id="record">记录当前文字</button><output id="result">尚未记录</output>
-                <button id="popup">打开本地测试弹窗</button>
-                <p id="scale"></p><button id="close">返回应用并关闭夹具</button>
-                <p>可观察 Tab 焦点、中文输入和 Ctrl+加号/减号缩放。Escape 或窗口关闭也会触发宿主收尾。</p>
-                <script>document.querySelector('#record').onclick=()=>{document.querySelector('#result').textContent=document.querySelector('#words').value};document.querySelector('#popup').onclick=()=>alert('SB01 本地测试弹窗');document.querySelector('#close').onclick=()=>fetch('/close',{method:'POST'});function scale(){document.querySelector('#scale').textContent='devicePixelRatio='+devicePixelRatio+' / width='+innerWidth}window.onresize=scale;scale()</script>
-                </html>
-            """.trimIndent().toByteArray(Charsets.UTF_8)
-            exchange.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
-            exchange.sendResponseHeaders(200, page.size.toLong())
-            exchange.responseBody.use { it.write(page) }
-        }
-        server.start()
         try {
-            val url = "http://127.0.0.1:${server.address.port}/"
+            val url = fixture.url
             val profile = paths.configDir.resolve("source-browser/webview2").canonicalPath
             val pid = ProcessHandle.current().pid()
             val javaExecutable = ProcessHandle.current().info().command().orElse("unknown")
             println(
                 "SB01_VISIBLE_READY pid=$pid java=$javaExecutable profile=$profile " +
-                    "url=$url title=Mihon — 图源网页 close=${url}close timeoutSeconds=180",
+                    "url=$url title=Mihon — 图源网页 close=${fixture.closeUrl} events=${fixture.eventsUrl} timeoutSeconds=180",
             )
             System.out.flush()
             val diagnostics = System.getProperty("mihon.sourceBrowser.visibleDiagnostics").toBoolean()
@@ -131,16 +89,18 @@ class WindowsSourceBrowserVisibleFixtureTest {
                     System.out.flush()
                     metadataApi.set(api)
                 }
-                withTimeoutOrNull(180_000) {
+                val terminal = withTimeoutOrNull(180_000) {
                     while (!close.isCompleted && !host.state().returnRequested) delay(100)
+                    if (close.isCompleted) "page-close" else "native-return"
                 }
+                println("SB01_VISIBLE_TERMINAL reason=${terminal ?: "timeout"} events=${fixture.observations()}")
             } finally {
                 metadataApi.set(null)
                 host.close()
             }
             println("SB01_VISIBLE_CLOSED pid=${ProcessHandle.current().pid()} profile=$profile")
         } finally {
-            server.stop(0)
+            fixture.close()
         }
     }
 }

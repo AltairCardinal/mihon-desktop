@@ -31,15 +31,18 @@ struct Host {
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
     ComPtr<ICoreWebView2CookieManager> cookies;
+    ComPtr<ICoreWebView2MoveFocusRequestedEventHandler> focusExitHandler;
     HRESULT error = E_PENDING;
     unsigned pending = 1;
     unsigned navigations = 0;
     bool stopping = false;
     bool returnRequested = false;
+    unsigned long long focusExitSerial = 0;
+    int focusExitDirection = 0;
     std::mutex queueMutex;
     std::deque<std::function<void()>> queue;
     bool accepting = true;
-    EventRegistrationToken navigationToken{}, acceleratorToken{};
+    EventRegistrationToken navigationToken{}, acceleratorToken{}, focusExitToken{};
     std::promise<void> exited;
     std::shared_future<void> exit = exited.get_future().share();
     void finishPending() { --pending; if (stopping && pending == 0) PostQuitMessage(0); }
@@ -106,7 +109,11 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(host));
     }
     if (host && message == WM_SIZE && host->controller) {
-        RECT bounds; GetClientRect(hwnd, &bounds); host->controller->put_Bounds(bounds); return 0;
+        HWND parent = nullptr;
+        if (SUCCEEDED(host->controller->get_ParentWindow(&parent)) && parent == hwnd) {
+            RECT bounds; GetClientRect(hwnd, &bounds); host->controller->put_Bounds(bounds);
+        }
+        return 0;
     }
     if (host && host->controller && !host->stopping) {
         if (message == WM_SETFOCUS) {
@@ -200,6 +207,18 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                         }
                                         return S_OK;
                                     }).Get(), &host->acceleratorToken);
+                                host->focusExitHandler = Callback<ICoreWebView2MoveFocusRequestedEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2Controller*, ICoreWebView2MoveFocusRequestedEventArgs* args) -> HRESULT {
+                                        auto host = weak.lock(); if (!host || host->stopping || !host->controller) return S_OK;
+                                        HWND parent = nullptr; COREWEBVIEW2_MOVE_FOCUS_REASON reason;
+                                        if (FAILED(host->controller->get_ParentWindow(&parent)) || !IsWindow(parent) || parent == host->window ||
+                                            FAILED(args->get_Reason(&reason)) ||
+                                            (reason != COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT && reason != COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS)) return S_OK;
+                                        if (FAILED(args->put_Handled(TRUE))) return E_FAIL;
+                                        host->focusExitDirection = static_cast<int>(reason); ++host->focusExitSerial;
+                                        return S_OK;
+                                    });
+                                checked(controller->add_MoveFocusRequested(host->focusExitHandler.Get(), &host->focusExitToken));
                             }
                             host->finishPending(); return S_OK;
                             } catch (...) { host->error = E_FAIL; host->finishPending(); return S_OK; }
@@ -225,7 +244,11 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
     } catch (...) { host->error = E_FAIL; }
     { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; host->queue.clear(); }
         if (host->web) host->web->remove_NavigationCompleted(host->navigationToken);
-        if (host->controller) { host->controller->remove_AcceleratorKeyPressed(host->acceleratorToken); host->controller->Close(); }
+        if (host->controller) {
+            host->controller->remove_AcceleratorKeyPressed(host->acceleratorToken);
+            host->controller->remove_MoveFocusRequested(host->focusExitToken); host->controller->Close();
+        }
+        host->focusExitHandler.Reset();
         host->cookies.Reset(); host->web.Reset(); host->controller.Reset(); host->environment.Reset();
         if (host->window) { DestroyWindow(host->window); host->window = nullptr; }
         if (SUCCEEDED(initialized)) CoUninitialize();
@@ -246,7 +269,52 @@ static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
     if (!PostThreadMessageW(host->threadId, dispatchMessage, 0, 0)) { host->queue.pop_back(); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) int sb_abi() noexcept { return 20064; }
+extern "C" __declspec(dllexport) int sb_abi() noexcept { return 30064; }
+extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* target) noexcept {
+    try {
+        auto host = findHost(id); if (!host) return -1;
+        auto parent = static_cast<HWND>(target);
+        auto reply = std::make_shared<std::promise<int>>(); auto result = reply->get_future();
+        if (!post(host, [host, parent, reply] {
+            try {
+                DWORD pid = 0; RECT client{}; HWND actual = nullptr;
+                GetWindowThreadProcessId(parent, &pid);
+                if (host->stopping || !host->controller || !IsWindow(parent) || pid != GetCurrentProcessId() ||
+                    !GetClientRect(parent, &client)) { reply->set_value(-1); return; }
+                checked(host->controller->get_ParentWindow(&actual));
+                if (actual != parent) checked(host->controller->put_ParentWindow(parent));
+                checked(host->controller->put_Bounds(client));
+                checked(host->controller->put_IsVisible(IsWindowVisible(parent) && !IsIconic(GetAncestor(parent, GA_ROOT))));
+                checked(host->controller->NotifyParentWindowPositionChanged());
+                reply->set_value(0);
+            } catch (...) { reply->set_value(-4); }
+        })) return -2;
+        if (result.wait_for(30s) != std::future_status::ready) return -3;
+        return result.get();
+    } catch (...) { return -6; }
+}
+extern "C" __declspec(dllexport) int sb_focus(unsigned long long id, int reason) noexcept {
+    try {
+        auto host = findHost(id); if (!host || reason < 0 || reason > 2) return -1;
+        auto reply = std::make_shared<std::promise<int>>(); auto result = reply->get_future();
+        if (!post(host, [host, reply, reason] {
+            try {
+                if (host->stopping || !host->controller) { reply->set_value(-1); return; }
+                HWND parent = nullptr; checked(host->controller->get_ParentWindow(&parent));
+                DWORD pid = 0; const DWORD thread = GetWindowThreadProcessId(parent, &pid);
+                GUITHREADINFO info{}; info.cbSize = sizeof(info);
+                const auto root = GetAncestor(parent, GA_ROOT);
+                if (!IsWindow(parent) || pid != GetCurrentProcessId() || !IsWindowVisible(parent) || !IsWindowEnabled(parent) ||
+                    !root || IsIconic(root) || GetForegroundWindow() != root || !GetGUIThreadInfo(thread, &info) ||
+                    (info.hwndFocus != parent && !IsChild(parent, info.hwndFocus))) { reply->set_value(0); return; }
+                checked(host->controller->MoveFocus(static_cast<COREWEBVIEW2_MOVE_FOCUS_REASON>(reason)));
+                reply->set_value(1);
+            } catch (...) { reply->set_value(-4); }
+        })) return -2;
+        if (result.wait_for(30s) != std::future_status::ready) return -3;
+        return result.get();
+    } catch (...) { return -6; }
+}
 extern "C" __declspec(dllexport) int sb_runtime(wchar_t* buffer, int capacity) noexcept {
     LPWSTR version = nullptr; HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(nullptr, &version);
     if (FAILED(hr) || !version) return -1;
@@ -285,9 +353,11 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                 if (host->stopping) { reply->set_value("!closed"); return; }
                 if (operation == 3) {
                     UINT32 pid = 0; if (host->web) host->web->get_BrowserProcessId(&pid);
-                    reply->set_value("{\"ready\":" + std::string(host->cookies ? "true" : "false") +
+                    reply->set_value("{\"ready\":" + std::string(host->cookies && SUCCEEDED(host->error) ? "true" : "false") +
                         ",\"error\":" + std::to_string(host->error) + ",\"navigations\":" + std::to_string(host->navigations) +
                         ",\"returnRequested\":" + (host->returnRequested ? "true" : "false") +
+                        ",\"focusExitSerial\":" + std::to_string(host->focusExitSerial) +
+                        ",\"focusExitDirection\":" + std::to_string(host->focusExitDirection) +
                         ",\"browserPid\":" + std::to_string(pid) + "}"); return;
                 }
                 if (!host->cookies) { reply->set_value("!unavailable"); return; }

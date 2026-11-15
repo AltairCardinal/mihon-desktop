@@ -21,12 +21,28 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 ## ABI 与所有权
 
-- `sb_abi`：`20064` 表示 ABI 2/x64；新增 `sb_cookie`，不兼容 ABI 1。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
+- `sb_abi`：`30064` 表示 ABI 3/x64；新增 `sb_attach`、`sb_focus` 及状态中的焦点退出序号，不兼容 ABI 1/2。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
 - `sb_open`：配置实例的 `configDir/source-browser/webview2`，创建排他的 `.mihon-browser.lock`。启动到独立 STA 消息循环；验证 runtime 返回的真实数据目录与指定 profile 相同。应用拥有的 HWND 是候选形态，尚未完成与嵌入 pane 的原生比较。
 - `sb_call`：导航、全 profile Cookie API 枚举、有限状态。所有 COM 访问和元数据复制在 STA。队列上限 256、枚举上限 4096、JVM输出上限 4 MiB；不完整、超时或超限明确失败，不截断。异步回调持有独立 owner/promise，不借用 JVM 输出 buffer；超时后的回调不会写已返回的内存。
 - `sb_cookie`：通过原生 CreateCookie/AddOrUpdateCookie 写入 name/value/domain/path/expiry、Secure、HttpOnly、SameSite；expiry `-1` 表示 session。`navigate(url, initialCookies)` 先完整验证不可变输入，再持同一 host monitor 等待逐项 STA 写入，并通过异步 GetCookies 读回确认值、属性和过期删除，全部确认后才调用 Navigate；其他 navigate/close 不能插入批次中间。无效输入零写入，原生拒绝/不完整读回时零导航；已完成的部分写入仍留在隔离 profile，不是原子事务，不修改生产 jar。每次写入前、读回前和导航前检查取消；已经提交的写入/导航不承诺撤回。等待 host monitor 期间取消已做真实红绿验证，精确发生在写入/确认期间的竞态仍 NOT_RUN。
 - `sb_close`：停止接收、收尾在途回调、解绑事件并在 STA 关闭 controller、释放 COM/HWND，等待对应 browser 进程退出后才释放 profile 锁。进程由实际 WebView 的 BrowserProcessId 取得，打开稳定句柄并检查 PID 和创建时间，不按进程名扫描或强杀。外部等待上限 30 秒；超时、进程句柄获取/身份验证/等待失败均保留 owner 与 profile 锁，调用者必须处理 cleanup pending；等待失败可凭保留的同一进程句柄重试，无法取得可信句柄时不能宣称已清理，须由应用关闭处理。初始化失败清理不成功返回 `CleanupPending(host)`，初始化取消清理不成功通过 `CleanupPendingException.host` 移交所有权，不能丢弃它。
 - JVM 方法在 IO 执行，关闭使用不可取消的有限等待；正常关闭幂等。原始 Cookie 的值不进入 toString/日志。返回的是 native 属性，不承诺 partition 属性或浏览器 profile 无损迁移；通用完整性、删除和冲突语义属于 SB-02。
+
+## 组合宿主的原生契约
+
+`WindowsSourceBrowserSession`/`DesktopSourceBrowserWindow` 使用真实 ComposeWindow 与 SwingPanel Canvas 消费此 port；尚无图源/作品页面入口，也没有通用会话提交接线。组合 owner **必须以 `open(visible=false)` 创建 host**，原生 HWND 只作隐藏 STA/lifecycle anchor；`attachTo` 不自动隐藏既有可见 owned-window。宿主形态与实际输入仍需原生验收，不能由隐藏集成测试冻结。
+
+`attachTo(parent: Pointer)` 在 IO 的同一 host monitor 内，等待 STA 校验现存同 PID HWND，再同步实际 GetClientRect、controller ParentWindow/Bounds/IsVisible 与 NotifyParentWindowPositionChanged。调用者负责提供真实 AWT peer 并保有它；同 parent 只同步，不重复 reparent。controller 可见性跟随 parent 的实际可见性及顶层未最小化状态，不强制隐藏页面预渲染。挂接后 anchor 的 WM_SIZE 不再覆盖 Canvas bounds。失败可能已完成部分 COM 更新，调用者须保留 owner 并执行 close/retry，不能先移除 Canvas。
+
+`requestFocus(FocusReason)` 的 PROGRAMMATIC/NEXT/PREVIOUS 对应原生 0/1/2。排队动作在 STA **执行当时**检查实际 parent 可见、enabled、顶层为当前 foreground、未最小化，且 parent 或其真实后代已有系统焦点；不满足返回 false。它不激活窗口、不调用 SetFocus/AttachThreadInput、不忙等。无效或关闭的 host 明确失败。Canvas 的 focusGained 才请求进入引擎，尺寸同步不会主动抢焦点；所有异步原生等待均不占 EDT。
+
+实际 controller 的 MoveFocusRequested 仅在 attached parent 存在且不是 anchor、未 stopping、reason 为 NEXT/PREVIOUS 时标记 Handled，并递增 `State.focusExitSerial`、记录 `focusExitDirection`（1/2）；owned-window、未知原因保留默认处理。弱 owner 回调不调用 Java/EDT，close 先解绑 token、释放 handler、关闭 controller，再由组合 owner dispose AWT/Compose peer。UI 轮询序号，在自身窗口仍 active 时把焦点交回 Compose；serial 是观测事件，不改变旧 returnRequested 的 sticky 语义。
+
+`WindowsSourceBrowserAttachmentNativeTest` 通过真实隐藏 AWT Canvas 和 COM metadata 验证 parent/三次 bounds 同步、anchor WM_SIZE 隔离、同 parent 零 reparent、隐藏 focus 零 MoveFocus 及 close 不销毁 AWT peer。Tab 退出测试把标准 COM args 送入已注册到真实 controller 的 production handler，只证明 Handled/State/解绑契约，**不代表引擎真实键盘 Tab 越界**。可见焦点成功、双向 Tab、中文输入和跨 DPI 仍必须另记实际观察。
+
+ready 必须同时具有 CookieManager 且初始化 HRESULT 成功，必需事件注册失败不能误报 ready。`test/initialization_fixture.cpp` 仅编入独立测试 DLL：同一 production 源码真实引擎 ready 后，在返回 production JVM factory 前受控注入 E_FAIL；用实际 State/factory 验证 InitializationFailed 及 profile 锁释放。它证明失败契约，不声称 WebView2 自然拒绝注册，也不进入 production DLL 或应用资源。
+
+组合 owner 在实际 navigation 完成后才进入 Ready；后台状态读取失败反馈 Failed，取消单独传播，不覆盖正常 Returning/Closed。原生 sticky 返回请求每个会话仅响应一次，`onReturn` 失败保留页面且不自动重复保存；用户可通过 Material 返回按钮明确重试。成功返回后先等待 native close，再移除 ComposeWindow/Canvas。`closeAndJoin` 失败通过携带 session 的 pending 异常移交所有权，调用者不得丢弃它；外部强拆 AWT peer 仍违反 close-before-unmount 契约。隐藏 Compose 集成用例通过真实 WM_CLOSE、挂起/失败 owner 回调和实际 Material 按钮语义验证这些路径，不代表可见键盘输入已验收。
 
 ## 当前证据与限制
 
