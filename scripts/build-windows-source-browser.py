@@ -82,7 +82,7 @@ def main() -> None:
     run([compiler, "/nologo", "/LD", "/MT", "/EHsc", "/std:c++17", "/utf-8", "/O2", "/Brepro", source,
          "/link", "/MACHINE:X64", "/INCREMENTAL:NO", "/OUT:" + str(output), "WebView2LoaderStatic.lib",
          "user32.lib", "ole32.lib", "version.lib", "advapi32.lib", "shell32.lib", "shlwapi.lib"], build, env)
-    manifest = {"abi": 6, "architecture": "x64", "sdkVersion": VERSION, "sdkUrl": SDK_URL,
+    manifest = {"abi": 7, "architecture": "x64", "sdkVersion": VERSION, "sdkUrl": SDK_URL,
                 "sdkSha256": SDK_SHA256, "compiler": str(compiler), "windowsSdk": sdk_version,
                 "runtime": "Evergreen; static WebView2 loader and MSVC CRT", "dllSha256": digest(output),
                 "sourceSha256": digest(source), "buildScriptSha256": digest(Path(__file__))}
@@ -94,7 +94,8 @@ def main() -> None:
         for name, defines in (("abi1", []), ("missing-abi", ["/DMISSING_ABI"]),
                               ("abi2", ["/DOLD_ABI"]), ("abi3", ["/DABI3"]),
                               ("abi4", ["/DABI4"]), ("abi5", ["/DABI5"]),
-                              ("abi6-incomplete", ["/DCURRENT_ABI"]),
+                              ("abi6", ["/DABI6"]),
+                              ("abi7-incomplete", ["/DCURRENT_ABI"]),
                               ("runtime-missing/mihon-source-browser", ["/DMISSING_RUNTIME"])):
             target = fixtures / f"{name}.dll"
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -121,6 +122,15 @@ def main() -> None:
              "/IMPLIB:" + str(build / "initialization-fixture.lib"), "WebView2LoaderStatic.lib",
              "user32.lib", "ole32.lib", "version.lib", "advapi32.lib", "shell32.lib", "shlwapi.lib"], build, env)
         fixture_hashes["initialization-error/mihon-source-browser.dll"] = digest(initialization_output)
+        network_fixture = source.parent / "test/network_fault_fixture.cpp"
+        network_output = fixtures / "network-fault/mihon-source-browser.dll"
+        network_output.parent.mkdir(parents=True, exist_ok=True)
+        run([compiler, "/nologo", "/LD", "/MT", "/EHsc", "/std:c++17", "/utf-8", "/O2", "/Brepro",
+             "/Fo" + str(build / "network-fault-fixture.obj"), network_fixture,
+             "/link", "/MACHINE:X64", "/INCREMENTAL:NO", "/OUT:" + str(network_output),
+             "/IMPLIB:" + str(build / "network-fault-fixture.lib"), "WebView2LoaderStatic.lib",
+             "user32.lib", "ole32.lib", "version.lib", "advapi32.lib", "shell32.lib", "shlwapi.lib"], build, env)
+        fixture_hashes["network-fault/mihon-source-browser.dll"] = digest(network_output)
         keytool = shutil.which("keytool")
         if not keytool:
             raise RuntimeError("JDK keytool is required for the isolated HTTPS test fixture")
@@ -140,6 +150,7 @@ def main() -> None:
         manifest["testFixtures"]["focusIntentSourceSha256"] = digest(source.parent / "test/focus_intent_fixture.cpp")
         manifest["testFixtures"]["attachmentSourceSha256"] = digest(source.parent / "test/attachment_fixture.cpp")
         manifest["testFixtures"]["initializationSourceSha256"] = digest(initialization_fixture)
+        manifest["testFixtures"]["networkFaultSourceSha256"] = digest(network_fixture)
         manifest["testFixtures"]["dialogSourceSha256"] = digest(source.parent / "test/dialog_fixture.cpp")
     output.with_suffix(".build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(extracted / "LICENSE.txt", output.parent / "WebView2-LICENSE.txt")

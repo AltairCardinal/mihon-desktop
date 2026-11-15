@@ -41,10 +41,16 @@ class DesktopSourceSessionApplier(
         AutoCloseable { projection.compareAndSet(binding, null) }
     }
 
-    suspend fun apply(base: CookieSnapshot, web: CookieSnapshot): CookieApplyResult {
+    suspend fun apply(
+        base: CookieSnapshot,
+        web: CookieSnapshot,
+        tryClaim: () -> Boolean = {
+            true
+        },
+    ): CookieApplyResult {
         if (!active) return CookieApplyResult.OwnerClosed
         val port = projection.get() ?: return CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
-        return transaction.apply(UUID.randomUUID().toString(), port.id, base, web)
+        return transaction.apply(UUID.randomUUID().toString(), port.id, base, web, tryClaim)
     }
 
     suspend fun retry(): CookieApplyResult = transaction.retry()

@@ -355,3 +355,39 @@ RI08复用前置核对：Android现用`libs.richeditor.compose`版本1.0.0-rc13�
 - `SOURCE／PROJECT_POLICY`：Desktop adapter固定到Compose Foundation Desktop 1.10.2的实际platformScrollConfig，按AWT精确滚动、scrollAmount、viewport及density得到像素再归一化dp，每事件最多80dp。顶部Foundation不派发nested postScroll，故Initial记录事件前顶部条件，Final只接受同一未消费事件；nested scroll与实际lazy位置变化只记录活动／撤销，不制造刷新量。内部API抑制仅限adapter文件，升级须复验原生单位及消费顺序。RI06分类Ctrl滚轮仍走独立链路。
 - `SOURCE／PROJECT_POLICY`：实际factory分别接同一LibraryUpdateScheduler的acceptNow／acceptSingle，忙碌返回拒绝，接受柄保留原请求的完成／失败／取消结果；不能在join后读取后来任务的全局结果。初始store拒绝不得借历史Completed，未启动取消也须有明确结果。详情原More／SourceRetry继续使用SaveSourceMangaForDetails，刷新可用性同时检查这条原owner链与当前gesture任务。完整分类使用实际category ID，默认分类提示使用本地化名称。
 - 验证边界：用户2026-10-02确认仅有Windows鼠标，精确触控板暂缺；必做实体条目保持未验收，不将fractional AWT、离屏density或其他平台输入当作替代。当前实现／专项证据见唯一迭代报告，最终发布及硬件门禁仍由RI18取得。
+
+
+## 2026-11-15 图源网页入口与窗口（SB-03 固定验收）
+
+本节为 PROJECT_POLICY，基线 `0756dcff3a541560645bd4c2d1e6c3c7c961a613`。
+消费既有 Material 组件、Window/Canvas 宿主与共享 Cookie 事务，不建立第二套导航或登录重试状态机。
+具体实现、失败和未验收项统一记录在图源浏览器 roadmap，不以本契约宣称已通过。
+
+- **入口/身份**：作品详情新增“在应用内打开”，保留外部浏览器及 Tracking；图源浏览页新增普通网页入口。
+  普通 Browse 只持登记 source ID、原 Source 引用与准确 URL，没有查询重试权限。
+  全局搜索只复用逐源登录恢复，不新增与某个源无关的网页入口；显示和点击不重新猜源 ID。
+- **状态/所有者**：同一 profile 仅一个 controller 与原生窗口，窗口由应用 owner 挂载，离开原页面不强拆 Canvas。
+  Opening/Ready/Returning/Failed/CleanupPending/Closed 沿现有宿主语义；打开结果等待真实 Ready，失败不伪报已打开。
+  RuntimeMissing、网络上下文不支持、快照不完整、冲突、待投影与清理失败保留安全反馈，不展示异常原始 URL/头/凭据。
+- **网络/首航**：首个网页导航前完成有效网络上下文及 Cookie 播种；UA 同时用于请求与脚本。
+  初始来源头限定 scheme+host+port，跨 origin 重定向不继承来源敏感头；普通浏览不扩大 Cookie allowlist。
+  不支持的显式 SOCKS/DoH/自建请求链明确失败，不静默直连；网络策略改变后旧上下文不能继续接收新的应用动作。
+- **返回/取消**：返回应用、无更高弹层的 Escape、关闭窗口均先采集和提交，成功后才销毁原生 peer。
+  失败保留网页及重试/放弃导入入口；网页历史后退优先留在网页，无历史时才返回应用。
+  显式取消可在真实 IO 准入 claim 前获胜；已 claim 的有限提交等待真实结果，不能把后台保存误报为取消。
+  取消/放弃按当前主 Jar 清理或隔离未提交网页材料，不回放打开时旧快照，也不让下次悄悄导入。
+- **清理/反馈**：清除此站网页登录态需确认，明确只影响本机及域共享图源，不清其他站点。
+  “已保存会话”与“原请求恢复成功”分别反馈；只有原 LoginRecovery 的准确请求、源实例和有效代际能至多重试一次。
+  改查询、离页、换源/扩展或取消后，迟到结果不能启动旧请求；普通 Browse 返回零自动查询。
+- **焦点/安全/关闭**：窗口首次显示前绑定应用焦点与独立截图保护 owner，不能让 browser attach 覆盖主窗口的保护对象。
+  同一 app-lock owner 的主窗/网页互相转焦不触发离开应用；真正外部焦点仍走原生命周期。
+  锁定时网页不可见；应用关闭保留 composition 至 native close 完成，失败保留实际 cleanup owner。
+  主题及控件尺寸复用现有 DesktopTheme/Material，工具栏窄窗仍可返回，不增加硬编码色表。
+
+| 契约 | 真实入口与断言 |
+| --- | --- |
+| SB-UI-01 | 作品详情及图源页实际点击 → 同一实例 entry/controller → 稳定源引用、登记 ID、准确 URL；旧外部/Tracking 保留 |
+| SB-UI-02 | 真实 401 → 原生网页登录 → 返回提交 → 同一请求单次 200；改查询/同 ID 换扩展的迟到结果零重试 |
+| SB-UI-03 | document/XHR/asset 使用固定 UA/路由，脚本 UA 一致；跨 origin 敏感头不泄漏；不支持策略有具体反馈 |
+| SB-UI-04 | 返回失败/取消/清站确认/关闭竞争执行真实 production 工作流，保完整组、真实结果与清理所有权 |
+| SB-UI-05 | 两个真实窗口的独立保护与同 owner 焦点交接；隐藏事件测试仅证明处理链，末尾可见原生路径另记实际观察 |

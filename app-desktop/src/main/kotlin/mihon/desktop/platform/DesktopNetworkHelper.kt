@@ -165,6 +165,101 @@ class DesktopNetworkHelper(
         return clientForPlugin(packageName)
     }
 
+    fun browserNetworkContext(
+        sourceId: Long,
+        actualClient: OkHttpClient,
+        headers: okhttp3.Headers,
+        target: okhttp3.HttpUrl,
+        headerOrigin: okhttp3.HttpUrl = target,
+    ): mihon.desktop.network.SourceBrowserContextResult {
+        fun unsupported(reason: mihon.desktop.network.SourceBrowserContextFailure) =
+            mihon.desktop.network.SourceBrowserContextResult.Unsupported(reason)
+        if (activeDohProvider != DohProvider.OFF) {
+            return unsupported(mihon.desktop.network.SourceBrowserContextFailure.DohUnsupported)
+        }
+        val expected = clientForSource(sourceId)
+        if (actualClient.cookieJar !== expected.cookieJar || actualClient.proxy != expected.proxy ||
+            actualClient.proxySelector !== expected.proxySelector || actualClient.dns !== expected.dns ||
+            actualClient.interceptors != expected.interceptors ||
+            actualClient.networkInterceptors != expected.networkInterceptors
+        ) {
+            return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SourceClientUnsupported)
+        }
+        val forbidden =
+            setOf(
+                "host",
+                "connection",
+                "proxy-authorization",
+                "proxy-connection",
+                "content-length",
+                "transfer-encoding",
+            )
+        if (headers.size > 64 || headers.names().size != headers.size ||
+            headers.names().any { it.lowercase() in forbidden } ||
+            headers.sumOf { (name, value) ->
+                name.toByteArray(Charsets.UTF_8).size +
+                    value.toByteArray(Charsets.UTF_8).size
+            } >
+            65_536 ||
+            target.username.isNotEmpty() || target.password.isNotEmpty() ||
+            headerOrigin.username.isNotEmpty() || headerOrigin.password.isNotEmpty()
+        ) {
+            return unsupported(mihon.desktop.network.SourceBrowserContextFailure.InvalidHeaders)
+        }
+        val agent = headers["User-Agent"].takeUnless { it.isNullOrBlank() } ?: defaultUserAgentProvider()
+        if (agent.length > 2048) return unsupported(mihon.desktop.network.SourceBrowserContextFailure.InvalidHeaders)
+        val policy = browserPolicy(sourceId)
+        val route = when (policy.mode) {
+            GlobalNetworkMode.DIRECT -> mihon.desktop.network.SourceBrowserRoute.Direct
+            GlobalNetworkMode.SYSTEM -> {
+                if (systemProxySelector !is WindowsSystemProxySelector) {
+                    return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SystemProxyUnsupported)
+                }
+                mihon.desktop.network.SourceBrowserRoute.System
+            }
+            GlobalNetworkMode.MANUAL -> {
+                val proxy = policy.proxy
+                    ?: return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SourceClientUnsupported)
+                if (proxy.type != Proxy.Type.HTTP) {
+                    return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SocksUnsupported)
+                }
+                mihon.desktop.network.SourceBrowserRoute.HttpProxy(proxy.host, proxy.port)
+            }
+        }
+        return mihon.desktop.network.SourceBrowserContextResult.Ready(
+            mihon.desktop.network.SourceBrowserNetworkContext(
+                agent,
+                headers.newBuilder().removeAll("User-Agent").build(),
+                setOf(headerOrigin.newBuilder().encodedPath("/").query(null).fragment(null).build()),
+                route,
+                isCurrent = { browserPolicy(sourceId) == policy },
+            ),
+        )
+    }
+
+    private data class BrowserPolicy(
+        val owner: String?,
+        val pluginMode: PluginNetworkMode?,
+        val mode: GlobalNetworkMode,
+        val proxy: DesktopProxyRuntimeConfig?,
+    )
+
+    private fun browserPolicy(sourceId: Long): BrowserPolicy {
+        val owner = sourceOwner(sourceId)
+        val mode = owner?.let { appPreferences?.pluginNetworkMode(it)?.get() }
+        return when (mode) {
+            PluginNetworkMode.DIRECT -> BrowserPolicy(owner, mode, GlobalNetworkMode.DIRECT, null)
+            PluginNetworkMode.SYSTEM -> BrowserPolicy(owner, mode, GlobalNetworkMode.SYSTEM, null)
+            PluginNetworkMode.MANUAL -> BrowserPolicy(
+                owner,
+                mode,
+                GlobalNetworkMode.MANUAL,
+                appPreferences?.pluginProxyRuntimeConfig(checkNotNull(owner)),
+            )
+            else -> BrowserPolicy(owner, mode, activeGlobalMode, activeGlobalProxy)
+        }
+    }
+
     internal fun clientForCurrentExtension(): OkHttpClient =
         extensionNetworkContext.currentPackage()?.let(::clientForPlugin) ?: client
 

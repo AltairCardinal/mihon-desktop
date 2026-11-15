@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Note
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -736,6 +737,7 @@ internal fun MangaDetailActionRow(
     onTracking: () -> Unit,
     trackingCount: Int = 0,
     onOpenInBrowser: () -> Unit,
+    onOpenInWebView: (() -> Unit)? = null,
 ) {
     val linkActions = mangaUrl?.let { mangaLinkActions(it) }
     val actions = mangaDetailPrimaryActionTypes(
@@ -796,13 +798,19 @@ internal fun MangaDetailActionRow(
                                 Text(trackingCount.toString())
                             }
                         }
-                    MangaDetailPrimaryActionType.OPEN_IN_BROWSER ->
+                    MangaDetailPrimaryActionType.OPEN_IN_BROWSER -> {
+                        if (onOpenInWebView != null) {
+                            IconButton(onClick = onOpenInWebView) {
+                                Icon(Icons.Default.Language, MR.strings.action_open_in_web_view.localized())
+                            }
+                        }
                         IconButton(onClick = onOpenInBrowser) {
                             Icon(
                                 Icons.Default.OpenInBrowser,
                                 contentDescription = MR.strings.action_open_in_browser.localized(),
                             )
                         }
+                    }
                     MangaDetailPrimaryActionType.COPY_LINK ->
                         IconButton(onClick = linkActions!!.copyLink) {
                             Icon(Icons.Default.Link, contentDescription = MR.strings.action_copy_link.localized())

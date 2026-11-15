@@ -24,7 +24,9 @@ class CookieApplyTransaction(
         projectionId: String?,
         base: CookieSnapshot,
         web: CookieSnapshot,
+        tryClaim: () -> Boolean = { true },
     ): CookieApplyResult = owned {
+        if (!tryClaim()) return@owned CookieApplyResult.Cancelled
         var record: CookieApplyRecord? = null
         try {
             when (val prepared = store.prepare(operationId, projectionId, base, web)) {

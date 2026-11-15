@@ -21,7 +21,15 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 ## ABI 与所有权
 
-- `sb_abi`：`60064` 表示 ABI 6/x64；增加固定 Cookie CDP 采集、写入与精确删除命令，保留 ABI 4 的焦点意图票据 `sb_focus_intent`、`sb_focus_with_intent`、`sb_attach`、严格 `sb_focus` 及焦点退出序号；拒绝 ABI 1/2/3/4/5。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
+- `sb_abi`：`70064` 表示 ABI 7/x64；新增固定 `sb_open_context` 初始化 UA、来源头授权 origin 与代理路由，保留固定 Cookie CDP 命令和焦点意图票据；拒绝 ABI 1–6。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
+
+`sb_open_context` 只接收有界 UA、最多 64 个 origin、最多 64 个头（UTF-8 合计 64 KiB）和固定路由 token，不接收任意 Chromium 参数。Direct 强制不使用代理；HTTP 代理固定包含 loopback 不绕过策略；System 使用 WebView2 系统代理，仅供上层已经核实的默认系统路由。Settings2 UA 同时作用于网络与脚本。所有资源类型通过 WebResourceRequested 按 exact scheme/host/port 授权来源头；跨 origin 只移除值仍与来源配置相等的继承头，保留其它独立 SSO 值。处理失败以本地 403 封闭，不记录头或 URL。原 `sb_open` 仍保留无配置的低层兼容路径。配置是本次 owner 的冻结快照；上层负责在来源或路由失效时停止该会话，不借 native 回调读取 JVM 可变配置。
+
+JVM `navigate` 的有限 `isCurrent` 准入回调在实际 IO/Host monitor 内、首航 Cookie 播种确认完成后且提交 Navigate 前执行，不进入 STA 或 EDT；拒绝时不提交导航。已经通过最终准入并进入原生的导航不承诺撤回，后续失效由会话 owner 停止并清理。
+
+请求修改前先取得实际 WebResourceRequested deferral。头 API 失败时，只有成功创建并安装本地 403 才正常完成 deferral；无法安装拒绝响应时，先发布 `State.policyFailed`，把实际请求 URI 写为固定无网络的 `about:blank` 并读回确认，在请求与 controller 仍有效时 Complete，随后才排队关闭 controller。固定 URI 的读回本身不作为阻断证明，测试同时要求真实 HTTP 零请求。无法中和或 Complete 失败的请求继续持有，不因 close 重试而完成或释放；STA/registry/profile 所有权保持为 explicit cleanup-pending，不保证该异常能靠重试恢复。不能以 Close 返回成功推断请求已取消。最终关闭仍核对实际 browser 进程及 profile 锁。取得 deferral 本身失败时立即标记失败并请求关闭，不宣称 COM 整体失联时仍有跨 API 原子保证。上层识别该终态，不向失效引擎继续导入，也不因关闭原生窗口解除已提交主 Jar 的 Pending 屏障。
+
+`network-fault` 仅测试 DLL 通过真实 COM 委托与已注册 handler 注入 SetHeader 失败，同时分别注入 CreateWebResourceResponse/put_Response 失败。测试观察真实本地 HTTP、deferral 调用、失败状态、Session 反馈和同 profile 重开；故障导出不进入 production DLL，未开放任意协议入口。
 - `sb_open`：配置实例的 `configDir/source-browser/webview2`，创建排他的 `.mihon-browser.lock`。启动到独立 STA 消息循环；验证 runtime 返回的真实数据目录与指定 profile 相同。此 HWND 在组合宿主中作为隐藏 STA/lifecycle anchor；pane/独立窗口比较与形态冻结结论统一见 roadmap §6。
 - `sb_call`：导航、全 profile Cookie API 枚举、有限状态，以及 operation 4 的单个 Cookie 精确删除。删除输入仅为 name、原始 native domain、path 三段，以换行分隔，上限分别 1024/255/4096 字符、总长 5377，不传 Cookie 值，不开放通配整站清理。通过公开 `DeleteCookiesWithDomainAndPath` 在 STA 执行；拒绝缺段、多段或非法长度。所有 COM 访问和元数据复制在 STA。队列上限 256、枚举上限 4096、JVM输出上限 4 MiB；不完整、超时或超限明确失败，不截断。异步回调持有独立 owner/promise，不借用 JVM 输出 buffer；超时后的回调不会写已返回的内存。
 - `sb_cookie`：保留原 CreateCookie/AddOrUpdateCookie 的三种 SameSite 原始 ABI，不作为完整属性采集或 JVM 播种链路。JVM `navigate(url, initialCookies)` 先完整校验输入与明确未分区知识，再经固定 `Network.setCookies` 写入、`Storage.getCookies` 读回确认所有属性与过期删除，全部确认后才 Navigate；SameSite `-1` 通过省略协议字段保留未指定，0/1/2 分别为 None/Lax/Strict。hostOnly 以 url 且不传 domain 表达，父域 Cookie 明确传带点 domain。其他 navigate/close 不能插入同一 Host monitor 批次。无效或未知输入零写入；原生拒绝/读回不完整时零导航，已经完成的部分写入不承诺回滚，也不修改生产 jar。

@@ -2492,4 +2492,6 @@
     <string name="desktop_source_browser_focus_content">网页内容</string>
     <string name="desktop_source_browser_return_failed">暂时无法返回应用，网页仍保持打开，请重试。</string>
     <string name="desktop_source_browser_cleanup_failed">网页未能完全关闭，请重试以完成关闭。</string>
+    <string name="desktop_source_browser_network_unsupported">网页无法使用此图源当前的网络设置。请检查网络模式，或在外部浏览器中打开。</string>
+    <string name="desktop_source_browser_runtime_missing">打开此网页需要 Microsoft Edge WebView2 Runtime。请安装运行库，或使用外部浏览器。</string>
 </resources>

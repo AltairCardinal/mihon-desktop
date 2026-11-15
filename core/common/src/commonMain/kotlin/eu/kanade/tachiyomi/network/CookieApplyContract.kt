@@ -115,4 +115,5 @@ sealed interface CookieApplyResult {
     data class RepairRequired(val record: CookieApplyRecord?) : CookieApplyResult
     data object NothingPending : CookieApplyResult
     data object OwnerClosed : CookieApplyResult
+    data object Cancelled : CookieApplyResult
 }

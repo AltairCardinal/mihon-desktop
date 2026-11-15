@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mihon.desktop.network.SourceBrowserNetworkContext
 import mihon.desktop.network.WindowsSourceBrowserHost
 import mihon.desktop.platform.DesktopPlatformPaths
 import okhttp3.HttpUrl
@@ -51,6 +52,9 @@ class WindowsSourceBrowserSession private constructor(
     private val target: HttpUrl,
     private val resources: File?,
     private val onReturn: suspend (WindowsSourceBrowserHost) -> Unit,
+    private val networkContext: SourceBrowserNetworkContext?,
+    private val prepareNavigation: suspend (WindowsSourceBrowserHost) -> Unit,
+    private val navigationAllowed: () -> Boolean,
 ) {
     enum class Phase { Opening, Ready, Returning, Failed, CleanupPending, Closed }
     enum class Failure { Open, Return, Cleanup }
@@ -59,6 +63,7 @@ class WindowsSourceBrowserSession private constructor(
         val failure: Failure? = null,
         val focusExitSerial: Long = 0,
         val focusExitDirection: Int = 0,
+        val openReason: WindowsSourceBrowserHost.Reason? = null,
     )
 
     val displayHost: String = target.host
@@ -93,6 +98,8 @@ class WindowsSourceBrowserSession private constructor(
     class ClosePendingException(val session: WindowsSourceBrowserSession) :
         IllegalStateException("Browser return or cleanup is pending; retain this session and retry")
 
+    private class NetworkPolicyFailure : IllegalStateException("Browser request policy failed")
+
     private fun peerReady(canvas: BrowserCanvasPeer) {
         peer = canvas
         opening = scope.launch {
@@ -105,9 +112,15 @@ class WindowsSourceBrowserSession private constructor(
                     }
                     val owner = browserEdt { Native.getComponentPointer(SwingUtilities.getWindowAncestor(canvas)) }
                     val opened = if (resources == null) {
-                        WindowsSourceBrowserHost.open(paths, owner, visible = false)
+                        WindowsSourceBrowserHost.open(paths, owner, visible = false, networkContext = networkContext)
                     } else {
-                        WindowsSourceBrowserHost.open(paths, owner, visible = false, resourceDirectory = resources)
+                        WindowsSourceBrowserHost.open(
+                            paths,
+                            owner,
+                            visible = false,
+                            resourceDirectory = resources,
+                            networkContext = networkContext,
+                        )
                     }
                     when (val result = opened) {
                         is WindowsSourceBrowserHost.OpenResult.Opened -> host = result.host
@@ -117,7 +130,7 @@ class WindowsSourceBrowserSession private constructor(
                             return@withLock
                         }
                         is WindowsSourceBrowserHost.OpenResult.Unavailable -> {
-                            mutableState.value = State(Phase.Failed, Failure.Open)
+                            mutableState.value = State(Phase.Failed, Failure.Open, openReason = result.reason)
                             return@withLock
                         }
                     }
@@ -125,9 +138,20 @@ class WindowsSourceBrowserSession private constructor(
                     observedNativeReturn = false
                     returnPrepared = false
                     synchronizeCanvas(canvas)
-                    current.navigate(target)
+                    prepareNavigation(current)
+                    check(networkContext?.isCurrent?.invoke() != false && navigationAllowed()) {
+                        "Browser navigation context expired"
+                    }
+                    current.navigate(target, isCurrent = {
+                        networkContext?.isCurrent?.invoke() != false && navigationAllowed()
+                    })
                     kotlinx.coroutines.withTimeout(20_000) {
-                        while (current.state().navigations == 0) delay(25)
+                        while (true) {
+                            val native = current.state()
+                            if (native.policyFailed) throw NetworkPolicyFailure()
+                            if (native.navigations != 0) break
+                            delay(25)
+                        }
                     }
                     mutableState.value = State(Phase.Ready)
                     browserEdt { requestCanvasFocus(canvas, WindowsSourceBrowserHost.FocusReason.PROGRAMMATIC) }
@@ -135,6 +159,18 @@ class WindowsSourceBrowserSession private constructor(
                         try {
                             while (true) {
                                 val native = current.state()
+                                if (native.policyFailed) {
+                                    lock.withLock {
+                                        if (mutableState.value.phase != Phase.Closed) {
+                                            mutableState.value = State(
+                                                Phase.Failed,
+                                                Failure.Open,
+                                                openReason = WindowsSourceBrowserHost.Reason.NetworkContextUnsupported,
+                                            )
+                                        }
+                                    }
+                                    return@launch
+                                }
                                 if (native.returnRequested && !observedNativeReturn) {
                                     observedNativeReturn = true
                                     returnToApp()
@@ -162,6 +198,12 @@ class WindowsSourceBrowserSession private constructor(
                 } catch (pending: WindowsSourceBrowserHost.CleanupPendingException) {
                     host = pending.host
                     mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
+                } catch (_: NetworkPolicyFailure) {
+                    mutableState.value = State(
+                        Phase.Failed,
+                        Failure.Open,
+                        openReason = WindowsSourceBrowserHost.Reason.NetworkContextUnsupported,
+                    )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -249,6 +291,34 @@ class WindowsSourceBrowserSession private constructor(
         returnToApp()
         checkNotNull(closeAttempt).await()
     }
+
+    /** Discards an unclaimed browser attempt without running its return/import callback. */
+    suspend fun discardAndClose(cleanup: suspend (WindowsSourceBrowserHost) -> Unit = {}) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            opening?.cancel()
+            opening?.join()
+            lock.withLock {
+                if (mutableState.value.phase == Phase.Closed) return@withLock
+                returnGate.set(true)
+                revokeFocusIntent()
+                try {
+                    host?.let { cleanup(it) }
+                    returnPrepared = true
+                    finishClose()
+                    if (mutableState.value.phase !=
+                        Phase.Closed
+                    ) {
+                        throw ClosePendingException(this@WindowsSourceBrowserSession)
+                    }
+                } catch (failure: Exception) {
+                    if (mutableState.value.phase != Phase.CleanupPending) {
+                        mutableState.value = State(Phase.Ready, Failure.Return)
+                    }
+                    returnGate.set(false)
+                    throw failure
+                }
+            }
+        }
 
     fun focusPage() {
         EventQueue.invokeLater { peer?.requestFocusInWindow() }
@@ -408,8 +478,19 @@ class WindowsSourceBrowserSession private constructor(
             paths: DesktopPlatformPaths,
             target: HttpUrl,
             resourceDirectory: File? = null,
+            networkContext: SourceBrowserNetworkContext? = null,
+            prepareNavigation: suspend (WindowsSourceBrowserHost) -> Unit = {},
+            navigationAllowed: () -> Boolean = { true },
             onReturn: suspend (WindowsSourceBrowserHost) -> Unit,
-        ) = WindowsSourceBrowserSession(paths, target, resourceDirectory, onReturn)
+        ) = WindowsSourceBrowserSession(
+            paths,
+            target,
+            resourceDirectory,
+            onReturn,
+            networkContext,
+            prepareNavigation,
+            navigationAllowed,
+        )
     }
 }
 

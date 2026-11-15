@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <wrl.h>
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -14,11 +15,18 @@
 #include <thread>
 #include <stdexcept>
 #include <cmath>
+#include <vector>
+#include <algorithm>
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 using namespace std::chrono_literals;
 using Reply = std::shared_ptr<std::promise<std::string>>;
+struct BrowserNetworkContext {
+    std::wstring userAgent, arguments;
+    std::vector<std::wstring> origins;
+    std::vector<std::pair<std::wstring, std::wstring>> headers;
+};
 struct Host {
     std::atomic<DWORD> threadId{0};
     HWND window = nullptr;
@@ -31,6 +39,9 @@ struct Host {
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
     ComPtr<ICoreWebView2CookieManager> cookies;
+    std::shared_ptr<const BrowserNetworkContext> network;
+    ComPtr<ICoreWebView2EnvironmentOptions> environmentOptions;
+    ComPtr<ICoreWebView2WebResourceRequestedEventHandler> networkHandler;
     ComPtr<ICoreWebView2MoveFocusRequestedEventHandler> focusExitHandler;
     ComPtr<ICoreWebView2AcceleratorKeyPressedEventHandler> acceleratorHandler;
     ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> dialogOpeningReceiver, dialogClosedReceiver;
@@ -42,6 +53,8 @@ struct Host {
     bool dialogActive = false;
     bool dialogObservationReady = false;
     bool escapePressBlocked = false;
+    bool networkPolicyFailed = false;
+    std::vector<ComPtr<ICoreWebView2Deferral>> blockedNetworkRequests;
     unsigned long long focusExitSerial = 0;
     int focusExitDirection = 0;
     std::mutex queueMutex;
@@ -55,6 +68,7 @@ struct Host {
     unsigned long long focusIntentToken = 0;
     EventRegistrationToken navigationToken{}, acceleratorToken{}, focusExitToken{};
     EventRegistrationToken dialogOpeningToken{}, dialogClosedToken{};
+    EventRegistrationToken networkToken{};
     std::promise<void> exited;
     std::shared_future<void> exit = exited.get_future().share();
     void finishPending() { --pending; if (stopping && pending == 0) PostQuitMessage(0); }
@@ -110,6 +124,178 @@ static std::string quote(const std::string& value) {
     return out + "\"";
 }
 static void checked(HRESULT result) { if (FAILED(result)) throw std::runtime_error("Native operation failed"); }
+static std::wstring lowerAscii(std::wstring value) {
+    for (auto& c : value) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+    return value;
+}
+static std::wstring requestOrigin(const std::wstring& uri) {
+    const auto separator = uri.find(L"://");
+    if (separator == std::wstring::npos) return {};
+    const auto scheme = lowerAscii(uri.substr(0, separator));
+    if (scheme != L"http" && scheme != L"https") return {};
+    const auto begin = separator + 3, end = uri.find_first_of(L"/?#", begin);
+    auto authority = lowerAscii(uri.substr(begin, end == std::wstring::npos ? end : end - begin));
+    const auto user = authority.rfind(L'@');
+    if (user != std::wstring::npos) authority.erase(0, user + 1);
+    if (authority.empty() || std::any_of(authority.begin(), authority.end(), [](wchar_t c) {
+        return c <= 32 || c >= 127 || c == L'\\' || c == L'"';
+    })) return {};
+    const std::wstring port = scheme == L"https" ? L":443" : L":80";
+    if (authority.size() > port.size() && authority.compare(authority.size() - port.size(), port.size(), port) == 0)
+        authority.erase(authority.size() - port.size());
+    return scheme + L"://" + authority;
+}
+static std::wstring boundedWide(const wchar_t* value, size_t maximum) {
+    if (!value || wcsnlen_s(value, maximum + 1) > maximum) throw std::runtime_error("Network context limit");
+    return std::wstring(value);
+}
+static std::vector<std::wstring> lines(const std::wstring& value) {
+    std::vector<std::wstring> result;
+    if (value.empty()) return result;
+    size_t begin = 0;
+    for (;;) {
+        const auto end = value.find(L'\n', begin);
+        result.push_back(value.substr(begin, end == std::wstring::npos ? end : end - begin));
+        if (end == std::wstring::npos) return result;
+        begin = end + 1;
+    }
+}
+static std::shared_ptr<const BrowserNetworkContext> parseNetworkContext(const wchar_t* agent,
+    const wchar_t* origins, const wchar_t* headers, const wchar_t* route) {
+    auto context = std::make_shared<BrowserNetworkContext>();
+    context->userAgent = boundedWide(agent, 2048);
+    if (context->userAgent.empty() || std::any_of(context->userAgent.begin(), context->userAgent.end(), [](wchar_t c) {
+        return c < 32 || c == 127;
+    })) throw std::runtime_error("Invalid user agent");
+    const auto allowed = lines(boundedWide(origins, 64 * 2048));
+    if (allowed.empty() || allowed.size() > 64) throw std::runtime_error("Origin limit");
+    for (const auto& declared : allowed) {
+        auto origin = requestOrigin(declared);
+        if (origin.empty()) throw std::runtime_error("Invalid origin");
+        context->origins.push_back(std::move(origin));
+    }
+    const auto payload = boundedWide(headers, 65536);
+    if (utf8(payload.c_str()).size() > 65536) throw std::runtime_error("Header limit");
+    const auto pairs = lines(payload);
+    if (pairs.size() % 2 || pairs.size() > 128) throw std::runtime_error("Header limit");
+    const std::wstring punctuation = L"!#$%&'*+-.^_`|~";
+    const std::vector<std::wstring> forbidden = {L"host", L"connection", L"proxy-authorization", L"proxy-connection",
+        L"content-length", L"transfer-encoding", L"user-agent"};
+    for (size_t i = 0; i < pairs.size(); i += 2) {
+        const auto name = lowerAscii(pairs[i]); const auto& value = pairs[i + 1];
+        if (name.empty() || name.size() > 1024 || std::find(forbidden.begin(), forbidden.end(), name) != forbidden.end() ||
+            std::any_of(name.begin(), name.end(), [&punctuation](wchar_t c) {
+                return !((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || punctuation.find(c) != std::wstring::npos);
+            }) || std::any_of(value.begin(), value.end(), [](wchar_t c) { return (c < 32 && c != L'\t') || c == 127; }))
+            throw std::runtime_error("Invalid source header");
+        if (std::any_of(context->headers.begin(), context->headers.end(), [&name](const auto& entry) { return entry.first == name; }))
+            throw std::runtime_error("Duplicate source header");
+        context->headers.emplace_back(name, value);
+    }
+    const auto selected = boundedWide(route, 512);
+    if (selected == L"direct") context->arguments = L"--no-proxy-server";
+    else if (selected != L"system") {
+        if (selected.rfind(L"http://", 0) != 0) throw std::runtime_error("Unsupported proxy");
+        const auto authority = selected.substr(7);
+        const auto colon = authority.rfind(L':');
+        if (colon == std::wstring::npos || colon == 0 || colon + 1 == authority.size()) throw std::runtime_error("Invalid proxy");
+        const auto host = authority.substr(0, colon), port = authority.substr(colon + 1);
+        if ((host.front() == L'[' && (host.back() != L']' || host.find(L':') == std::wstring::npos)) ||
+            (host.front() != L'[' && host.find_first_of(L":[]") != std::wstring::npos))
+            throw std::runtime_error("Invalid proxy host");
+        if (port.size() > 5 || std::any_of(port.begin(), port.end(), [](wchar_t c) { return c < L'0' || c > L'9'; }) ||
+            std::stoul(port) < 1 || std::stoul(port) > 65535 || std::any_of(host.begin(), host.end(), [](wchar_t c) {
+                return !((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9') ||
+                    c == L'.' || c == L'-' || c == L'_' || c == L':' || c == L'[' || c == L']');
+            })) throw std::runtime_error("Invalid proxy");
+        context->arguments = L"--proxy-server=" + selected + L" --proxy-bypass-list=<-loopback>";
+    }
+    return context;
+}
+static bool post(std::shared_ptr<Host> host, std::function<void()> action);
+
+// Runs on the owning STA after the resource callback has returned. A failed Close retains
+// both the controller and its uncompleted requests for the existing explicit close retry.
+static bool closeFailedNetworkController(const std::shared_ptr<Host>& host) {
+    if (host->controller && FAILED(host->controller->Close())) return false;
+    host->cookies.Reset(); host->web.Reset(); host->controller.Reset();
+    invalidateFocusIntent(host, true);
+    // Do not rely on Close to commit request mutations or cancel requests. Never release an
+    // unconfirmed request here; preserve its owner and report explicit close pending.
+    return host->blockedNetworkRequests.empty();
+}
+static bool neutralizeNetworkRequest(const ComPtr<ICoreWebView2WebResourceRequest>& request) {
+    if (!request || FAILED(request->put_Uri(L"about:blank"))) return false;
+    LPWSTR actual = nullptr;
+    const HRESULT read = request->get_Uri(&actual);
+    const bool safe = SUCCEEDED(read) && actual && wcscmp(actual, L"about:blank") == 0;
+    CoTaskMemFree(actual);
+    return safe;
+}
+static void failNetworkPolicy(const std::shared_ptr<Host>& host, ComPtr<ICoreWebView2Deferral> deferred) {
+    host->networkPolicyFailed = true;
+    host->error = E_ACCESSDENIED;
+    if (deferred) host->blockedNetworkRequests.push_back(std::move(deferred));
+    // A full/shutting-down queue must not release a blocked request. Unconfirmed requests
+    // retain their Host/STA/profile owner as cleanup-pending, even if a later Close succeeds.
+    post(host, [host] { closeFailedNetworkController(host); });
+}
+static void configureNetwork(const std::shared_ptr<Host>& host) {
+    if (!host->network) return;
+    ComPtr<ICoreWebView2Settings> settings; checked(host->web->get_Settings(&settings));
+    ComPtr<ICoreWebView2Settings2> settings2; checked(settings.As(&settings2));
+    checked(settings2->put_UserAgent(host->network->userAgent.c_str()));
+    checked(host->web->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL));
+    host->networkHandler = Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+        [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+            auto host = weak.lock(); if (!host || host->stopping) return S_OK;
+            LPWSTR uri = nullptr;
+            ComPtr<ICoreWebView2Deferral> deferred;
+            ComPtr<ICoreWebView2WebResourceRequest> request;
+            if (FAILED(args->GetDeferral(&deferred)) || !deferred) {
+                failNetworkPolicy(host, nullptr);
+                return E_ACCESSDENIED;
+            }
+            try {
+                checked(args->get_Request(&request));
+                if (host->networkPolicyFailed) throw std::runtime_error("Browser policy is unavailable");
+                checked(request->get_Uri(&uri)); const auto origin = requestOrigin(uri ? uri : L"");
+                CoTaskMemFree(uri); uri = nullptr;
+                ComPtr<ICoreWebView2HttpRequestHeaders> headers; checked(request->get_Headers(&headers));
+                const auto& context = *host->network;
+                const bool allowed = !origin.empty() && std::find(context.origins.begin(), context.origins.end(), origin) != context.origins.end();
+                for (const auto& entry : context.headers) {
+                    if (allowed) { checked(headers->SetHeader(entry.first.c_str(), entry.second.c_str())); continue; }
+                    BOOL present = FALSE; checked(headers->Contains(entry.first.c_str(), &present));
+                    if (!present) continue;
+                    LPWSTR current = nullptr;
+                    const HRESULT read = headers->GetHeader(entry.first.c_str(), &current);
+                    const bool inherited = SUCCEEDED(read) && current && entry.second == current;
+                    CoTaskMemFree(current); checked(read);
+                    // Remove only this source's inherited value, preserving independently supplied SSO headers.
+                    if (inherited) checked(headers->RemoveHeader(entry.first.c_str()));
+                }
+                checked(deferred->Complete());
+            } catch (...) {
+                CoTaskMemFree(uri);
+                ComPtr<ICoreWebView2WebResourceResponse> denied;
+                const bool installed = host->environment &&
+                    SUCCEEDED(host->environment->CreateWebResourceResponse(nullptr, 403, L"Source request policy failed", L"", &denied)) &&
+                    denied && SUCCEEDED(args->put_Response(denied.Get()));
+                if (!installed || FAILED(deferred->Complete())) {
+                    host->networkPolicyFailed = true;
+                    host->error = E_ACCESSDENIED;
+                    const bool neutralized = neutralizeNetworkRequest(request);
+                    // Commit the fixed non-network URI while the request/controller are live.
+                    // Do not rely on Close to commit request mutations or cancel requests.
+                    if (neutralized && SUCCEEDED(deferred->Complete())) failNetworkPolicy(host, nullptr);
+                    else failNetworkPolicy(host, std::move(deferred));
+                }
+            }
+            return S_OK;
+        });
+    checked(host->web->add_WebResourceRequested(host->networkHandler.Get(), &host->networkToken));
+}
 static std::string cookieJson(ICoreWebView2Cookie* cookie) {
     LPWSTR name = nullptr, value = nullptr, domain = nullptr, path = nullptr;
     auto release = [&] { CoTaskMemFree(name); CoTaskMemFree(value); CoTaskMemFree(domain); CoTaskMemFree(path); };
@@ -177,7 +363,12 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
             CW_USEDEFAULT, CW_USEDEFAULT, 960, 720, owner, nullptr, klass.hInstance, host.get());
         if (host->window) {
             if (visible) ShowWindow(host->window, SW_SHOWNOACTIVATE);
-            auto hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), nullptr,
+            if (host->network) {
+                auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+                checked(options.As(&host->environmentOptions));
+                checked(host->environmentOptions->put_AdditionalBrowserArguments(host->network->arguments.c_str()));
+            }
+            auto hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), host->environmentOptions.Get(),
                 Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [host, profile](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
                     try {
@@ -217,6 +408,7 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                 ComPtr<ICoreWebView2_2> web2;
                                 host->error = host->web.As(&web2);
                                 if (web2) host->error = web2->get_CookieManager(&host->cookies);
+                                configureNetwork(host);
                                 RECT bounds; GetClientRect(host->window, &bounds); controller->put_Bounds(bounds);
                                 host->web->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
                                     [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
@@ -307,6 +499,8 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
     invalidateFocusIntent(host, true);
     { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; host->queue.clear(); }
         if (host->web) host->web->remove_NavigationCompleted(host->navigationToken);
+        if (host->web && host->networkHandler) host->web->remove_WebResourceRequested(host->networkToken);
+        host->networkHandler.Reset();
         if (host->dialogOpeningReceiver) host->dialogOpeningReceiver->remove_DevToolsProtocolEventReceived(host->dialogOpeningToken);
         if (host->dialogClosedReceiver) host->dialogClosedReceiver->remove_DevToolsProtocolEventReceived(host->dialogClosedToken);
         host->dialogOpeningReceiver.Reset(); host->dialogClosedReceiver.Reset();
@@ -317,6 +511,7 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
         host->focusExitHandler.Reset();
         host->acceleratorHandler.Reset();
         host->cookies.Reset(); host->web.Reset(); host->controller.Reset(); host->environment.Reset();
+        host->environmentOptions.Reset();
         if (host->window) { DestroyWindow(host->window); host->window = nullptr; }
         if (SUCCEEDED(initialized)) CoUninitialize();
     if (host->browserProcess && WaitForSingleObject(host->browserProcess, INFINITE) == WAIT_OBJECT_0) {
@@ -336,7 +531,7 @@ static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
     if (!PostThreadMessageW(host->threadId, dispatchMessage, 0, 0)) { host->queue.pop_back(); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) int sb_abi() noexcept { return 60064; }
+extern "C" __declspec(dllexport) int sb_abi() noexcept { return 70064; }
 extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* target) noexcept {
     try {
         auto host = findHost(id); if (!host) return -1;
@@ -426,10 +621,12 @@ extern "C" __declspec(dllexport) int sb_runtime(wchar_t* buffer, int capacity) n
     if (capacity >= length) wcscpy_s(buffer, capacity, version);
     CoTaskMemFree(version); return capacity >= length ? length : -2;
 }
-extern "C" __declspec(dllexport) unsigned long long sb_open(const wchar_t* profile, void* owner, int visible) noexcept {
+static unsigned long long openHost(const wchar_t* profile, void* owner, int visible,
+    std::shared_ptr<const BrowserNetworkContext> network = nullptr) noexcept {
     try {
         if (!profile || !*profile) return 0;
         auto host = std::make_shared<Host>();
+        host->network = std::move(network);
         host->profileLock = CreateFileW((std::wstring(profile) + L"\\.mihon-browser.lock").c_str(),
             GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (host->profileLock == INVALID_HANDLE_VALUE) return 0;
@@ -445,6 +642,14 @@ extern "C" __declspec(dllexport) unsigned long long sb_open(const wchar_t* profi
         }
         ready.wait_for(5s); return id;
     } catch (...) { return 0; }
+}
+extern "C" __declspec(dllexport) unsigned long long sb_open(const wchar_t* profile, void* owner, int visible) noexcept {
+    return openHost(profile, owner, visible);
+}
+extern "C" __declspec(dllexport) unsigned long long sb_open_context(const wchar_t* profile, void* owner, int visible,
+    const wchar_t* userAgent, const wchar_t* origins, const wchar_t* headers, const wchar_t* route) noexcept {
+    try { return openHost(profile, owner, visible, parseNetworkContext(userAgent, origins, headers, route)); }
+    catch (...) { return 0; }
 }
 extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operation, const wchar_t* input,
                                             char* output, int capacity) noexcept {
@@ -462,6 +667,7 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                         ",\"returnRequested\":" + (host->returnRequested ? "true" : "false") +
                         ",\"focusExitSerial\":" + std::to_string(host->focusExitSerial) +
                         ",\"focusExitDirection\":" + std::to_string(host->focusExitDirection) +
+                        ",\"policyFailed\":" + (host->networkPolicyFailed ? "true" : "false") +
                         ",\"browserPid\":" + std::to_string(pid) + "}"); return;
                 }
                 if (!host->cookies) { reply->set_value("!unavailable"); return; }
@@ -563,6 +769,7 @@ extern "C" __declspec(dllexport) int sb_close(unsigned long long id) noexcept {
         invalidateFocusIntent(host, true);
         if (host->exit.wait_for(0s) != std::future_status::ready) {
             post(host, [host] {
+                if (host->networkPolicyFailed && !closeFailedNetworkController(host)) return;
                 { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; }
                 host->stopping = true; if (host->pending == 0) PostQuitMessage(0);
             });

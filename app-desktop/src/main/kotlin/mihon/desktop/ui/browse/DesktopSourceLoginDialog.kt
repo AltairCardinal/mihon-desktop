@@ -2,11 +2,15 @@ package mihon.desktop.ui.browse
 
 import dev.icerock.moko.resources.StringResource
 import eu.kanade.tachiyomi.source.Source
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import mihon.desktop.network.DesktopBrowserLoginTicket
 import mihon.desktop.network.DesktopSourceLoginAdapter
+import mihon.desktop.network.DesktopSourceLoginContext
 import mihon.desktop.network.DesktopSourceLoginEndpoint
 import mihon.desktop.network.DesktopSourceLoginSessionFactory
 import tachiyomi.domain.source.service.AuthenticatedSession
+import tachiyomi.domain.source.service.BrowserFailureReason
 import tachiyomi.domain.source.service.SourceLoginState
 import tachiyomi.i18n.MR
 
@@ -23,6 +27,8 @@ data class DesktopSourceLoginCopy(
     val submit: String,
     val cancel: String,
     val close: String,
+    val networkContextUnsupported: String = browserUnavailable,
+    val runtimeMissing: String = browserUnavailable,
 ) {
     fun feedback(value: DesktopSourceLoginFeedback): String = when (value) {
         DesktopSourceLoginFeedback.InvalidHeader -> invalidHeader
@@ -30,6 +36,8 @@ data class DesktopSourceLoginCopy(
         DesktopSourceLoginFeedback.TimedOut -> timedOut
         DesktopSourceLoginFeedback.InvalidCookies -> invalidCookies
         DesktopSourceLoginFeedback.CommitFailed -> commitFailed
+        DesktopSourceLoginFeedback.NetworkContextUnsupported -> networkContextUnsupported
+        DesktopSourceLoginFeedback.RuntimeMissing -> runtimeMissing
     }
 }
 
@@ -46,12 +54,15 @@ internal fun desktopSourceLoginCopy(text: (StringResource) -> String) = DesktopS
     text(MR.strings.action_ok),
     text(MR.strings.action_cancel),
     text(MR.strings.action_close),
+    networkContextUnsupported = text(MR.strings.desktop_source_browser_network_unsupported),
+    runtimeMissing = text(MR.strings.desktop_source_browser_runtime_missing),
 )
 
 class DesktopSourceLoginController(
     private val factory: DesktopSourceLoginSessionFactory,
     private val coordinator: SourceBrowseQueryCoordinator,
     private val timeoutMillis: Long = 120_000,
+    private val isCurrentSource: (Long, Source) -> Boolean = { _, _ -> true },
 ) {
     private val lock = Any()
     private var activeAttempt: ActiveAttempt? = null
@@ -77,9 +88,15 @@ class DesktopSourceLoginController(
             val login = factory.create(
                 onTicketRegistered = { ticket -> register(attempt, ticket) },
                 onTicketTerminal = { ticket -> markTerminal(attempt, ticket) },
+                sourceContext = DesktopSourceLoginContext(request.sourceId, source),
             )
             val result = login.login(DesktopSourceLoginAdapter.request(endpoint, timeoutMillis))
-            if (result is SourceLoginState.Authenticated) coordinator.retryAfterLogin(source, request)
+            val mayRetry = synchronized(lock) { activeAttempt?.takeIf { it.identity === attempt }?.cancelled == false }
+            if (result is SourceLoginState.Authenticated && currentCoroutineContext().isActive &&
+                mayRetry && isCurrentSource(request.sourceId, source)
+            ) {
+                coordinator.retryAfterLogin(source, request)
+            }
             result
         } finally {
             synchronized(lock) {
@@ -105,11 +122,20 @@ class DesktopSourceLoginController(
         val ticket = synchronized(lock) {
             val current = activeAttempt?.takeIf { it.identity === attempt } ?: return false
             if (current.cancelled) return true
-            activeAttempt = current.copy(cancelled = true)
-            current.ticket
+            current.ticket ?: run {
+                activeAttempt = current.copy(cancelled = true)
+                return true
+            }
         }
-        ticket?.cancel()
-        return true
+        val cancelled = ticket.cancel()
+        if (cancelled) {
+            synchronized(lock) {
+                activeAttempt?.takeIf { it.identity === attempt && it.ticket === ticket }?.let {
+                    activeAttempt = it.copy(cancelled = true)
+                }
+            }
+        }
+        return cancelled
     }
 
     private fun claim(
@@ -163,6 +189,8 @@ enum class DesktopSourceLoginFeedback {
     TimedOut,
     InvalidCookies,
     CommitFailed,
+    NetworkContextUnsupported,
+    RuntimeMissing,
 }
 
 data class DesktopSourceLoginUiState(
@@ -173,7 +201,8 @@ data class DesktopSourceLoginUiState(
     val terminal: Boolean = false,
 ) {
     override fun toString(): String =
-        "DesktopSourceLoginUiState(attempt=$attempt, host=$host, cookieHeader=<redacted>, feedback=$feedback, terminal=$terminal)"
+        "DesktopSourceLoginUiState(attempt=$attempt, host=$host, cookieHeader=<redacted>, " +
+            "feedback=$feedback, terminal=$terminal)"
 }
 
 class DesktopSourceLoginUiActions(
@@ -205,6 +234,14 @@ class DesktopSourceLoginUiActions(
         return when (result) {
             is SourceLoginState.Authenticated, SourceLoginState.Cancelled -> null
             SourceLoginState.BrowserUnavailable -> state.terminal(DesktopSourceLoginFeedback.BrowserUnavailable)
+            is SourceLoginState.BrowserRejected -> state.terminal(
+                when (result.reason) {
+                    BrowserFailureReason.NetworkContextUnsupported ->
+                        DesktopSourceLoginFeedback.NetworkContextUnsupported
+                    BrowserFailureReason.RuntimeMissing -> DesktopSourceLoginFeedback.RuntimeMissing
+                    else -> DesktopSourceLoginFeedback.BrowserUnavailable
+                },
+            )
             SourceLoginState.TimedOut -> state.terminal(DesktopSourceLoginFeedback.TimedOut)
             is SourceLoginState.InvalidCookies -> state.terminal(DesktopSourceLoginFeedback.InvalidCookies)
             SourceLoginState.CommitFailed -> state.terminal(DesktopSourceLoginFeedback.CommitFailed)

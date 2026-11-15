@@ -273,6 +273,7 @@ class CloudflareChallengeManager(
         return when (result) {
             is SourceLoginState.Authenticated -> checkNotNull(challenge.stateAfterTerminal())
             SourceLoginState.BrowserUnavailable -> challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
+            is SourceLoginState.BrowserRejected -> challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
             is SourceLoginState.InvalidCookies -> challenge.fail(invalidFailure)
             SourceLoginState.CommitFailed ->
                 challenge.stateAfterTerminal() ?: challenge.fail(ChallengeRecoveryFailure.CommitFailed)

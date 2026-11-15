@@ -447,6 +447,14 @@ private suspend fun runDesktopComposeWindowEventLoop(
             }
             mihon.desktop.startup.DesktopOwnerBootstrapContent(bootstrapState) { owner ->
                 BindDesktopWindowLifecycle(window, owner.appLock, owner.windowPrivacyController)
+                owner.ingress.uiDependencies.sourceBrowserController?.let { controller ->
+                    mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost(
+                        controller,
+                        owner.appLock,
+                        owner.windowPrivacyController.securityPreferences,
+                        owner.ingress.uiDependencies.appPreferences,
+                    )
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     mihon.desktop.test.ProvideDesktopSyncUiObservation(window) {
                         OwnerUiDependencies(owner.ingress) {
@@ -778,29 +786,110 @@ internal class DesktopWindowPrivacyBinding(
     }
 }
 
+private object DesktopOwnedWindowFocus {
+    private const val MAX_WINDOWS = 32
+    private class Owner(val lifecycle: java.lang.ref.WeakReference<DesktopAppLockLifecycle>, val token: Any)
+    private val active = java.util.WeakHashMap<AwtWindow, Owner>()
+    private val retired = java.util.WeakHashMap<AwtWindow, java.lang.ref.WeakReference<DesktopAppLockLifecycle>>()
+
+    @Synchronized
+    fun register(window: AwtWindow?, lifecycle: DesktopAppLockLifecycle, token: Any) {
+        if (window == null) return
+        retired.remove(window)
+        active.entries.removeIf { it.value.lifecycle.get() == null }
+        if (window !in active && active.size >= MAX_WINDOWS) return
+        active[window] = Owner(java.lang.ref.WeakReference(lifecycle), token)
+    }
+
+    @Synchronized
+    fun close(window: AwtWindow?, lifecycle: DesktopAppLockLifecycle, token: Any) {
+        if (window == null || active[window]?.token !== token) return
+        active.remove(window)
+        retired.entries.removeIf { it.value.get() == null }
+        // Dropping an older exemption is conservative: normal lock lifecycle then applies.
+        if (retired.size >= MAX_WINDOWS) retired.keys.firstOrNull()?.let(retired::remove)
+        retired[window] = java.lang.ref.WeakReference(lifecycle)
+    }
+
+    @Synchronized
+    fun isInternalTransfer(
+        window: AwtWindow?,
+        lifecycle: DesktopAppLockLifecycle,
+        token: Any?,
+        event: WindowEvent?,
+        gained: Boolean,
+    ): Boolean {
+        val owner = window?.let(active::get)
+        val current =
+            window != null && event?.window === window && owner?.token === token &&
+                owner?.lifecycle?.get() === lifecycle
+        val opposite = event?.oppositeWindow
+        if (current && opposite != null) {
+            if (active[opposite]?.lifecycle?.get() === lifecycle) return true
+            // A close credential can suppress only the first exact gained event to an active sibling.
+            if (gained && retired.remove(opposite)?.get() === lifecycle) return true
+        }
+        // External/null/unknown events must never leave an old close exemption for a later event.
+        retired.entries.removeIf { it.value.get() == null || it.value.get() === lifecycle }
+        return false
+    }
+}
+
 internal class DesktopWindowFocusListener(
     private val lifecycle: DesktopAppLockLifecycle,
+    private val window: AwtWindow? = null,
+    private val token: Any? = null,
 ) : WindowFocusListener {
-    override fun windowGainedFocus(event: WindowEvent?) = lifecycle.onApplicationStarted()
-    override fun windowLostFocus(event: WindowEvent?) = lifecycle.onApplicationStopped()
+    override fun windowGainedFocus(event: WindowEvent?) {
+        if (!DesktopOwnedWindowFocus.isInternalTransfer(
+                window,
+                lifecycle,
+                token,
+                event,
+                true,
+            )
+        ) {
+            lifecycle.onApplicationStarted()
+        }
+    }
+    override fun windowLostFocus(event: WindowEvent?) {
+        if (!DesktopOwnedWindowFocus.isInternalTransfer(
+                window,
+                lifecycle,
+                token,
+                event,
+                false,
+            )
+        ) {
+            lifecycle.onApplicationStopped()
+        }
+    }
 }
 
 internal class DesktopWindowFocusRegistration(
     lifecycle: DesktopAppLockLifecycle,
     private val removeListener: (WindowFocusListener) -> Unit,
     addListener: (WindowFocusListener) -> Unit,
+    private val window: AwtWindow? = null,
 ) : AutoCloseable {
-    private val listener = DesktopWindowFocusListener(lifecycle)
+    private val lifecycleOwner = lifecycle
+    private val token = Any()
+    private val listener = DesktopWindowFocusListener(lifecycle, window, token)
     private var closed = false
 
     init {
+        DesktopOwnedWindowFocus.register(window, lifecycle, token)
         addListener(listener)
     }
 
     override fun close() {
         if (closed) return
         closed = true
-        removeListener(listener)
+        try {
+            removeListener(listener)
+        } finally {
+            DesktopOwnedWindowFocus.close(window, lifecycleOwner, token)
+        }
     }
 }
 
@@ -811,6 +900,7 @@ private fun BindDesktopWindowFocus(window: AwtWindow, lifecycle: DesktopAppLockL
             lifecycle = lifecycle,
             removeListener = window::removeWindowFocusListener,
             addListener = window::addWindowFocusListener,
+            window = window,
         )
         onDispose(registration::close)
     }

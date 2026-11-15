@@ -22,6 +22,52 @@ import kotlin.coroutines.CoroutineContext
 
 class CookieApplyTransactionTest {
     @Test
+    fun `attempt claim is checked only after queued IO and rejects before preparation`() = runTest {
+        val store = ControlledStore()
+        val port = ControlledProjection()
+        val io = QueuedDispatcher()
+        var permitted = true
+        var claims = 0
+        val transaction = CookieApplyTransaction(store, { port }, io)
+        val result = async {
+            transaction.apply("attempt", port.id, oldSnapshot(), newSnapshot()) {
+                claims++
+                permitted
+            }
+        }
+        runCurrent()
+        assertEquals(0, claims)
+        assertEquals(1, io.tasks.size)
+        permitted = false
+        io.runNext()
+        runCurrent()
+        assertEquals(CookieApplyResult.Cancelled, result.await())
+        assertEquals(1, claims)
+        assertEquals(0, store.prepares)
+        assertEquals(0, store.commits)
+    }
+
+    @Test
+    fun `attempt cancellation after actual preparation cannot undo the claimed result`() = runTest {
+        val store = ControlledStore()
+        val port = ControlledProjection()
+        var permitted = true
+        var claims = 0
+        store.onPrepared = { permitted = false }
+        val transaction = CookieApplyTransaction(store, { port }, StandardTestDispatcher(testScheduler))
+        assertInstanceOf(
+            CookieApplyResult.Applied::class.java,
+            transaction.apply("attempt", port.id, oldSnapshot(), newSnapshot()) {
+                claims++
+                permitted
+            },
+        )
+        assertEquals(1, claims)
+        assertEquals(1, store.prepares)
+        assertEquals(1, store.commits)
+    }
+
+    @Test
     fun `failed native projection keeps the committed authority gated and retries without committing twice`() =
         runTest {
             val store = ControlledStore()

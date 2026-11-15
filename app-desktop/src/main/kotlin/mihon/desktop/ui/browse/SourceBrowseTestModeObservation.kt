@@ -23,7 +23,11 @@ enum class SourceBrowseTestRecovery { OPEN_LOGIN, RETRY, NONE }
 
 @Serializable
 enum class SourceBrowseTestLoginFeedback {
-    INVALID_HEADER, BROWSER_UNAVAILABLE, TIMED_OUT, INVALID_COOKIES, COMMIT_FAILED
+    INVALID_HEADER,
+    BROWSER_UNAVAILABLE,
+    TIMED_OUT,
+    INVALID_COOKIES,
+    COMMIT_FAILED,
 }
 
 @Serializable
@@ -241,7 +245,10 @@ class SourceBrowseTestModeObservationPort(
 
 private fun DesktopSourceLoginFeedback.toTestFeedback() = when (this) {
     DesktopSourceLoginFeedback.InvalidHeader -> SourceBrowseTestLoginFeedback.INVALID_HEADER
-    DesktopSourceLoginFeedback.BrowserUnavailable -> SourceBrowseTestLoginFeedback.BROWSER_UNAVAILABLE
+    DesktopSourceLoginFeedback.BrowserUnavailable,
+    DesktopSourceLoginFeedback.NetworkContextUnsupported,
+    DesktopSourceLoginFeedback.RuntimeMissing,
+    -> SourceBrowseTestLoginFeedback.BROWSER_UNAVAILABLE
     DesktopSourceLoginFeedback.TimedOut -> SourceBrowseTestLoginFeedback.TIMED_OUT
     DesktopSourceLoginFeedback.InvalidCookies -> SourceBrowseTestLoginFeedback.INVALID_COOKIES
     DesktopSourceLoginFeedback.CommitFailed -> SourceBrowseTestLoginFeedback.COMMIT_FAILED
@@ -250,6 +257,8 @@ private fun DesktopSourceLoginFeedback.toTestFeedback() = when (this) {
 object SourceBrowseTestModeBridge {
     private val value = AtomicReference<SourceBrowseTestModeObservationPort?>()
     val port: SourceBrowseTestModeObservationPort? get() = value.get()
-    fun install(port: SourceBrowseTestModeObservationPort) { value.set(port) }
+    fun install(port: SourceBrowseTestModeObservationPort) {
+        value.set(port)
+    }
     fun clear(expected: SourceBrowseTestModeObservationPort): Boolean = value.compareAndSet(expected, null)
 }

@@ -1,10 +1,10 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**SB-01、SB-02 已完成；下一项 SB-03 Desktop 入口与原请求恢复，整体 roadmap 尚未完成**。
+日期：2026-11-15。状态：**SB-01、SB-02 已完成；SB-03 Desktop 入口与原请求恢复实施中，整体 roadmap 尚未完成**。
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
-`active-task: SB-03`（PENDING；消费已验证的共享 Cookie 事务与 Windows 完整属性 port；Desktop 页面入口与原请求恢复尚未实现）。
+`active-task: SB-03`（IN_PROGRESS；入口、Prepared 提交、原生网络上下文及基础返回链已实现并取得 focused 证据；两类请求策略故障封闭已补验证，清站/历史、完整 UA 绑定与可见闭环尚未收口）。
 
 设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
 
@@ -429,3 +429,19 @@ python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261
 - 最终组合证据共 **143 个不同平台/用例组合，零失败/错误/跳过**：共享 JVM 20（`sb02-native-attributes-knowledge-green-seed-red-20261115-xml` 中仅共享类）/Android 20（`sb02-cookie-knowledge-android-final-20261115-xml`）；native 属性5+投影2+既有native7+Runtime1（`sb02-native-attributes-final-20261115-xml`，15）；`sb02-http-jar-final-20261115-xml` 中 Jar21/Persistence8/Observation6/Clear3 和 app HTTP4/ABI4/Helper17/Wiring2 全绿；Store10/Session11 的旧作者控制快照缺新增知识，已仅明确其未分区声明，真实 HTTP SameSite 用例改消费 production observation，不给裸回调伪造知识，最终与实际原生提交/重启2项一起在 `sb02-session-capture-final-20261115-xml` 补验全绿。未受修改影响的已通过范围复用，未执行完整模块或仓库全量。
 - 格式证据：`sb02-batch3-changed-check-final-20261115` 的 21 个 Kotlin 文件检查成功；22 文件总检查 `sb02-batch3-format-check-20261115` 仅剩 Helper 在 HEAD 已存在的 10 项基线（import 排序、旧声明间距/长条件/空行及 3 个 const 命名），新增接线无新违规，不为此重排旧实现。`git diff --check` 通过。末轮只做排版，复用上述行为绿，不重复扩大验证；未打包、推送、分配版本或更新公共功能承诺。
 - **SB-02 退出审计**：共享 delta/CAS、真实 B/W/C 并发 HTTP、扩展 ABI 同主存、Prepared/receipt/native pending/修复门禁、取消与重启恢复、完整未分区属性及未知/分区失败边界、有界清除和风险独审均有上述及前两批证据。实际提交集成改为 production `captureCookies(base)`，移除受控手工映射和强制 Lax。Android 的实际 WebView authority/异步应用及 Mac port 仍分别属 SB-04/05；本项没有新页面入口、用户验收、跨端同步或发布声明。格式与提交结果随本条同批保存，hash 可用 Git blame 定位；唯一 active 转 SB-03。
+
+
+### SB-03 — 页面入口、Prepared 提交与 Windows 请求身份首批（整项未完成）
+
+- 基线 `0756dcff3a541560645bd4c2d1e6c3c7c961a613`，沿用隔离 worktree/分支与两个代理；页面/恢复/UI、原生/协议分别由复用代理主要实施，主代理实现请求上下文、实例 controller、Session 生命周期、全局窗口与 DI，并独审原生/协议。UI 固定契约先记入 `docs/design/mihon-desktop-ui/page-contracts.md` 的 SB-UI-01–05；无额外 HTML 原型或状态服务。 本批跨越共享 claim 协议、Windows 请求策略、同一实例 owner、DI 和实际页面反馈，超过8文件/400行属于该返回链的必要生产接线；风险集中在取消/持久化归属及凭据请求边界，已分别覆盖真实事务、HTTP、窗口集成及独立审查。
+- 普通入口使用稳定登记 ID、原 Source 引用和准确 URL，保留详情原外部/Tracking。图源页普通 Browse 不持查询 ticket；全局搜索只透传既有逐源 LoginRecovery。两个页面执行真实 pointer/Screen 接线，回到应用不自动刷新普通 Browse。恢复仍复用原 SourceLoginSession、attempt/ticket 与 coordinator.request/action；换查询、同 ID 替换 Source、离页取消均不重放旧请求。
+- 原生返回不能再调用旧 `complete(AuthSession)`，否则已合并组会被第二次完整替换。新增可信 PreparedCommit，默认 consumer 必须显式 opt-in，Cloudflare 等原 guardedCommitter 路径不因新结果绕过原 claim。Desktop capability 仅在共享 transaction 真正 IO 准入处 Pending→Claimed；交付 Prepared 不等于 claim。未 claim 的 timeout/cancel 撤销，已 claim 等真实结果，cancel(false) 不伪报退出；旧完整会话提交及显式 legacy opener 保持原义。
+- 同一 profile 一个 controller，真实 Host Ready 才返回打开成功。WindowsSession 在首航前 recover、捕获 B、精确播种；返回读取真实 W，复用 B/W/C/apply。全局 owner 保留 composition 到 native close；取消按当前 C 清理，不回放 B；未知主存属性不猜测，必要时仅丢弃本次 native scope，未来任何首航仍须从主存播种。已有 durable Pending 的 retry 不构成新导入；终态 Recovery ticket 不得回落普通 Browse 再导入。
+- ABI7 固定 open_context 复制有界 UA、origin、headers 与 Direct/System/HTTP proxy token，不接受任意 Chromium flags。Settings2 在 Ready 前设置 UA，源头只给声明的 base origin；前端 URL 不自动获得 API Authorization，跨 origin 重定向不继承源配置值。HTTP proxy 显式关闭 Chromium 的隐式 loopback bypass，真实 document/asset/XHR 与脚本 UA 均有证据。未知源客户端链、SOCKS、DoH 与不匹配系统 selector 失败，不静默直连。此处证明的是声明 headers 的 UA；已有 FlareSolverr credential 绑定的请求期 UA 覆写仍需补齐，不能宣称所有请求链已无损一致。
+- 新窗口复用主题、已有 session/Canvas。主窗与网页各持独立截图保护 controller，首次可见等待实际绑定与保护结果；锁定时不可见。同 app-lock owner 的窗口交接不当离开应用，关闭仅保有限弱的一次精确 handoff，外部/null/不同 owner 不能借此免锁。隐藏真实 HWND 验证保护偏好同时变化，不把它当可见 OS 输入验收。
+- 有效红集中在 `sb03-prepared-network-entry-red-20261115-xml`、`sb03-controller-privacy-focus-red-20261115-xml`、`sb03-terminal-navigation-actions-red-20261115-xml`。详情最初未到新入口断言：fixture headers 依赖未安装 NetworkHelper，已先校准旧 URL/外部入口再取真实缺按钮红。一次新增 claimed 测试无界等 admission，但 factory 当时仍为故意 unavailable，导致挂起；只停止本协调器树并保线程/日志，修为有界 select 前置后才取得真实 cancel 断言红，不把挂起或编译缺分支冒充产品红。新 sealed 结果两次触发穷尽分支编译缺漏，已只补传播点后执行未跑范围。
+- 独审发现并实测修复两处时序：准备期间策略失效仍首航；失败 Recovery 已终态后把 C 恢复 B，再次返回竟绕过 ticket 普通导入 W。两项均为真实原生红，修后在 Session prepare 后及 Host 实际 IO 准入复核，Recovery 不再落 Browse 分支。coroutine/真实 HTTP 的 claimed-cancel、caller 取消后只保存而不推进旧查询 Loading，也均有原失败和最终绿。
+- 当前已独立核对 **84 个平台/用例组合，零失败/错误/跳过**：Core JVM17（`sb03-prepared-green-factory-runtime-red-20261115-xml` 仅 core 类）；Domain JVM5/DesktopTicket7（`sb03-terminal-navigation-actions-red-20261115-xml` 仅这两已绿类）；Android Core17/DomainPrepared5（`sb03-focused-green-format-check-20261115-xml` 顶层两个 XML，排除明确标记未执行的旧 app 子目录）；最终 App14/Native19（`sb03-app-native-green-format-20261115-xml`，本轮时间戳已核）。早期未受后续分支修改影响的旧 SourceLoginSession27/Adapter6 保护另可复用，不把混合证据称最终全量。未执行完整模块/仓库全量、体验打包或发布。
+- 原范围格式：37 个受改 Kotlin 文件检查通过；Main11、DI Module7、Helper10、MangaDetailComponents17 合计45条旧 HEAD baseline 以规则/消息/对应行文本逐项比对，新增0，不为此整文件重排。后续故障补充的4个 Kotlin 文件在 `sb03-network-failure-commit-before-close-green-20261115` 限定检查通过；`git diff --check` 通过。
+- **新增安全收口已通过**：用户批准额外15–25分钟后，真实 COM 薄代理注入 SetHeader 与拒绝响应创建/安装失败，初次 `sb03-network-failclosed-red-20261115-xml` 两支各发出2个 HTTP 请求且 Host/Session 仍 Ready。首版 deferral→Close→Complete 仍各1请求；路径诊断确认 `/policy-1`、`/policy-2` 是原请求。仅 Close 后释放和 URI 读回后先 Close 再 Complete 也分别未满足零 HTTP，全部失败证据保留，不把读回或关闭成功当取消证明。最终只在固定 `about:blank` 修改并读回成功后，于仍有效的 request/controller 上完成 deferral，再排队受控 Close；未中和条目永不 Complete/释放，保 CleanupPending/STA/profile，不保证任意 COM 整体失联可恢复。`sb03-network-failure-commit-before-close-green-20261115` 的新故障类1项含两支，**两支真实 HTTP 均0、实际 GetDeferral/put_Uri 调用、Host 终态、真实 Window/Session 反馈、同 profile 重开全部通过**，0失败/错误/跳过。原有8项相关原生回归在 `sb03-network-failclosed-green-20261115-xml` 已通过，后续只改失败分支，复用其证据；与前述84项合计85个唯一平台/用例组合。GetDeferral 本身失败不属于此次两支实证。未实施目标部分者复核最终次序、owner/claim及主 Jar 门禁，必要修正轮已关闭；没有增加全量测试或体验验收。
+- **SB-03 保持未完成**：清除此站的确认/原子 epoch 与 native 清理、网页历史/无历史返回、完整请求期 UA 绑定、HTTPS/系统路由对照及可见作品→登录→返回闭环仍需逐项实施/验证。当前没有清站或历史空按钮，不能借暂不暴露而移除这些必做项。Mac/跨端仍属后续任务；本节不更新公共能力承诺，不等同用户验收。

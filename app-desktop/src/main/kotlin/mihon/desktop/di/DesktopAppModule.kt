@@ -584,7 +584,16 @@ private fun registerDesktopNetwork(
     Injekt.addSingleton<tachiyomi.domain.source.service.AuthenticatedSessionCommitter>(authenticatedSessionCommitter)
     Injekt.addSingleton(
         browserOpener?.let { DesktopSourceLoginSessionFactory(authenticatedSessionCommitter, it) }
-            ?: DesktopSourceLoginSessionFactory(authenticatedSessionCommitter),
+            ?: DesktopSourceLoginSessionFactory(
+                authenticatedSessionCommitter,
+                nativeBrowserOpener = mihon.desktop.network.DesktopNativeBrowserLoginOpener {
+                        context,
+                        request,
+                        ticket,
+                    ->
+                    Injekt.get<mihon.desktop.network.DesktopSourceBrowserEntryRuntime>().open(context, request, ticket)
+                },
+            ),
     )
     Injekt.addSingleton(networkHelper)
     Injekt.addSingleton(networkHelper.sourceSessionApplier)
@@ -1130,11 +1139,20 @@ internal suspend fun initUILayer(
         deviceConditionsOverride ?: mihon.desktop.platform.createDesktopDeviceConditions(),
     )
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val sourceBrowserController = mihon.desktop.platform.browser.DesktopSourceBrowserController(paths, networkHelper)
     val feedbackRuntime = mihon.desktop.feedback.DesktopFeedbackRuntime(
         mihon.desktop.feedback.createDesktopDiagnosticStore(paths, preferenceStore, applicationScope),
     )
     var initializedDownloadManager: mihon.desktop.download.DesktopDownloadManager? = null
     try {
+        Injekt.addSingleton(sourceBrowserController)
+        val sourceBrowserEntry = mihon.desktop.network.DesktopSourceBrowserEntryRuntime(
+            sourceBrowserController,
+            Injekt.get<SourceManager>(),
+            networkHelper,
+        )
+        Injekt.addSingleton(sourceBrowserEntry)
+        Injekt.addSingleton<mihon.desktop.ui.browse.SourceBrowserEntryPort>(sourceBrowserEntry)
         Injekt.addSingleton(feedbackRuntime)
         DiagnosticEvents.install(feedbackRuntime.store)
         val passphraseVerifier = DesktopPassphraseVerifier(
@@ -1570,7 +1588,12 @@ internal suspend fun initUILayer(
             updateScreenModel = updateScreenModel,
         )
         runtime.attachCloseable(nativeSharePort)
-        runtime.attachCloseable(networkHelper)
+        runtime.attachCloseable(
+            AutoCloseable {
+                kotlinx.coroutines.runBlocking { sourceBrowserController.closeAndJoin() }
+                networkHelper.close()
+            },
+        )
         runtime.attachCloseable(
             AutoCloseable {
                 feedbackRuntime.memory.snapshot = null
@@ -1581,6 +1604,11 @@ internal suspend fun initUILayer(
     } catch (failure: Throwable) {
         DiagnosticEvents.uninstall(feedbackRuntime.store)
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            try {
+                sourceBrowserController.closeAndJoin()
+            } catch (cleanup: Throwable) {
+                if (cleanup !== failure) failure.addSuppressed(cleanup)
+            }
             applicationScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
             applicationScope.coroutineContext[kotlinx.coroutines.Job]?.join()
             try {

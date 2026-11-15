@@ -1,6 +1,6 @@
 # 图源内置浏览器、会话桥与双向登录态同步：实现设计
 
-日期：2026-11-15。状态：**Proposed / SB-01 原生 port 部分实施，整体设计尚未落地**。执行入口：[roadmap](../roadmap/2026-11-15-source-browser-and-session-sync.md)。
+日期：2026-11-15。状态：**SB-01/02 已实施，SB-03 页面与 Windows 会话接线部分实施；其余仍为设计**。执行入口：[roadmap](../roadmap/2026-11-15-source-browser-and-session-sync.md)。
 
 本文是 [ADR-0002](adr/0002-platform-interface-boundaries.md) 的后续设计补充，定义拟增加的 Web/Auth adapter，不将规划写成已经生效的架构事实。任务完成与用户验收分别记录。
 
@@ -129,6 +129,14 @@ OkHttp 5.3.2 缺公开 Call.client，本 adapter 仅对精确 RealCall 类使用
 
 Windows ABI 6 仅通过固定 Storage.getCookies/Network.setCookies/Network.deleteCookies 操作补足 WebView2 Cookie API 缺失的 UNSPECIFIED 与 partition 元数据，不暴露任意 CDP。每 host 用保留 .invalid 域的随机 nonce 会话 Cookie 探测 schema、属性往返及精确删除，清理读回成功才启用；不依赖 runtime 主版本猜测。完整采集保留 base revision/epoch 与明确 FullDomains，遇到分区、opaque 或未知 schema 整组 NeedsAdapter；投影遇到未知知识返回 Unrepresentable 并保留门禁。各平台 production 接线仍按后续任务收口；Android authority/应用协议由 SB-04 对接，不建立第二套普通 Cookie Jar。v2 envelope 与 marker/receipt 不增加明文 SQL 或 Cookie 秘密副本。
 
+#### SB-03 当前接线与取消边界
+
+Desktop 普通 Browse 与 LoginRecovery 共用每 profile 单实例 `DesktopSourceBrowserController`，由现有 DI owner 创建并在网络 Helper 关闭前收尾。全局窗口 owner 保留组合到原生关闭；应用锁隐藏网页，主窗和网页分别应用截图保护。普通入口不持恢复 ticket，也不自动刷新查询。Recovery 固定原 Source 对象、稳定 ID 和原 coordinator action，已终态 ticket 不能回落普通 Browse 导入。
+
+原生返回交付 `BrowserPreparedCommit`，只有显式 opt-in 的 consumer 可以使用；既有 Cloudflare guarded committer 与 legacy Completed 保持原义。交付 Prepared 不代表取得提交权，`CookieApplyTransaction` 在真实 IO 准入、有限 prepare 之前才执行 claim。排队期间的 caller 取消、ticket 超时或 Source 替换仍可撤销；claim 后等待真实保存结果，取消返回 false，不能伪报已退出。取消未提交网页登录按当前权威 C 清理原生 scope，不回放打开时 B，也不解除既有 durable pending 门禁。无法无损投影旧 UNKNOWN 属性时只丢弃 native scope，下次首航仍先恢复和播种。
+
+页面入口、返回和失败反馈已接线；清站确认/epoch 联动、网页历史、完整请求期 UA 绑定及可见交互闭环尚未完成，不能将此节当作 SB-03 退出或用户验收。
+
 ### 5.3 清除、取消与返回
 
 | 动作 | 必须行为 |
@@ -163,6 +171,12 @@ Mac 缺少当前任务机器或 binding 验证时状态为 NOT_RUN，不能通�
 浏览器初始化先固定图源实际 UA（含脚本可见 UA）和有效全局/插件路由；继承源请求必要 headers，敏感头按 origin 限定。用本地 HTTP/HTTPS、重定向及代理夹具验证主文档、子资源、XHR 和原插件请求走预期出口；TLS、DNS、代理握手分别记录结果。
 
 首版同一实例串行开网页，不串行所有 HTTP。不同策略无法在同一 browser environment 隔离时按 network context 隔离 environment/profile；策略变化先结束旧网页登录、重建上下文，不修改正在使用的另一个上下文。不支持的显式代理/SOCKS/DoH 不静默直连；展示具体不可用与返回设置/外部路径。禁止整页转发给 OkHttp 的临时代理替代原生网络而破坏证书/JS 登录语义。
+
+#### SB-03 Windows 请求上下文的已实施边界
+
+ABI7 `sb_open_context` 只接受有界 UA、精确 origin/header 集与 Direct/System/HTTP proxy token，复制到所属 native owner；不接受任意 Chromium 参数。Desktop Helper 核对实际客户端的受管 CookieJar、代理/DNS/拦截器身份及全局/插件策略快照；无法证明等价的客户端、SOCKS/DoH 明确拒绝。首航前及 Host 实际 IO 准入再次核验上下文；策略变更结束旧尝试。Settings2 的 UA 在 Ready 前设置，敏感源头只给声明的 base origin，不能因前端 URL 不同而扩大授权范围。当前实际验证覆盖 HTTP 文档/子资源/XHR、跨 origin 和显式 HTTP proxy；HTTPS/系统出口对照与已有 FlareSolverr 请求期 UA 覆写仍待完成。
+
+请求头策略失败时先尝试安装本地 403；创建或安装失败则将同一真实 request 改为唯一固定的 `about:blank` 并精确读回。只有中和确认后才在仍有效的 request/controller 上结束 deferral，随后排队关闭 controller；没有中和证据的请求保持未完成，原 close 返回 CleanupPending 并保留 STA/profile 所有权，不能宣称重试一定恢复。关闭控制器本身不证明请求已取消。`policyFailed` 进入 Session 的明确网络上下文失败反馈；不向失效引擎投影，也不解除主 Jar Pending。测试只证明 SetHeader 与拒绝响应创建/安装这两组实际故障，GetDeferral 本身失败或任意 COM 整体失联不在该原子保证内。
 
 ## 7. 现有登录恢复接线
 

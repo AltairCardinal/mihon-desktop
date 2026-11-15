@@ -2700,4 +2700,6 @@
     <string name="desktop_source_browser_focus_content">Webpage content</string>
     <string name="desktop_source_browser_return_failed">Could not finish returning. The webpage remains open. Try again.</string>
     <string name="desktop_source_browser_cleanup_failed">The webpage could not close completely. Retry to finish closing.</string>
+    <string name="desktop_source_browser_network_unsupported">The webpage cannot use this source\'s current network settings. Review its network mode or open it in an external browser.</string>
+    <string name="desktop_source_browser_runtime_missing">Microsoft Edge WebView2 Runtime is required to open this webpage. Install the Runtime or use an external browser.</string>
 </resources>

@@ -109,6 +109,7 @@ class WindowsSourceBrowserHost private constructor(
         val browserPid: Long,
         val focusExitSerial: Long,
         val focusExitDirection: Int,
+        val policyFailed: Boolean = false,
     )
 
     private var cookieProtocolSupported: Boolean? = null
@@ -140,7 +141,11 @@ class WindowsSourceBrowserHost private constructor(
     }
 
     /** All seed writes finish before this navigation; other host operations cannot interleave with the batch. */
-    suspend fun navigate(url: HttpUrl, initialCookies: List<Cookie> = emptyList()) = withContext(Dispatchers.IO) {
+    suspend fun navigate(
+        url: HttpUrl,
+        initialCookies: List<Cookie> = emptyList(),
+        isCurrent: () -> Boolean = { true },
+    ) = withContext(Dispatchers.IO) {
         val cookies = initialCookies.toList()
         require(cookies.size <= 4096) { "Cookie count exceeds native limit" }
         cookies.forEach { cookie ->
@@ -177,15 +182,22 @@ class WindowsSourceBrowserHost private constructor(
             cookies.map { Triple(it.name, it.domain.trimStart('.').lowercase(), it.path) }.distinct().size ==
                 cookies.size,
         ) { "Duplicate cookie key" }
-        seedAndNavigate(url, cookies, currentCoroutineContext())
+        seedAndNavigate(url, cookies, currentCoroutineContext(), isCurrent)
     }
 
     @Synchronized
-    private fun seedAndNavigate(url: HttpUrl, cookies: List<Cookie>, context: CoroutineContext) {
+    private fun seedAndNavigate(
+        url: HttpUrl,
+        cookies: List<Cookie>,
+        context: CoroutineContext,
+        isCurrent: () -> Boolean,
+    ) {
         context.ensureActive()
         check(handle != 0L) { "Browser is closed" }
         writeAndConfirmCookies(cookies, context)
         context.ensureActive()
+        // This callback stays on JVM IO under the host monitor, never on the native STA/EDT.
+        check(runCatching(isCurrent).getOrDefault(false)) { "Browser navigation policy changed" }
         call(1, url.toString())
     }
 
@@ -239,6 +251,7 @@ class WindowsSourceBrowserHost private constructor(
             value.getValue("browserPid").jsonPrimitive.long,
             value.getValue("focusExitSerial").jsonPrimitive.long,
             value.getValue("focusExitDirection").jsonPrimitive.int,
+            value["policyFailed"]?.jsonPrimitive?.boolean ?: false,
         )
     }
 
@@ -625,6 +638,7 @@ class WindowsSourceBrowserHost private constructor(
         EnvironmentOverride,
         ProfileBusy,
         InitializationFailed,
+        NetworkContextUnsupported,
     }
 
     companion object {
@@ -637,10 +651,19 @@ class WindowsSourceBrowserHost private constructor(
                 System.getProperty("mihon.sourceBrowser.resources.dir")
                     ?: System.getProperty("compose.application.resources.dir")
                 )?.let(::File),
+            networkContext: SourceBrowserNetworkContext? = null,
         ): OpenResult {
             var acquired: WindowsSourceBrowserHost? = null
             return try {
                 withContext(Dispatchers.IO) {
+                    val configuration = try {
+                        networkContext?.let(::nativeNetworkConfiguration)
+                    } catch (_: IllegalArgumentException) {
+                        return@withContext OpenResult.Unavailable(Reason.NetworkContextUnsupported)
+                    }
+                    if (networkContext?.isCurrent?.invoke() == false) {
+                        return@withContext OpenResult.Unavailable(Reason.NetworkContextUnsupported)
+                    }
                     if (!System.getProperty("os.name").startsWith("Windows") ||
                         System.getProperty("os.arch").lowercase() !in setOf("amd64", "x86_64")
                     ) {
@@ -667,6 +690,7 @@ class WindowsSourceBrowserHost private constructor(
                             "sb_abi",
                             "sb_runtime",
                             "sb_open",
+                            "sb_open_context",
                             "sb_call",
                             "sb_cookie",
                             "sb_attach",
@@ -675,7 +699,7 @@ class WindowsSourceBrowserHost private constructor(
                             "sb_focus_with_intent",
                             "sb_close",
                         ).forEach(native::getFunction)
-                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 60064
+                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 70064
                     } catch (_: LinkageError) {
                         false
                     }
@@ -693,7 +717,22 @@ class WindowsSourceBrowserHost private constructor(
                     } ?: return@withContext OpenResult.Unavailable(Reason.RuntimeMissing)
                     val profile = paths.configDir.resolve("source-browser/webview2").canonicalFile
                     check(profile.mkdirs() || profile.isDirectory) { "Cannot create browser profile" }
-                    val handle = api.sb_open(WString(profile.path), ownerWindow, if (visible) 1 else 0)
+                    if (networkContext?.isCurrent?.invoke() == false) {
+                        return@withContext OpenResult.Unavailable(Reason.NetworkContextUnsupported)
+                    }
+                    val handle = if (configuration == null) {
+                        api.sb_open(WString(profile.path), ownerWindow, if (visible) 1 else 0)
+                    } else {
+                        api.sb_open_context(
+                            WString(profile.path),
+                            ownerWindow,
+                            if (visible) 1 else 0,
+                            WString(configuration[0]),
+                            WString(configuration[1]),
+                            WString(configuration[2]),
+                            WString(configuration[3]),
+                        )
+                    }
                     if (handle == 0L) return@withContext OpenResult.Unavailable(Reason.ProfileBusy)
                     val host = WindowsSourceBrowserHost(api, handle, profile, runtime)
                     acquired = host
@@ -739,11 +778,61 @@ class WindowsSourceBrowserHost private constructor(
     }
 }
 
+/** Fixed, bounded ABI fields; callers cannot supply Chromium flags or arbitrary protocol commands. */
+private fun nativeNetworkConfiguration(context: SourceBrowserNetworkContext): List<String> {
+    require(context.userAgent.length in 1..2048 && context.userAgent.none { it.code < 32 || it.code == 127 })
+    require(context.allowedOrigins.size in 1..64)
+    val origins = context.allowedOrigins.map {
+        require(it.username.isEmpty() && it.password.isEmpty())
+        it.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().removeSuffix("/")
+    }
+    val forbidden =
+        setOf("host", "connection", "proxy-authorization", "proxy-connection", "content-length", "transfer-encoding")
+    require(context.headers.size <= 64)
+    val names = mutableSetOf<String>()
+    val fields = buildList {
+        for ((name, value) in context.headers) {
+            val lower = name.lowercase()
+            require(names.add(lower) && lower !in forbidden)
+            require(name.isNotEmpty() && name.all { it.code in 33..126 && it !in "()<>@,;:\\\"/[]?={}\t" })
+            require(value.none { (it.code < 32 && it != '\t') || it.code == 127 })
+            if (lower == "user-agent") {
+                require(value == context.userAgent)
+            } else {
+                add(name)
+                add(value)
+            }
+        }
+    }
+    val encodedHeaders = fields.joinToString("\n")
+    require(encodedHeaders.toByteArray(Charsets.UTF_8).size <= 65_536)
+    val route = when (val route = context.route) {
+        SourceBrowserRoute.Direct -> "direct"
+        SourceBrowserRoute.System -> "system"
+        is SourceBrowserRoute.HttpProxy -> {
+            require(route.port in 1..65535)
+            val canonical = HttpUrl.Builder().scheme("http").host(route.host).port(route.port).build()
+            val host = if (':' in canonical.host) "[${canonical.host}]" else canonical.host
+            "http://$host:${canonical.port}"
+        }
+    }
+    return listOf(context.userAgent, origins.joinToString("\n"), encodedHeaders, route)
+}
+
 @Suppress("ktlint:standard:function-naming") // C ABI names must match their exported symbols.
 private interface SourceBrowserNativeApi : Library {
     fun sb_abi(): Int
     fun sb_runtime(output: Pointer, capacity: Int): Int
     fun sb_open(profile: WString, owner: Pointer?, visible: Int): Long
+    fun sb_open_context(
+        profile: WString,
+        owner: Pointer?,
+        visible: Int,
+        userAgent: WString,
+        origins: WString,
+        headers: WString,
+        route: WString,
+    ): Long
     fun sb_call(handle: Long, operation: Int, input: WString, output: ByteArray, capacity: Int): Int
     fun sb_cookie(
         handle: Long,
