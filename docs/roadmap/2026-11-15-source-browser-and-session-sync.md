@@ -1,6 +1,6 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**SB-01 原生 HTTP 闭环子集已实现并定向验证；完整 SB-01 尚未完成**。
+日期：2026-11-15。状态：**SB-01 原生 HTTP/HTTPS、Cookie 播种与资源子集已验证；完整 SB-01 尚未完成**。
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
@@ -278,3 +278,23 @@ Android app的具体变体按当前指南/任务实际配置选择；native测�
 
 - 主代理独立核验资源测试、runner、XML 与定向格式/预编译证据后，在本轮末尾执行可见尝试：key `sb01-visible-20261115-a`、fresh profile `sb01-cua-20261115-a`，实际 test JVM PID 58640、browser PID 23480，独立 127.0.0.1:59823。使用无窗口 helper 包装 foreground coordinator，并为 Python 创建的控制台子进程显式设置 CREATE_NO_WINDOW；未隐藏用户终端。CUA 返回唯一匹配 Java 路径/标题的窗口，可访问性树包含本地中性字段、按钮与 devicePixelRatio=1.5；但连续两次实际截图均为稳定空白，未确认是捕获限制还是候选呈现问题，不作因果判断。没有派发点击、键盘或文字输入，中文/焦点/缩放/Escape 均未验收。
 - 已停止 CUA 后续输入/截图，以本次 `/close` 一次 POST 返回 200 正常关停，协调器 exitCode=0，test JVM/browser 精确 PID 均已退出。夹具通过仅说明生命周期收尾，不表示交互通过。未修改系统显示/安全设置，未重复重建或扩大验证。该证据随本批资源/夹具提交保存；SB-01 保持 IN_PROGRESS，后续须先解决可见观察缺口及 HTTPS 等未完成条件，再推进下游。
+
+
+### SB-01 — 本地 HTTPS 与呈现诊断续批
+
+- 基线 `1b13d4e0b3`，仍在同一隔离 worktree。此批仅扩展测试/构建夹具与维护证据，production bridge、JNA port 和默认打包未改变；不是新增产品 TLS 信任例外。测试增量围绕同一 native 边界，超过 400 行是精确证书/请求隔离与实际 TLS、内部呈现夹具的共同需要，不另建控制服务或复制生产实现。
+- HTTPS 前置已补齐：测试 C++ 编译单元直接 include 同一 production `source_browser.cpp`，额外导出只存在于 `build/windows-source-browser/test-fixtures/browser/mihon-source-browser.dll`。现有 JDK keytool 生成两天有效的 PKCS12（仅 build 目录、虚构测试密钥，UTC 日期作为构建输入每天刷新）。没有安装系统信任、改 hosts、访问用户私钥或引入 TLS 忽略 flag。OkHttp 只信此临时证书，保留默认 hostname 验证，两个 `*.localhost` 名称仅解析至 loopback。
+- 测试 DLL 仅对两个精确 HTTPS origin（含端口）、本次叶证书 PEM 与预期 authority-invalid 状态允准；独审指出 ALWAYS_ALLOW 可缓存后，补 WebResourceRequested origin 白名单及真实跨端口负例，不靠证书事件次数猜边界。生产 DLL 无 TLS/presentation 测试导出由实际加载验证。该测试信任配置只为本地 TLS 夹具，不代表产品支持用户自签证书。
+- `WindowsSourceBrowserHttpsNativeTest`（key `sb01-https-focused-20261115`）实际四项零失败/错误/跳过，24 秒完成：HTTPS 表单 POST/302 从 `sb01.localhost` 跳转至 `api.sb01.localhost`，真实服务 Host 集合证明跨主机请求；Secure/HttpOnly/父域/path/expiry 经 native Cookie API 进入受控完整会话、既有 committer 和生产 jar，使同一个 OkHttp HTTPS Request 由 401 变 200；该 Secure Cookie 不发送到 HTTP。错误 pin 零 HTTP 请求；相同证书/主机的白名单外端口也零服务请求；生产 DLL 无测试导出。
+
+  ```powershell
+  python scripts/gradle-coordinator.py run --key sb01-https-focused-20261115 -- .\gradlew.bat :app-desktop:nativeWindowTest --tests mihon.desktop.network.WindowsSourceBrowserHttpsNativeTest -PincludeSourceBrowserNative=true --offline --no-parallel --max-workers=2 --console=plain
+  ```
+
+- 呈现诊断不是产品失败测试：初次隐藏父窗下 controllerVisible 实测 0，早期预期 1 的诊断假设不成立，未修改 production。窗口/client/bounds、DPI 144、per-monitor awareness 2、rasterization 1.5、zoom 1、parentMatches 1、capture affinity 0（known 1）、iconic 0 均已读取。原始隐藏条件 CapturePreview 等待 30 秒返回 -3；test-only 显式 put_IsVisible(TRUE) 后父窗仍隐藏（windowVisible 0）、controllerVisible 1，后续 CapturePreview 取得 939×665 PNG，四象限 RGB 精确为 `[e02030,20b040,2050e0,e0c020]`。这只证明受控隐藏条件下的内部渲染，不推断上一轮可见窗口或外部 CUA 空白原因。
+- `sb01-presentation-visibility-probe-20261115` 单类 1 项零失败/错误/跳过，43 秒完成（含前述 30 秒有界等待）。原始 metadata/preview 在忽略的 `app-desktop/build/diagnostics/source-browser/presentation-1794722264398/`。可见 fixture 增加显式 `sourceBrowserVisibleDiagnostics`，仅选测试 DLL 并一次只读打印真实可见窗口元数据；不改 controller 属性、不 CapturePreview、不激活或输入，默认 fixture 仍使用 production DLL。
+- 独审：实施者与审查边界分开，主代理审查 presentation/runner，实施代理独审主代理编写的 TLS 隔离；证书缓存反例已补真实请求白名单及负例。正式源码无产品行为改动，未为诊断假设添加修复；格式及预编译/本轮原生操作结果在收尾时追加。SB-01 尚不勾选，宿主形态比较、完整可见焦点/中文/DPI/弹窗体验及其他剩余要求继续保留。
+
+- 最终定向 ktlint 检查和 `jvmTestClasses`（key `sb01-presentation-final-precompile-20261115`）10 秒通过；补入的 controllerVisible=1 断言直接对应已观察的原始 after metadata，未重复执行 30 秒 probe。此前 HTTPS 4 项与内部呈现 1 项原始结果仍适用；production 未改，不扩验无关模块/adapter。
+- 本轮末尾原生尝试（key `sb01-visible-20261115-b`，fresh profile `sb01-cua-20261115-b`）：实际 JVM PID 8300、browser PID 9000、localhost:58253，使用本机已核对的无窗口包装；选择与实际 PID/Java 路径和 HWND 元数据相符的 CUA 返回对象。真实 visible=true metadata 为 windowVisible=1/controllerVisible=1、bounds/client 938×664、DPI144/aware2/raster1.5、autoScale1、affinity0。未重复同条件截图；只读新的可访问性树后，`sky.click` 字段索引返回 `coordinate input geometry is unavailable`，再次观察焦点仍是外层 window；单次原生 Tab 后焦点仍为外层 window，未键入文字，未用 set_value 等方式替代真实键入。中文、Tab 进入网页、缩放、Escape 均未通过本轮验收；未据此归因于工具或产品，后续须验证焦点接线/工具输入边界。
+- 已停止后续输入与观察，以该实例 `/close` 一次 POST 返回 200，协调器 exitCode=0，精确 JVM/browser PID 均退出。没有重新编译或长诊断占用桌面；本批维护记录与测试随实现提交保存。SB-01 保持 active/未勾选，整体 roadmap 未完成；下一步围绕已取得的可见状态和输入结果继续，不把该问题传递为下游已完成前置。

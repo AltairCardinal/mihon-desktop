@@ -34,7 +34,7 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 已覆盖 HttpOnly、hostOnly、不同 path、session/明确 expiry、Secure 和 SameSite 的原生写入读回，过期删除及首个 HTTP 导航等待播种；`.source.test` 仅验证父域 Cookie 的原生元数据，不代表真实父域网络导航。受控枚举结果还经生产 jar/实际 HTTP 验证。覆盖 DLL 缺失、旧 ABI/缺 ABI/当前 ABI 缺必需导出、无效 owner、profile busy、实例隔离、初始化取消、等待 host 锁时取消导航、重复关闭和重开。兼容 DLL 是小型静态测试源，产物在 `build/windows-source-browser/test-fixtures`，由测试专用参数生成，不进入应用资源。
 
-HTTPS、真实父域网络导航、真实站点、网络策略/代理、返回提交 UI、中文输入、DPI、焦点、弹窗及 pane/owned-window 比较仍未覆盖；缺 Runtime 的真实环境尚未测。本机两张既有 localhost 开发证书在禁用下载/吊销网络的只读系统链检查中均为 UntrustedRoot，因此未访问私钥、导出证书或启动 HTTPS，也未改全局信任或生产 TLS 策略。Secure 元数据及生产 jar 的 URL 匹配测试不能替代真实 HTTPS 发送验收。
+真实本地 HTTPS 和父域跨 host 导航已通过下述隔离 TLS 夹具验证；真实站点、网络策略/代理、返回提交 UI、中文输入、跨 DPI、焦点、弹窗及 pane/owned-window 比较仍未覆盖，缺 Runtime 的真实环境尚未测。此前只读检查的两张既有 localhost 开发证书均为 UntrustedRoot，未访问其私钥或修改信任；后续测试改用全新 build 目录临时证书，不改变生产 TLS 策略。
 
 最小十次开关检查已通过，完整资源指标验收仍为 NOT_RUN；未冻结最终宿主形态，不勾选 SB-01。`WindowsSourceBrowserResourceNativeTest` 在测量前固定：2 次暖机；10 次测量；每次关闭后稳定 250ms，3 次间隔 50ms 的 JVM HANDLE 中位数；每次不超过基线+16，末次不超过基线+8，拒绝全程非递减且至少 8 次严格增长。每次本次 browser/捕获子进程须 5 秒内退出、当前 JVM 浏览器 HWND 数为 0、profile 锁可独占打开。不强制 GC、不自适应放宽阈值。这里只检查此 host 的所有权/句柄收尾，不代表内存、CPU/GPU、缓存、包体或完整 SB-16 基准。日志和累计证据见 roadmap §6。
 
@@ -51,3 +51,21 @@ python scripts/gradle-coordinator.py start --key sb01-visible-20261115-a -- .\gr
 可靠非 UI 关停：对本次日志中的 `close=` URL 发一次 `POST`（只绑定 127.0.0.1），例如 `Invoke-WebRequest -Method Post -Uri '<本次close URL>' -NoProxy`。同一个夹具主流程随后调用实际 `host.close()`，等待其 HWND/浏览器/profile 收尾，再停止 HttpServer 并输出 `SB01_VISIBLE_CLOSED`。页面返回按钮、Escape、WM_CLOSE 也走该收尾；中性交互等待最多 180 秒，原生调用/关闭仍遵循 bridge 的超时与 cleanup-pending 失败契约，不强杀任何同名进程。测试完成只表示夹具生命周期结果，中文、缩放、焦点等人工观察须独立记录，不能凭 JUnit PASS 声称验收通过。
 
 2026-11-15 首次可见尝试已核对实际进程/profile，CUA 可访问性树有内容，但两次截图均为空白；未派发输入，交互保持未验收。一次本地 POST 正常关停且本实例进程退出。不能由此断定捕获工具或产品哪方故障；续验前保留此缺口，不凭夹具 JUnit PASS 宣称中文/焦点/缩放通过。详见 roadmap §6。
+
+## 隔离 HTTPS 测试边界
+
+`test/browser_fixture.cpp` 直接包含同一 production `source_browser.cpp`，额外导出仅编入 `build/windows-source-browser/test-fixtures/browser/mihon-source-browser.dll`；生产 DLL 不包含 `sb_test_*` 导出或 TLS override。`keytool` 在忽略的 build 目录创建两天有效、只含 `sb01.localhost` 与 `api.sb01.localhost` SAN 的临时 PKCS12；按 UTC 日刷新，不安装系统证书、不改 hosts/系统安全设置，也不加载用户证书私钥。
+
+测试 DLL 仅对本次指定的两个 HTTPS origin（含端口）、精确叶证书 PEM pin、预期 certificate-invalid 错误允许继续；证书决定可能跨端口缓存，因此另用 WebResourceRequested allowlist 拦截其它 origin。结束前解绑测试 handler/filter 并关闭该 host。OkHttp 保留默认 hostname 校验，只信同一临时证书，测试 DNS 仅映射两个固定 localhost 名称且显式 NO_PROXY。该逻辑只服务本地夹具，不能当通用生产信任策略。
+
+`WindowsSourceBrowserHttpsNativeTest` 四项真实测试已通过：TLS 表单 POST/302 跨 host 后原生父域 Secure/HttpOnly/path/expiry Cookie 进入受管生产 jar，使同一原 HTTPS Request 从 401 到 200；Secure Cookie 不发送给普通 HTTP；错误证书 pin 零 HTTP 请求；已批准证书也不能向另一端口发送请求；并检查生产 DLL 不含测试 TLS/presentation 导出。fixture 只提交它拥有的完整会话，不引入 SB-02 reconcile。
+
+## 内部呈现诊断与可见元数据
+
+`test/presentation_fixture.cpp` 也仅进入测试 DLL。它在同一 STA/registry 上读取 controller 可见性、bounds、zoom/rasterization 和 Win32 窗口/DPI/父子/affinity 元数据；CapturePreview 使用内存 IStream、shared owner/promise、在途 pending 计数、8 MiB 上限与 30 秒等待，不读取桌面像素。超时回调不会写已返回的 JVM buffer。
+
+隐藏父 HWND 的受控观察中，controllerVisible=0，首次 CapturePreview 等待超时；随后测试专用 probe 仅调用 controller.put_IsVisible(TRUE)，父 HWND 仍隐藏，controllerVisible=1，内部 PNG 得到正确四色像素。其余元数据为 bounds/client 938×664、DPI 144、per-monitor awareness、rasterization 1.5、zoom 1、affinityKnown=1/affinity=0。此对照只证实该隐藏条件下的引擎呈现，不能判定上次可见空白的原因，也不触发 production 修改。原始元数据、状态和 PNG 留在 `build/diagnostics/source-browser/presentation-<timestamp>/`。
+
+后续可见夹具可显式加 `-PsourceBrowserVisibleDiagnostics=true`：仅此选项改用测试 DLL 创建同一 production host，**不安装 TLS handler、不自动修改可见性、不调用 CapturePreview、不激活或输入**。导航就绪后只打印一次 `SB01_VISIBLE_PRESENTATION_METADATA`，供操作者核对实际 visible=true 的状态；默认选项仍加载生产 DLL。可用 fresh id `sb01-cua-20261115-b`，其余启动和 POST `/close` 方法与上文相同。内部 PNG 与只读元数据均不能替代外部视觉、输入或跨 DPI 验收。
+
+后续可见诊断实际读到 window/controller 均可见（1/1），DPI144、rasterization1.5。纯可访问性输入尝试中，click 返回 coordinate input geometry is unavailable，单次 Tab 后焦点仍在外层窗口；没有键入文字或进行直接赋值替代，中文/焦点/缩放/Escape 仍未验收。实例已通过一次本地 POST 正常关停；不能据此归因于工具或宿主，原始记录见 roadmap §6。

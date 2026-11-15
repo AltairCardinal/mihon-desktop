@@ -1,5 +1,7 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import java.io.ByteArrayOutputStream
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 plugins {
     kotlin("multiplatform")
@@ -312,6 +314,10 @@ val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser"
     outputs.file(sourceBrowserTestFixtures.map { it.file("abi1.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("missing-abi.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("abi2-incomplete.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("browser/mihon-source-browser.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("tls-fixture.p12") })
+    // Only the opt-in native fixture uses this short-lived, isolated certificate.
+    inputs.property("testCertificateDay", LocalDate.now(ZoneOffset.UTC).toString())
     environment("PYTHONUTF8", "1")
     environment("PYTHONIOENCODING", "utf-8")
     environment("PYTHONDONTWRITEBYTECODE", "1")
@@ -383,6 +389,10 @@ tasks.register<Test>("nativeWindowTest") {
             sourceBrowserAppResources.get().dir("windows").asFile.absolutePath,
         )
         systemProperty("mihon.sourceBrowser.testFixtures.dir", sourceBrowserTestFixtures.get().asFile.absolutePath)
+        systemProperty(
+            "mihon.sourceBrowser.visibleDiagnostics",
+            providers.gradleProperty("sourceBrowserVisibleDiagnostics").getOrElse("false"),
+        )
         systemProperty(
             "mihon.sourceBrowser.fixture.root",
             layout.buildDirectory.dir("source-browser-visible").get().asFile.absolutePath,
