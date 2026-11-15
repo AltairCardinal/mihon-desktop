@@ -202,6 +202,8 @@ HTTPS CONNECT 的本地对照执行真实生产 Helper/selector/context 与原�
 
 浏览器初始目标的 UA 选择复用 `CloudflareChallengeManager` 原有 credential/outbound matcher 和唯一绑定表；显式 Cookie 的调用方来源仍使用原 UA，不凭 Jar 中存在 clearance 强行覆盖。Jar 的只读 request-binding 快照复用实际 Cookie.matches 和排序，仅提供本地值与 epoch 证据，不授予 HTTP 准入或解除 Pending。上下文同时冻结 opaque 绑定身份；相同 UA 字符串的新 credential、到期、替换或清除仍撤销旧上下文。无绑定的普通 Cookie 变化不应阻止常规 SSO。
 
+只读快照不会主动读取另一实例的主存，`recover()` 无活动 marker/pending receipt 时也不保证刷新 RAM。每次 Controller.prepare 在 recover 成功后，通过原 Jar 请求读取门禁刷新一次持久清除 authority，立即复核原 context，再取 B 与播种；不能只依靠本地 epoch 或无待恢复事务推断未发生外部清除。读取失败保持原拒绝/恢复反馈，不继续首航；50ms 的上下文观察仍只读本地证据。此边界证明打开前已完成的外部清除，不承诺跨进程实时推送撤回已发出的请求。
+
 浏览器返回通过现有 native projection 的窄装饰器，在投影成功且原 apply 门禁仍关闭时登记新 credential 的 UA，再允许 transaction.finish。只接受 W 相对 B 真正改变、且仍完整匹配当前 target 的 clearance，opening recover/seed 没有 W 证据时不重标旧材料；登记复核 target revision/epoch 和 lease，并与原 solver 提交使用同一 host 锁。仍存的其它 credential 若要求不同 UA，返回 Unrepresentable 并保留 Pending，不重新标记无关材料。旧在途 outbound Cookie 不证明新 authority 已失效，不能据此删除新绑定；仅已证实缺失或过期的材料可清理。
 
 上述边界是初始目标与本次返回的请求身份，不是全 URL UA 等价。原生全局 Settings2 UA 尚不能表达受管 HTTP 按 host/path/Secure 选择的全部差异；凭据跨重启的 UA 身份、跨域变化及完整站点存储/插件令牌仍须按后续任务明确支持，不添加另一个 UA 表或秘密 sidecar 掩盖缺口。

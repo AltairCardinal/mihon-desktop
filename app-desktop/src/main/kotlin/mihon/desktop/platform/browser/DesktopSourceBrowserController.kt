@@ -404,6 +404,10 @@ class DesktopSourceBrowserController(
             is CookieApplyResult.Applied, CookieApplyResult.NothingPending -> Unit
             else -> throw failWork(DesktopSourceBrowserFailure.NativeApplyPending)
         }
+        // A finished foreign clear has no active marker. Refresh once through the original gate
+        // before taking a seed snapshot; the periodic identity check remains entirely local.
+        helper.cookieJar.get(owned.target)
+        if (!sourceCurrent(owned) || owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.InvalidSource)
         val base = helper.cookieJar.snapshot(owned.cookieScope)
         val seed = port.withLease { current.get() === owned && !owned.cancelled.get() && !stopped.get() }
             .replaceScope(UUID.randomUUID().toString(), base)

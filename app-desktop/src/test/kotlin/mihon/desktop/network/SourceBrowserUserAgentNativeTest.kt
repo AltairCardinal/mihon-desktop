@@ -4,6 +4,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.window.launchApplication
 import com.sun.net.httpserver.HttpServer
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
+import eu.kanade.tachiyomi.network.CookieApplyResult
+import eu.kanade.tachiyomi.network.CookieApplyTransaction
+import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +34,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
@@ -46,11 +50,115 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @Tag("native-window")
 @Isolated
 class SourceBrowserUserAgentNativeTest {
+    @Test
+    fun `completed foreign clear rejects a frozen browser identity before sending any old Cookie`(
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        val requests = AtomicInteger()
+        val oldCredentials = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            requests.incrementAndGet()
+            if (exchange.requestHeaders.getFirst("Cookie").orEmpty().contains("cf_clearance=old-credential")) {
+                oldCredentials.incrementAndGet()
+            }
+            exchange.responseHeaders.add("Content-Type", "text/plain")
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        server.start()
+        val owner = initDesktopDIForTest(root.resolve("di"), inMemoryDesktopPreferenceStore())
+        val paths = Injekt.get<DesktopPlatformPaths>()
+        val helper =
+            DesktopNetworkHelper(paths.networkCacheDir, paths.cookiesFile, globalMode = GlobalNetworkMode.DIRECT)
+        val controller = DesktopSourceBrowserController(paths, helper)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        var application: kotlinx.coroutines.Job? = null
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/".toHttpUrl()
+            helper.cookieJar.receiveSetCookie(
+                url,
+                listOf("cf_clearance=old-credential; Path=/; Max-Age=3600; SameSite=Strict; HttpOnly"),
+            )
+            val cookieScope = CookieScope("foreign-clear", setOf(url.host))
+            val context = assertInstanceOf(
+                SourceBrowserContextResult.Ready::class.java,
+                helper.browserNetworkContext(71, helper.client, Headers.headersOf("User-Agent", AGENT), url),
+            ).context
+            assertTrue(context.isCurrent())
+            val other = DesktopCookieJar(paths.cookiesFile)
+            val base = other.snapshot(cookieScope)
+            val foreignHost = assertInstanceOf(
+                WindowsSourceBrowserHost.OpenResult.Opened::class.java,
+                WindowsSourceBrowserHost.open(paths, visible = false),
+            ).host
+            try {
+                val port = WindowsCookieProjectionPort(foreignHost)
+                assertEquals(
+                    eu.kanade.tachiyomi.network.CookieProjectionResult.Applied,
+                    port.replaceScope("seed-foreign", base),
+                )
+                val cleared = assertInstanceOf(
+                    CookieApplyResult.Applied::class.java,
+                    CookieApplyTransaction(other, {
+                        port
+                    }).clear("foreign-complete", port.id, cookieScope, base.revision, base.epoch),
+                )
+                assertTrue(cleared.committed)
+                assertTrue(foreignHost.cookies().none { it.name == CF_CLEARANCE_COOKIE_NAME })
+            } finally {
+                foreignHost.close()
+            }
+            // Do not call get/loadForRequest here: it would refresh the old instance and mask the opening bug.
+            assertTrue(helper.cookieJar.snapshot(cookieScope).cookies.any { it.value == "old-credential" })
+            val dependencies = DesktopUiDependencies.fromInjekt()
+            application = scope.launchApplication {
+                CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
+                    DesktopSourceBrowserRuntimeHost(
+                        controller,
+                        Injekt.get<DesktopAppLock>(),
+                        Injekt.get<SecurityPreferences>(),
+                        Injekt.get<DesktopAppPreferences>(),
+                        visible = false,
+                    )
+                }
+            }
+            val source = object : Source {
+                override val id = 71L
+                override val name = "Foreign clear fixture"
+            }
+            val opened = withTimeout(25_000) { controller.open(71, source, url, context) }
+            org.junit.jupiter.api.Assertions.assertAll(
+                { assertFalse(opened.isSuccess, "A completed clear must revoke the previously frozen identity") },
+                { assertEquals(0, requests.get(), "No document request may precede the durable opening check") },
+                {
+                    assertEquals(
+                        0,
+                        oldCredentials.get(),
+                        "The cleared authentication Cookie must never reach the server",
+                    )
+                },
+            )
+        } finally {
+            try {
+                controller.closeAndJoin()
+            } finally {
+                application?.cancel()
+                application?.let { withTimeout(10_000) { it.join() } }
+                scope.cancel()
+                helper.close()
+                owner.closeAndJoin()
+                server.stop(0)
+            }
+        }
+    }
+
     @Test
     fun `actual browser CF replacement keeps its observed UA for the first managed request after return`(
         @TempDir root: File,
