@@ -82,6 +82,7 @@ kotlin {
 
 android {
     namespace = "eu.kanade.tachiyomi.core.common"
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 tasks.withType<Test> {

@@ -41,14 +41,16 @@
 
 | 层 | 责任与拟新增对象 | 禁止事项 |
 |---|---|---|
-| `domain` | `SourceSessionScope`、Cookie delta/完整性、会话可迁移策略、开关与有效状态、跨端会话因果关系 | 不依赖 COM/AppKit/android.webkit；不直接访问磁盘或图源私有实现 |
-| `core/common` | Cookie 规范化/验证策略与平台 Cookie port，沿用现有网络包；受管客户端的同步通知 | 不额外创建一套不经过插件路由的 HTTP client |
+| `domain` | `SourceSessionScope`、会话可迁移策略、开关与有效状态、跨端会话因果关系；消费下层 Cookie 契约 | 不依赖 COM/AppKit/android.webkit；不直接访问磁盘或图源私有实现 |
+| `core/common` | `SessionCookie`、本地 `CookieScope`、snapshot coverage/delta、B/W/C reconcile、规范化/验证与平台 Cookie port，沿用现有网络包；受管客户端的同步通知 | 不反向依赖 `domain`；不额外创建一套不经过插件路由的 HTTP client |
 | `data` | 会话变更持久化元数据、auth 加密传输、应用/回滚 journal、与现有 sync runtime 接线 | 不在普通 SQL、诊断或日志写 Cookie/token 明文 |
 | `app-desktop` | BrowserHost/CookieStore/NetworkContext adapter、WebView2/WKWebView、Voyager 入口、扩展设置兼容、DI | UI 不直接操作 HWND/NSView/系统 Cookie 数据库 |
 | Android `app` / `core androidMain` | 复用现有 WebView，补 Cookie 属性采集、会话应用和插件令牌 adapter | 不引入 Desktop stubs、JNA 或桌面 scheduler |
 | `presentation-sync` | 共享总开关、保护状态、待确认/失败与按源会话状态投影 | 不持有秘密、平台 Cookie 对象或执行网络认证 |
 
 优先在现有模块中扩展，不先建浏览器/状态服务工程。DI owner 负责创建、生命周期、关闭；浏览器对外通过接口暴露 immutable DTO。新增 commonMain 依赖必须共同适用，平台 binding 留在各自 source set。
+
+SB-02 的窄 Cookie 契约放在 `core/common` 的既有 `eu.kanade.tachiyomi.network` 包：`domain` 已依赖 `core/common`，实际 DesktopCookieJar 与后续 Android port 必须消费同一实现，不能为原拟 `domain` 位置引入循环依赖或复制 DTO。此处 `CookieScope(id, allowedHosts)` 仅描述本地 Cookie 范围，不代表含扩展签名、账号及来源归属的完整 `SourceSessionScope`。低层 epoch 是生产 port 签发的不透明代际；身份、策略与跨端因果仍由上层负责。旧 `AuthenticatedSession` 完整替换接口保持原语义，增量提交使用独立 reconcile/CAS 入口。
 
 ```mermaid
 flowchart LR
@@ -100,6 +102,18 @@ Android 优先经 `CookieManagerCompat.getCookieInfo()` 并检测 GET_COOKIE_INF
 Android本地WebView保留上游系统CookieManager即时生效语义，不能假装导航采集前没有发生本机变更。该平台将原生已提交事实送入revision/变更观察；共享reconcile用于带完整属性的导入与并发保护，不另建Android第二套网页Cookie权威。取消只阻止尚未提交的导入/ticket和原请求重试，不能撤回系统已经保存的网页登录态，UI须明确此平台差异；不以失败回滚删除用户既有WebView会话。Android受管请求和远端应用的屏障需覆盖真实CookieManager读写与已提交观察，不能只锁宿主镜像。
 
 现有 Desktop CookieJar 的本地 JSON 格式不是加密保险箱。首版不重构所有历史 Cookie 存储；新建 auth outbox/inbox 的秘密必须是空间密钥加密 blob 或安全存储引用，不能增加明文副本。插件令牌需要本地持久化时复用平台安全存储，不能因加入同步而扫描/复制整个 Preferences。
+
+#### SB-02 当前已接入部分与恢复边界
+
+共享 `CookieCoverage.FullDomains` 指明确的 Cookie domain、包含该域所有 path，不隐含任何子域；`Urls` 结果不能据缺失生成删除。UNKNOWN 属性表示原 API 已丢失信息，不能伪造成 UNSPECIFIED；保留已有 UNKNOWN 记录允许，但浏览器新增或改变的 UNKNOWN 记录拒绝导入。公共后缀、域规范化与父域校验复用 OkHttp 的公开 API。
+
+Desktop Jar 的 v2 JSON envelope 将持久 Cookie、SameSite 知识、revision、清除代际和最后 mutation origin 一次替换；读取旧 domain-map 格式，session Cookie 继续只驻内存。旧完整集合接口不改变语义。HTTP、手工操作、清除、旧完整提交和新 CAS 共用 revision 链；epoch 包含本次 Jar incarnation 与相关域清除代际，因此旧进程快照及清除前快照不可重新应用，无关域清除只推进 revision。CAS 在短本地锁中复验 revision/epoch，并复用共享导入校验；不在锁内等网络或 COM。
+
+清除源 Cookie 保留既有 host/子域存储桶清理，同时按 Cookie 实际域删除可交付该站点的共享父域记录，避免 CAS 改变桶后漏删。计数仍为受影响桶数，不改为 Cookie 个数；实际被删父域也推进同一清除代际，相关 sibling scope 的旧快照同时失效。已有普通写入仍沿用尽力持久化语义，不能把所有操作描述为持久事务；清除代际元数据的长期有界策略仍须在 SB-02 后续恢复工作中落实，不能靠淘汰旧代际让旧快照复活。
+
+Desktop runtime 初始化时把 Android 兼容 ABI `CookieManager` 绑定到生产 HTTP 的同一 Jar；扩展自建 CookieJar 只有经过此 ABI 才参加。每个绑定实例固定原 profile，关闭后拒绝新的调用，缓存的旧实例不能改写替换 profile；已准入的有限操作可在旧 Jar 完成。无 runtime 的兼容实例仅保留独立内存，不向后来绑定的生产 profile 自动迁移。
+
+这些机制尚不构成完整 §5.2 事务：新增 CAS/raw-header 写盘异常可以补偿内存、属性与原文件，但补偿本身失败、原生投影失败/重启 journal、取消及受管请求应用屏障仍是 SB-02 未完成项。项目使用的 OkHttp 5.3.2 已有可空 SameSite 属性：非空已知值应保留，null 仍标记 UNKNOWN，不能据此推断未设置。原始 Set-Cookie ABI 入口可以区分明确未设置与未知，并拒绝 Partitioned。标准 OkHttp Cookie 对象不携带 Partitioned 知识，已知 SameSite 也不能证明其未分区；完整采集/播种前仍须解决分区知识与平台能力，不能宣称任意会话均可完整导出或下游恢复已就绪。v2 envelope 不是 journal，也不新增明文 SQL 或认证材料副本。
 
 ### 5.3 清除、取消与返回
 

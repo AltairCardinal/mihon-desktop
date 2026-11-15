@@ -1,10 +1,10 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**SB-01 Windows 宿主可行性与形态冻结已完成；SB-02 待实施，整体 roadmap 尚未完成**。
+日期：2026-11-15。状态：**SB-01 Windows 宿主可行性与形态冻结已完成；SB-02 实施中，整体 roadmap 尚未完成**。
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
-`active-task: SB-02`（READY；前置 SB-01 已完成，共享 Cookie delta、完整性与本地事务尚未实现）。
+`active-task: SB-02`（IN_PROGRESS；共享 Cookie delta、B/W/C、Desktop Jar CAS 与受管 ABI 正在定向验证；journal、原生投影恢复及应用屏障尚未完成）。
 
 设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
 
@@ -223,7 +223,7 @@ Android app的具体变体按当前指南/任务实际配置选择；native测�
 
 每个已完成任务在此追加一条：`任务ID | 基线+差异 | 有效红测原因 | focused命令与实际结果/零跳过或原因 | 平台/原生边界 | 独审问题与关闭 | 实现commit | 剩余风险`。原始日志留在已有测试输出/忽略的coordinator目录，文档记录可复核路径；不逐任务复制大型日志。
 
-最初规划轮次仅编写两份文档；前期 56 项测试仍不计入新能力完成证据。下述为后续实施轮次的实际结果，未接触用户账号，所有实现 checkbox 仍未勾选。
+最初规划轮次仅编写两份文档；前期 56 项测试仍不计入新能力完成证据。下述为后续实施轮次的实际结果，未接触用户账号；目前仅 SB-01 已完成。
 
 ### SB-01 — 2026-11-15 原生 HTTP 闭环子集（未完成整项）
 
@@ -393,3 +393,13 @@ python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261
 - 无弹窗Escape正常返回，日志owner return、terminal reason=compose-or-native-return、SB01_COMPOSE_VISIBLE_CLOSED，协调器exit0，精确JVM25096与本profile WebView2已退出。未额外POST/强杀；Chrome_WidgetWin_0 unregister1411保留为既有非致命观察。最后一次观察后仅收尾、登记证据及本批提交，没有继续编译或长期占用桌面。
 - **SB-01 退出审计/形态冻结**：隔离profile与Runtime/ABI失败分流、原生STA创建关闭、HTTP/HTTPS真实表单302及HttpOnly/domain/path/expiry/Secure、native→生产jar使原受管Request401→200，分别已有本节指定类证据；primitive Frame/Canvas三尺寸及像素比较、production Compose生命周期/返回失败/cleanup、十次句柄/窗口/进程/锁收尾已有记录；本机DPI144/150%几何与真实zoom/默认弹窗Escape由前批实际验收，本批完成焦点与中文键盘闭环。对应红绿/独审/格式和本次提交满足本项范围，勾选SB-01，唯一active转SB-02。
 - 采用**应用拥有的独立ComposeWindow+SwingPanel Canvas**，复用主题/i18n/Material工具栏，隐藏native HWND只承担STA/lifecycle；理由是保持应用管理profile、返回与关闭顺序，同时与主阅读/导航内容隔离，已有真实输入/几何证据，而不是复制Win32工具栏。该冻结只针对Windows平台宿主，不表示作品/图源入口、完整Cookie reconcile、代理/headers、Mac或跨端同步已完成，不改变用户capability manifest为已交付；后续SB-03/SB-05继续各自接线。完整资源指标、实体IME与不同DPI热迁移未据当前结果冒称已验收，遵循SB-16和平台边界。
+
+### SB-02 — 共享合并、Desktop Jar 与受管 CookieManager 首批基础（整项未完成）
+
+- 基线 `5cf0451c8b416cff43e1df64b1947c4f44b101b3`，同一独立 worktree；两个复用代理分别实现共享契约与 Jar，主代理实现真实 ABI/DI 接线并整合。低层契约因现有依赖方向放在 core/common，不等同完整 SourceSessionScope。此批超过 8 文件/400 行，内容围绕同一 Cookie 数据契约、生产 Jar、实际扩展 ABI 消费及双平台测试包装，不拆成无法独立验证的 DTO/接线提交。
+- 有效红测：`sb02-shared-jar-red-20261115` 共享 full/partial、B/W/C、属性与拒绝断言及 HTTP stale CAS 失败；`sb02-cookie-abi-red-20261115` 三条真实 HTTP 期望 200 实得 401；`sb02-import-and-owner-red-20261115` UNKNOWN 新值导入与旧 owner 关闭失败；`sb02-psl-exact-domain-red-20261115` 公共后缀 exact-host 错误接受。后续独审红覆盖 v2 第二条 Cookie 损坏暴露部分组、同响应重复 key 未 last-wins、分号导入可拼出额外 Cookie 对、SameSite 已知值丢失、超范围 expiry 被钳制及 CAS 后旧/新父域 Cookie 无法从 child 清除。原始 XML 保留在同名忽略协调器目录；不把编译、未匹配测试或 Android 初始化失败计为产品红。
+- 生产行为：完整/URL coverage 明确区分；同 key 冲突、UNKNOWN 导入拒绝、公开 PSL/IDNA 校验、预算及属性保真；Jar 短锁 CAS、revision/origin 与相关清除 epoch，兼容旧 JSON 的 v2 原子 envelope，CAS 写盘失败恢复旧内存/元数据/文件；旧 complete-session 完整替换语义保留。清除按实际父域属性匹配并推进共享域 epoch，计数仍为受影响桶数。真实 ExtensionClassLoader 载入自建 Jar，经 CookieManager ABI 与生产 HTTP 双向认证；profile 关闭后旧 owner 不能访问替换 profile。
+- 独审：未实施 Jar 的主代理审查存储/回滚/CAS/清除路径；Jar 实施者独审共享算法及主代理 ABI/Helper/DI。PSL、UNKNOWN 校验、分号、expiry、损坏文件、重复 header、SameSite 与父域清理问题均先取得有效红后最小修复，必要修正复核已关闭。没有新增原生/网络 observer 或后台服务。
+- 首次联合 key `sb02-final-focused-20261115`：core JVM 57、app ABI 4 与既有 CookieManager/OkHttp 兼容 2 共 63 项全绿；Android 17 中 16 项因 OkHttp Android applicationContext 未初始化而未到行为断言，格式亦有失败，整体 exit 1，未冒称全绿。`sb02-shared-platform-format-focused-20261115` 将共享 17 条场景保持单实现，以 JVM/Jupiter 与 Android/Robolectric 薄包装执行；开启 test-only Android resources，初始化真实 Application，并从 AGP 合并的依赖 AAR assets 读 PSL，本机离线复用 SDK35 缓存，没有伪造 PSL。两端各 17 全绿，零失败/错误/跳过；该命令 exit 1 仅余测试夹具长行，机械换行后 `sb02-final-format-check-20261115` 4 秒成功，11 个限定文件格式通过。未再改行为或重跑无关测试。两旧大文件 DI/Helper 的无关既有 lint 错误未扩修，新增行与 diff check 通过。
+- 可复核命令：各 key 的 `.gradle-coordinator/<key>.json` 固定原命令。行为范围是 `:core:common:jvmTest --tests eu.kanade.tachiyomi.network.SourceSessionMergeTest --tests eu.kanade.tachiyomi.network.DesktopCookieJarSessionTest --tests eu.kanade.tachiyomi.network.DesktopCookieJarTest --tests eu.kanade.tachiyomi.network.DesktopCookieJarPersistenceTest`、`:core:common:testDebugUnitTest --tests eu.kanade.tachiyomi.network.AndroidSourceSessionMergeTest`、`:app-desktop:jvmTest --tests mihon.desktop.network.DesktopCookieManagerSessionBridgeTest` 及兼容类内 CookieManager/OkHttp 两项；均经唯一 Gradle 协调器、offline/no-parallel/max-workers=2。原 40 项 Jar + 6 项应用与包装后 34 项共享证据组合为 80 项、7 个 suite，均零失败/错误/跳过；主代理已读 XML。没有完整模块/全量、GUI、打包或推送。
+- **SB-02 保持未完成**：journal、NativeApplyPending/RepairRequired、原生投影失败、取消与重启恢复、请求/导出屏障、清除代际长期有界策略仍待实现。标准 Cookie 对象不携带 Partitioned 知识，已知 SameSite 不等于属性完整；raw ABI 明确拒 Partitioned，但尚不能宣称任意 HTTP 会话可完整播种/导出。当前 envelope 不是 journal；旧普通写入的尽力持久化与现有 JSON 明文边界保留。没有页面浏览器入口或跨端同步交付声明。本批随代码提交，commit 可由本节 Git blame 定位。

@@ -576,6 +576,7 @@ private fun registerDesktopNetwork(
         appPreferences = appPreferences,
         challengeManager = challengeManager,
     )
+    networkHelper.bindCookieManagerAbi()
     authenticatedSessionCommitter = DesktopAuthenticatedSessionCommitter(networkHelper.cookieJar)
     Injekt.addSingleton(browserBridge)
     Injekt.addSingleton(challengeManager)

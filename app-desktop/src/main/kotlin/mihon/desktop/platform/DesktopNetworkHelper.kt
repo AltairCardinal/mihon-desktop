@@ -89,6 +89,13 @@ class DesktopNetworkHelper(
         storageFile = cookieStorageFile,
     )
 
+    private var cookieManagerBinding: AutoCloseable? = null
+
+    internal fun bindCookieManagerAbi() {
+        check(cookieManagerBinding == null) { "Cookie ABI is already bound" }
+        cookieManagerBinding = android.webkit.CookieManager.bind(cookieJar)
+    }
+
     /** Base client without DoH — used to bootstrap DnsOverHttps. */
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
@@ -289,6 +296,8 @@ class DesktopNetworkHelper(
     override fun clearCookies() = cookieJar.clear()
 
     override fun close() {
+        cookieManagerBinding?.close()
+        cookieManagerBinding = null
         pluginClients.values.map { it.connectionPool }.distinct().forEach(ConnectionPool::evictAll)
         pluginClients.clear()
         client.dispatcher.cancelAll()
