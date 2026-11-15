@@ -32,17 +32,23 @@ struct Host {
     ComPtr<ICoreWebView2> web;
     ComPtr<ICoreWebView2CookieManager> cookies;
     ComPtr<ICoreWebView2MoveFocusRequestedEventHandler> focusExitHandler;
+    ComPtr<ICoreWebView2AcceleratorKeyPressedEventHandler> acceleratorHandler;
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> dialogOpeningReceiver, dialogClosedReceiver;
     HRESULT error = E_PENDING;
     unsigned pending = 1;
     unsigned navigations = 0;
     bool stopping = false;
     bool returnRequested = false;
+    bool dialogActive = false;
+    bool dialogObservationReady = false;
+    bool escapePressBlocked = false;
     unsigned long long focusExitSerial = 0;
     int focusExitDirection = 0;
     std::mutex queueMutex;
     std::deque<std::function<void()>> queue;
     bool accepting = true;
     EventRegistrationToken navigationToken{}, acceleratorToken{}, focusExitToken{};
+    EventRegistrationToken dialogOpeningToken{}, dialogClosedToken{};
     std::promise<void> exited;
     std::shared_future<void> exit = exited.get_future().share();
     void finishPending() { --pending; if (stopping && pending == 0) PostQuitMessage(0); }
@@ -198,15 +204,24 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                         BOOL success; args->get_IsSuccess(&success);
                                         if (success) ++host->navigations; return S_OK;
                                     }).Get(), &host->navigationToken);
-                                controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                                host->acceleratorHandler = Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
                                     [weak = std::weak_ptr<Host>(host)](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
-                                        auto host = weak.lock(); if (!host) return S_OK;
-                                        UINT key; COREWEBVIEW2_KEY_EVENT_KIND kind; args->get_VirtualKey(&key); args->get_KeyEventKind(&kind);
-                                        if (key == VK_ESCAPE && kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) {
-                                            host->returnRequested = true; args->put_Handled(TRUE);
-                                        }
+                                        auto host = weak.lock(); if (!host || host->stopping) return S_OK;
+                                        UINT key = 0; COREWEBVIEW2_KEY_EVENT_KIND kind{};
+                                        if (FAILED(args->get_VirtualKey(&key)) || FAILED(args->get_KeyEventKind(&kind)) || key != VK_ESCAPE) return S_OK;
+                                        if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP) { host->escapePressBlocked = false; return S_OK; }
+                                        if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) return S_OK;
+                                        COREWEBVIEW2_PHYSICAL_KEY_STATUS physical{};
+                                        if (FAILED(args->get_PhysicalKeyStatus(&physical))) return S_OK;
+                                        // Keep the entire physical press with the default dialog, including
+                                        // repeats arriving after its Closed event. A fresh down clears a missed up.
+                                        if (host->dialogActive) { host->escapePressBlocked = true; return S_OK; }
+                                        if (host->escapePressBlocked && physical.WasKeyDown) return S_OK;
+                                        host->escapePressBlocked = false;
+                                        host->returnRequested = true; args->put_Handled(TRUE);
                                         return S_OK;
-                                    }).Get(), &host->acceleratorToken);
+                                    });
+                                checked(controller->add_AcceleratorKeyPressed(host->acceleratorHandler.Get(), &host->acceleratorToken));
                                 host->focusExitHandler = Callback<ICoreWebView2MoveFocusRequestedEventHandler>(
                                     [weak = std::weak_ptr<Host>(host)](ICoreWebView2Controller*, ICoreWebView2MoveFocusRequestedEventArgs* args) -> HRESULT {
                                         auto host = weak.lock(); if (!host || host->stopping || !host->controller) return S_OK;
@@ -219,6 +234,33 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                         return S_OK;
                                     });
                                 checked(controller->add_MoveFocusRequested(host->focusExitHandler.Get(), &host->focusExitToken));
+                                checked(host->web->GetDevToolsProtocolEventReceiver(L"Page.javascriptDialogOpening", &host->dialogOpeningReceiver));
+                                checked(host->web->GetDevToolsProtocolEventReceiver(L"Page.javascriptDialogClosed", &host->dialogClosedReceiver));
+                                checked(host->dialogOpeningReceiver->add_DevToolsProtocolEventReceived(
+                                    Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs*) -> HRESULT {
+                                        auto host = weak.lock(); if (host && !host->stopping) host->dialogActive = true;
+                                        return S_OK;
+                                    }).Get(), &host->dialogOpeningToken));
+                                checked(host->dialogClosedReceiver->add_DevToolsProtocolEventReceived(
+                                    Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs*) -> HRESULT {
+                                        auto host = weak.lock(); if (host && !host->stopping) host->dialogActive = false;
+                                        return S_OK;
+                                    }).Get(), &host->dialogClosedToken));
+                                // Subscribe before enabling; the public JVM factory waits for ready
+                                // before returning a host that can navigate (raw C ABI callers must too).
+                                // The two callbacks deliberately never read dialog/prompt payloads.
+                                if (SUCCEEDED(host->error)) {
+                                    auto completion = Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                                        [host](HRESULT status, LPCWSTR) -> HRESULT {
+                                            host->error = status; host->dialogObservationReady = SUCCEEDED(status);
+                                            host->finishPending(); return S_OK;
+                                        });
+                                    ++host->pending;
+                                    const HRESULT enable = host->web->CallDevToolsProtocolMethod(L"Page.enable", L"{}", completion.Get());
+                                    if (FAILED(enable)) { host->error = enable; host->finishPending(); }
+                                }
                             }
                             host->finishPending(); return S_OK;
                             } catch (...) { host->error = E_FAIL; host->finishPending(); return S_OK; }
@@ -244,11 +286,15 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
     } catch (...) { host->error = E_FAIL; }
     { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; host->queue.clear(); }
         if (host->web) host->web->remove_NavigationCompleted(host->navigationToken);
+        if (host->dialogOpeningReceiver) host->dialogOpeningReceiver->remove_DevToolsProtocolEventReceived(host->dialogOpeningToken);
+        if (host->dialogClosedReceiver) host->dialogClosedReceiver->remove_DevToolsProtocolEventReceived(host->dialogClosedToken);
+        host->dialogOpeningReceiver.Reset(); host->dialogClosedReceiver.Reset();
         if (host->controller) {
             host->controller->remove_AcceleratorKeyPressed(host->acceleratorToken);
             host->controller->remove_MoveFocusRequested(host->focusExitToken); host->controller->Close();
         }
         host->focusExitHandler.Reset();
+        host->acceleratorHandler.Reset();
         host->cookies.Reset(); host->web.Reset(); host->controller.Reset(); host->environment.Reset();
         if (host->window) { DestroyWindow(host->window); host->window = nullptr; }
         if (SUCCEEDED(initialized)) CoUninitialize();
@@ -353,7 +399,7 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                 if (host->stopping) { reply->set_value("!closed"); return; }
                 if (operation == 3) {
                     UINT32 pid = 0; if (host->web) host->web->get_BrowserProcessId(&pid);
-                    reply->set_value("{\"ready\":" + std::string(host->cookies && SUCCEEDED(host->error) ? "true" : "false") +
+                    reply->set_value("{\"ready\":" + std::string(host->cookies && SUCCEEDED(host->error) && host->dialogObservationReady ? "true" : "false") +
                         ",\"error\":" + std::to_string(host->error) + ",\"navigations\":" + std::to_string(host->navigations) +
                         ",\"returnRequested\":" + (host->returnRequested ? "true" : "false") +
                         ",\"focusExitSerial\":" + std::to_string(host->focusExitSerial) +

@@ -13,6 +13,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import mihon.desktop.DesktopUiDependencies
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
@@ -81,7 +85,21 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
                 fixture.metadataProvider = {
                     val bytes = ByteArray(16 * 1024)
                     val size = api.sb_test_host_shape_metadata(bytes, bytes.size)
-                    if (size > 0) bytes.decodeToString(0, size, throwOnInvalidSequence = true) else null
+                    if (size > 0) {
+                        val native = Json.parseToJsonElement(
+                            bytes.decodeToString(0, size, throwOnInvalidSequence = true),
+                        ).jsonObject
+                        val snapshot = session.state.value
+                        JsonObject(
+                            native + mapOf(
+                                "phase" to JsonPrimitive(snapshot.phase.name),
+                                "focusExitSerial" to JsonPrimitive(snapshot.focusExitSerial),
+                                "focusExitDirection" to JsonPrimitive(snapshot.focusExitDirection),
+                            ),
+                        ).toString()
+                    } else {
+                        null
+                    }
                 }
             }
             println(

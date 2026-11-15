@@ -137,6 +137,7 @@ def main() -> None:
         manifest["testFixtures"]["focusSourceSha256"] = digest(source.parent / "test/focus_fixture.cpp")
         manifest["testFixtures"]["attachmentSourceSha256"] = digest(source.parent / "test/attachment_fixture.cpp")
         manifest["testFixtures"]["initializationSourceSha256"] = digest(initialization_fixture)
+        manifest["testFixtures"]["dialogSourceSha256"] = digest(source.parent / "test/dialog_fixture.cpp")
     output.with_suffix(".build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(extracted / "LICENSE.txt", output.parent / "WebView2-LICENSE.txt")
     print(f"Source browser DLL: {output}", flush=True)

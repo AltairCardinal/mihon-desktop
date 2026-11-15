@@ -86,6 +86,12 @@ python scripts/gradle-coordinator.py start --key sb01-visible-20261115-a -- .\gr
 
 ## 焦点事件与 bridge 模块生命周期
 
+网页默认脚本弹窗保留 WebView2 的 `AreDefaultScriptDialogsEnabled=true`。`ScriptDialogOpening` 只在关闭默认弹窗时触发，不能用它无侵入观察默认 UI；本实现通过受支持的 WebView2 CDP receiver 只读观察 `Page.javascriptDialogOpening/Closed`，适用于 alert/confirm/prompt/beforeunload。两个 receiver 均先注册，再异步 `Page.enable`，完成成功才允许公开 JVM factory 返回 ready；失败走既有初始化失败/cleanup-pending 所有权。原始 C ABI 调用者也必须先等 ready，C ABI 的 Navigate 本身没有新增屏障。观察器不读取、记录 message、prompt、userInput、URL 等 payload，不打开远程调试端口、不向网页/JVM 暴露任意协议入口，也不重做默认弹窗。
+
+同步 AcceleratorKeyPressed 回调只读取本 STA 的已观测状态，不等待协议/脚本。默认弹窗 active 时 Escape 留给引擎，并将同一物理按键的 WasKeyDown repeats 保持在该弹窗层，即使 Closed 已到达也不把长按重复解释为返回；keyup 清除抑制，新的物理 keydown 也可清除缺失 keyup 后的旧状态。无更高层弹窗时新的 Escape 仍请求返回应用。close 解绑 receiver tokens、释放观察器，Page.enable 完成回调按既有 pending/shared-owner 规则收尾。
+
+`WindowsSourceBrowserDialogNativeTest` 用真实默认四种弹窗、默认设置与 hasBrowserHandler=true 验证 opening→registered production accelerator→closed；alert/confirm/prompt 还以 HTTP 确认关闭后脚本继续，beforeunload 验证真实离页提示与取消。固定触发/关闭命令仅在 test DLL，无 production 导出。它不生成桌面键盘，标准 COM key args 只证明 handler 契约。WebView2/CDP 文档没有保证 dialog 事件与同步 accelerator 的跨 IPC 顺序，因此真实单次 Escape 仍须末尾实机复验；不得把隐藏测试的顺序推为所有原生键源保证。测试不输出 dialog payload。
+
 production HWND 获得 `WM_SETFOCUS` 后在所属 STA 将 PROGRAMMATIC 焦点请求交给实际 controller，宿主收到 Tab/Shift+Tab 时分别转入 NEXT/PREVIOUS。缺 controller 或已经 stopping 时不转发；普通按键、关闭请求及后续独立用户焦点事件不做全局去重，不在激活/每帧主动抢焦点。语义沿用 [Microsoft 的 MoveFocus API](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2controller) 与 [Win32 sample](https://github.com/MicrosoftEdge/WebView2Samples/blob/main/SampleApps/WebView2APISample/ControlComponent.cpp)。隐藏事件测试通过真实 windowProc、薄 COM 观察代理和实际 controller 委托确认缺接线红绿；本线程 Shift 状态在 probe 后恢复。这不证明可见 DOM/系统焦点或中文输入已验收，也不解释先前 geometry unavailable。直接校准 COM 引发另一窗口通知曾记录两次调用，隔离校准后真正 production 事件均一次，因此没有无证据增加实例去重门禁。
 
 窗口类按实际 bridge DLL 的 HINSTANCE 注册/创建。同模块多 host 复用类时，只有 ERROR_CLASS_ALREADY_EXISTS 且 GetClassInfoEx 返回的 HINSTANCE、原始 class WNDPROC 都匹配才接受；其它注册失败退出初始化，不借用 java.exe 或另一同名 DLL 的类。
