@@ -4,6 +4,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.window.launchApplication
 import com.sun.jna.Library
 import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinUser
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +19,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mihon.desktop.DesktopUiDependencies
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
@@ -27,7 +32,15 @@ import mihon.desktop.ui.browser.DesktopSourceBrowserWindow
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
+import java.awt.Canvas
+import java.awt.Component
+import java.awt.Container
+import java.awt.KeyboardFocusManager
+import java.awt.Window
 import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.FutureTask
+import javax.swing.SwingUtilities
 
 /** Explicit manual candidate: the actual production Compose Window and Canvas adapter, never a normal test side effect. */
 @Tag("native-window")
@@ -90,8 +103,54 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
                             bytes.decodeToString(0, size, throwOnInvalidSequence = true),
                         ).jsonObject
                         val snapshot = session.state.value
+                        val awtFocus = FutureTask(
+                            Callable {
+                                val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+                                val canvas = Window.getWindows().flatMap(::descendants).filterIsInstance<Canvas>()
+                                    .singleOrNull { it.javaClass.simpleName == "BrowserCanvasPeer" }
+                                val window = canvas?.let(SwingUtilities::getWindowAncestor)
+                                val group = canvas?.focusCycleRootAncestor
+                                val policy = group?.focusTraversalPolicy
+                                val guiThreadId = native.getValue("parentThread").jsonPrimitive.int
+                                val gui = WinUser.GUITHREADINFO()
+                                val guiRead = User32.INSTANCE.GetGUIThreadInfo(guiThreadId, gui)
+                                mapOf(
+                                    "awtFocusOwnerClass" to JsonPrimitive(owner?.javaClass?.name ?: ""),
+                                    "awtFocusOwnerName" to JsonPrimitive(owner?.name ?: ""),
+                                    "awtFocusOwnerFocusable" to JsonPrimitive(owner?.isFocusable == true),
+                                    "awtCanvasFocusOwner" to JsonPrimitive(canvas?.isFocusOwner == true),
+                                    "awtCanvasFocusable" to JsonPrimitive(canvas?.isFocusable == true),
+                                    "awtCanvasHwnd" to JsonPrimitive(
+                                        canvas?.takeIf {
+                                            it.isDisplayable
+                                        }?.let { Pointer.nativeValue(Native.getComponentPointer(it)) }
+                                            ?: 0L,
+                                    ),
+                                    "awtWindowHwnd" to JsonPrimitive(
+                                        window?.takeIf {
+                                            it.isDisplayable
+                                        }?.let { Pointer.nativeValue(Native.getComponentPointer(it)) }
+                                            ?: 0L,
+                                    ),
+                                    "awtWindowActive" to JsonPrimitive(window?.isActive == true),
+                                    "awtTraversalFirstClass" to
+                                        JsonPrimitive(policy?.getFirstComponent(group)?.javaClass?.name ?: ""),
+                                    "awtTraversalLastClass" to
+                                        JsonPrimitive(policy?.getLastComponent(group)?.javaClass?.name ?: ""),
+                                    "osGuiThreadInfoRead" to JsonPrimitive(guiRead),
+                                    "osGuiThreadId" to JsonPrimitive(guiThreadId),
+                                    "osFocusHwnd" to
+                                        JsonPrimitive(if (guiRead) Pointer.nativeValue(gui.hwndFocus?.pointer) else 0L),
+                                    "osForegroundHwnd" to
+                                        JsonPrimitive(
+                                            Pointer.nativeValue(User32.INSTANCE.GetForegroundWindow()?.pointer),
+                                        ),
+                                )
+                            },
+                        )
+                        SwingUtilities.invokeAndWait(awtFocus)
                         JsonObject(
-                            native + mapOf(
+                            native + awtFocus.get() + mapOf(
                                 "phase" to JsonPrimitive(snapshot.phase.name),
                                 "focusExitSerial" to JsonPrimitive(snapshot.focusExitSerial),
                                 "focusExitDirection" to JsonPrimitive(snapshot.focusExitDirection),
@@ -135,6 +194,9 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
             }
         }
     }
+
+    private fun descendants(component: Component): List<Component> = listOf(component) +
+        if (component is Container) component.components.flatMap(::descendants) else emptyList()
 }
 
 @Suppress("ktlint:standard:function-naming")
