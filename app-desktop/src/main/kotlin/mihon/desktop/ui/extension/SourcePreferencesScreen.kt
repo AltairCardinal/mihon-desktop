@@ -28,6 +28,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,15 +55,20 @@ import eu.kanade.tachiyomi.source.preference.MultiSelectListPreference
 import eu.kanade.tachiyomi.source.preference.PreferenceCategoryItem
 import eu.kanade.tachiyomi.source.preference.SwitchPreference
 import mihon.desktop.extension.DesktopSourcePreferenceContextFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import tachiyomi.core.common.preference.DesktopPreferenceStore
 import tachiyomi.i18n.MR
-import java.util.Locale
 import java.util.prefs.Preferences as JvmPrefs
 
 internal sealed interface SourcePreferencesState {
+    data object Loading : SourcePreferencesState
+    data object Unavailable : SourcePreferencesState
     data object Missing : SourcePreferencesState
     data object NonConfigurable : SourcePreferencesState
-    data class SetupFailure(val error: Throwable) : SourcePreferencesState
+    data class SetupFailure(val error: Throwable) : SourcePreferencesState {
+        override fun toString() = "SetupFailure(<redacted>)"
+    }
     data object Empty : SourcePreferencesState
     data class Content(val items: List<JvmPreferenceItem>) : SourcePreferencesState
 }
@@ -113,39 +121,80 @@ data class SourcePreferencesScreen(
 
         val source = remember(sourceId) { sourceManager.get(sourceId) }
         val stateResolver = LocalSourcePreferencesStateResolver.current
-        val state = remember(sourceId, source, stateResolver) { stateResolver(source) }
+        var state by remember(sourceId, source, stateResolver) {
+            mutableStateOf<SourcePreferencesState>(SourcePreferencesState.Loading)
+        }
+        val runtime = remember(sourceId, source, sourceManager) {
+            SourcePreferenceBindingRuntime(
+                sourceIsCurrent = { source != null && sourceManager.get(sourceId) === source },
+            )
+        }
+        val bindingBusy by runtime.busy.collectAsState()
+        DisposableEffect(runtime) { onDispose { runtime.close() } }
+        LaunchedEffect(sourceId, source, stateResolver) {
+            val resolved = withContext(Dispatchers.IO) {
+                if (sourceManager.get(sourceId) === source) {
+                    stateResolver(source)
+                } else {
+                    SourcePreferencesState.Unavailable
+                }
+            }
+            state = if (sourceManager.get(sourceId) === source) resolved else SourcePreferencesState.Unavailable
+        }
 
         val prefStore = remember(sourceId) {
-            DesktopPreferenceStore(
-                JvmPrefs.userRoot().node("/mihon/source_$sourceId"),
-            )
+            lazy {
+                DesktopPreferenceStore(
+                    JvmPrefs.userRoot().node("/mihon/source_$sourceId"),
+                )
+            }
         }
 
         Scaffold(
             topBar = {
-                TopAppBar(
-                    title = { Text(sourceName) },
-                    navigationIcon = {
-                        IconButton(onClick = { navigator.pop() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = MR.strings.action_bar_up_description.localized())
-                        }
-                    },
-                )
+                Column {
+                    TopAppBar(
+                        title = { Text(sourceName) },
+                        navigationIcon = {
+                            IconButton(onClick = { navigator.pop() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = MR.strings.action_bar_up_description.localized())
+                            }
+                        },
+                    )
+                    if (bindingBusy) {
+                        Text(
+                            MR.strings.desktop_source_preferences_action_busy.localized(),
+                            Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                }
             },
         ) { padding ->
-            when (state) {
+            when (val currentState = state) {
+                SourcePreferencesState.Loading -> SourcePreferencesStatus(
+                    MR.strings.loading.localized(),
+                    Modifier.padding(padding),
+                )
+                SourcePreferencesState.Unavailable -> SourcePreferencesStatus(
+                    MR.strings.desktop_source_preferences_action_unavailable.localized(),
+                    Modifier.padding(padding),
+                )
                 SourcePreferencesState.Missing -> SourcePreferencesStatus(MR.strings.desktop_source_preferences_missing.localized(), Modifier.padding(padding))
                 SourcePreferencesState.NonConfigurable -> SourcePreferencesStatus(MR.strings.desktop_source_preferences_non_configurable.localized(), Modifier.padding(padding))
                 is SourcePreferencesState.SetupFailure -> SourcePreferencesStatus(
-                    MR.strings.desktop_source_preferences_setup_failed.localized(Locale.getDefault(), state.error.message.orEmpty()),
+                    MR.strings.desktop_source_preferences_setup_failed.localized(),
                     Modifier.padding(padding),
                 )
                 SourcePreferencesState.Empty -> SourcePreferencesStatus(MR.strings.desktop_source_preferences_empty.localized(), Modifier.padding(padding))
                 is SourcePreferencesState.Content -> LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding),
                 ) {
-                    items(state.items, key = { "${it::class.simpleName}:${it.key}:${it.title}" }) { item ->
-                        PreferenceItemRow(item = item, prefStore = prefStore)
+                    items(currentState.items, key = { "${it::class.simpleName}:${it.key}:${it.title}" }) { item ->
+                        if (item.binding != null) {
+                            SourcePreferenceBindingRow(item, runtime)
+                        } else {
+                            PreferenceItemRow(item = item, prefStore = prefStore.value)
+                        }
                     }
                 }
             }
@@ -172,6 +221,10 @@ private fun PreferenceItemRow(
     if (!item.isVisible) return
 
     when (item) {
+        is eu.kanade.tachiyomi.source.preference.ActionPreference -> Column(Modifier.padding(16.dp)) {
+            Text(item.title)
+            Text(MR.strings.desktop_source_preferences_action_unavailable.localized())
+        }
         is PreferenceCategoryItem -> CategoryHeader(item)
         is SwitchPreference -> SwitchRow(item, prefStore)
         is CheckBoxPreference -> CheckBoxRow(item, prefStore)

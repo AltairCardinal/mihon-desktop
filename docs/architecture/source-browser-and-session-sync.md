@@ -162,6 +162,14 @@ v2 主存 receipt 可选 `clearHosts` / `clearedSequence` 只存非秘密边界�
 
 受管 HTTP 在现有 Call scope 的首个 Cookie load 原子取得 Cookie 与清除票据，整个 Call（含 redirect/nested load）不换成后来的清除身份。保存时在真实 authority 刷新后、同短锁内按既有域清除代际检查 response URL/整批 Cookie；相关清除后旧响应整批不写值，普通响应体不因此丢弃，无关站响应保持原义。既有全局 fence 压缩边界仍可保守失效无关旧响应。纯缓存/304 合并中继承的旧 Set-Cookie 没有新登录身份：相关域曾被清除时拒绝其写回，真实 304 网络新头仍可接收，不清全局 HTTP cache。缺少可信 Frame（包括客户端替换 cacheHit 监听器）时按未证明来源保守处理，相关域清除后不借新 Call 票据重新授权；没有相关清除的兼容路径仍保留。非受管裸 callback 和私有扩展 Jar 不因此获得完整 Call 身份保证；插件 adapter 后续须单独接线。
 
+#### 完整站点存储清理的前提（尚未实施）
+
+固定 WebView2 SDK 1.0.3537.50 的实际 IDL 只有按 profile、数据类型或时间范围的 ClearBrowsingData 方法，没有 host/origin/storageKey 参数；[官方说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/clear-browsing-data)也以 profile 为清理边界。[CDP Storage](https://chromedevtools.github.io/devtools-protocol/tot/Storage/)提供按已知 origin 或完整 storage key 清除，但当前未找到完整枚举 profile 中持久 origin/key 的受支持方法。当前 Chromium 官方实现的 clearDataForOrigin 使用 first-party storage key，不能据此声称清理了全部分区键；该源码事实不冒充本机 Runtime 的完整行为验证。
+
+因此，当前共享 profile 中“全部历史端口/子域、localStorage、IndexedDB、service worker，且不误删其他站点”的完整性尚未证明。敏感头 allowedOrigins、当前 Target/Frame、观察到的历史 origin 都不是完整存储清单；不得把它们重新命名为完整 scope，也不得用整 profile 清理替代按站清理。现有 UI 继续准确承诺 Cookie 范围，SB-03 的完整清站要求保持未完成。
+
+后续实施须先冻结站点存储所有权及迁移契约：可选方向是由明确 scope 独占 native profile，再对该 owner 的全部 DOM/storage/worker 执行平台清理。它会影响投影 ID、同站关联源、跨站 SSO 和旧共享 profile；旧 profile 的 DOM 无已证明的按站迁移方式，不能静默复制、弃用或全量删除来冒充迁移成功。保留旧数据及需要显式确认的重置路径、Pending 的恢复归属和失败反馈必须先有真实行为测试，才能启用新所有权。站点存储清除不可逆；Cookie 已提交后部分清理失败必须保留原操作 Pending，不以补偿 Cookie 宣称所有登录材料均已恢复。插件令牌仍按声明 adapter 另行处理。
+
 ### 5.5 SB-03 网页历史
 
 Windows ABI8 固定操作 8 在所属 STA 同次检查 CanGoBack、取得本动作的历史/导航基线，再执行 GoBack；没有任意 URI/协议命令入口。HistoryChanged 与文档加载完成分别可完成后退，不能要求同文档 pushState/fragment 必须出现新文档。Session 公布有限 historyNavigating 状态，独立焦点投影用原子更新保留该状态；无历史才沿原采集、事务和关闭链返回应用。
@@ -227,6 +235,16 @@ UI 的 `/mihon/source_$id`、Android兼容的命名 store 与扩展真实 `getPr
 敏感输入掩码和 summary 由真实 inputType/adapter 决定；不得将密码值显示成普通字符串。绑定网页 CookieManager 的插件使用统一 Cookie port；任意自建 CookieJar、原生 Activity 或 JS 解密扩展逐项登记能力，不把本任务扩大为整套 Android UI 仿真。
 
 固定样本：花火验证改账号后 clearTokens；再漫画/東立验证改凭据清 Token；禁漫验证“立即签到”不持久化开关；哔咔验证请求期自动登录，不误要求即时回调；喜漫/NoyAcg 的纯 summary 回调不当登录红测。真实版本固定 artifact、签名与 hash；网站故障不得冒充宿主回归。
+
+### 8.1 Desktop 原对象绑定与执行边界
+
+JVM 描述符增加可选 `JvmPreferenceBinding`（read/change/click/write/refresh）和敏感输入事实；旧构造器不增参数，普通动作采用 ActionPreference。绑定只保留原 Preference 及其原 listener，不重新运行 setup 来制造新对象。两条既有入口共用 collector 的可选 host binder：legacy Android PreferenceScreen 先绑定 root 再收集，JVM setup 直接添加 Android 对象时也先绑定后转换；纯 JVM 描述符不因这条兼容链强制读取 source.id。
+
+标准 store 来自本地 Android 权威 `ConfigurableSource.preferenceKey()`，首次实际需要时捕获一次。原 SharedPreferences 仍是唯一值权威，不创建另一套偏好副本、不迁移通用 `source_prefs`。未证明绑定的持久项明确不可用。原 typed setter 与宿主保存共用同一 store；原 callback 的 false 只表示拒绝宿主写入，click 的消费布尔值不代表登录结果。[AndroidX 的 performClick 是 void ABI](https://raw.githubusercontent.com/androidx/androidx/androidx-main/preference/preference/src/main/java/androidx/preference/Preference.java)，Desktop 的布尔消费 helper 必须用独立名称，不能同名冒充该签名。
+
+设置收集及绑定操作在 IO 执行；页面保留 Loading、可返回及安全失败反馈。每次事件在真实执行前和宿主写前核对同一个登记 Source 引用，页面释放撤销后续宿主写入；已进入原插件的网络或自写副作用不宣称能够撤回。一次页面只准入一个动作，回调结束后重新读取实际值与 summary，密码值不作为行摘要或原始错误输出。绑定反射调用解包原异常，取消和致命错误不应伪装为普通操作成功；运行时缺少支持的 Android 专用能力显示安全不可用，收集/setup 失败沿通用安全失败反馈，不声称具备所有自定义 namespace 或 UI 的适配。具体覆盖与剩余条件以 roadmap 的实际证据为准，不将受控扩展 JAR 的行为测试当作各真实站点登录验收。
+
+持久 binding 的 read 以实际 store 是否存在该键为准，missing 返回 null；界面显示只允许使用代码明确声明的 default，不从旧 getter/cache 值推断 default。宿主先比较回调前后的真实值；原 typed setter 的同值写入还以每个原 Preference 的 opaque 写身份识别，避免再次覆盖 canonical 值。每次已准入动作结束后，纯 RAM 的 UI 代次要求所有 bound 行重新读取，避免另一项被清 Token 后仍用旧草稿。用户明确确认空文本可按原偏好语义保存空串，但不得恢复旧非空凭据。SharedPreferences 的集合与现有 DesktopPreferenceStore 同用 U+001F；U+0000 会被 JDK Preferences 拒写，不建立另一种集合格式或泛迁移历史节点。
 
 ## 9. 默认开启的登录态同步：开关与界面
 

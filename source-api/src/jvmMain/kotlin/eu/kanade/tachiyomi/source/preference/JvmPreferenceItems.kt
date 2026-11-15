@@ -11,7 +11,25 @@ sealed class JvmPreferenceItem {
     var summary: String? = null
     var isEnabled: Boolean = true
     var isVisible: Boolean = true
+    var binding: JvmPreferenceBinding? = null
+    var isSensitive: Boolean = false
 }
+
+/** Bound to one original preference; callers invoke it away from the UI thread. */
+interface JvmPreferenceBinding {
+    fun read(): Any?
+    fun change(value: Any?): Boolean
+    fun click(): Boolean
+    fun write(value: Any?)
+    fun refresh()
+}
+
+class JvmPreferenceStorageUnavailableException : IllegalStateException("Preference storage is unavailable")
+
+data class ActionPreference(
+    override val key: String,
+    override val title: String,
+) : JvmPreferenceItem()
 
 data class SwitchPreference(
     override val key: String,

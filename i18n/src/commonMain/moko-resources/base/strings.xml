@@ -459,8 +459,12 @@
     <string name="desktop_extension_remove_confirmation">Remove “%s” and all its sources? This cannot be undone.</string>
     <string name="desktop_source_preferences_missing">Source is no longer available.</string>
     <string name="desktop_source_preferences_non_configurable">This source does not provide settings.</string>
-    <string name="desktop_source_preferences_setup_failed">Unable to load source settings: %s</string>
+    <string name="desktop_source_preferences_setup_failed">Unable to load source settings. Reopen the source settings to try again.</string>
     <string name="desktop_source_preferences_empty">This source has no settings.</string>
+    <string name="desktop_source_preferences_action_failed">Could not complete this extension action. Try again.</string>
+    <string name="desktop_source_preferences_action_unavailable">This extension action is unavailable. Reopen the source settings.</string>
+    <string name="desktop_source_preferences_action_busy">Running extension action…</string>
+    <string name="desktop_source_preferences_value_rejected">The extension did not accept this value.</string>
     <string name="ext_remove">Remove</string>
     <string name="ext_confirm_remove">Remove Extension?</string>
     <string name="ext_app_info">App info</string>

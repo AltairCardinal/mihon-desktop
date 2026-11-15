@@ -1,6 +1,6 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**SB-01、SB-02 已完成；SB-03 Desktop 入口与原请求恢复实施中，整体 roadmap 尚未完成**。
+日期：2026-11-15。状态：**SB-01、SB-02、SB-06 已完成；SB-03 Desktop 入口与原请求恢复实施中，整体 roadmap 尚未完成**。
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
@@ -87,7 +87,7 @@
 
 ### SB-06 — 插件偏好回调、输入与命名空间
 
-- [ ] **SB-06**（约 1–2 人日；前置 SB-02）。责任：JvmPreferenceItems、PreferenceScreen转换、DesktopAndroidPreferenceAdapter、SourcePreferencesScreen及必要兼容stubs；不复制站点登录算法。
+- [x] **SB-06**（约 1–2 人日；前置 SB-02）。责任：JvmPreferenceItems、PreferenceScreen转换、DesktopAndroidPreferenceAdapter、SourcePreferencesScreen及必要兼容stubs；不复制站点登录算法。
   - 真实extension fixture红测：普通Preference点击发HTTP、EditText change listener拒绝写入、开关返回false但有动作、change listener清Token、callback自行写偏好及错误。
   - 保留原对象/原listener，验证→callback→条件持久化→重读，严格至多一次；输入掩码、summary和取消行为执行真实UI事件。
   - 核对每fixture的真实getPreferences节点及source归属；缺失命名空间不可猜测/泛迁移。回调失效于扩展替换/卸载，异常隔离且不阻塞EDT。
@@ -474,3 +474,15 @@ python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261
 - 首批提交 `6bfb48055806dc84192ce4ee0caa31288ac5d374` 后的同轮收尾审查发现：本地只读身份不会刷新另一实例的已完成清除，而 `inspect()` 无活动 marker 时返回Empty不发布刚读authority，Controller随即从RAM取B。新增真实peer Jar clear→native投影→finish→释放profile的用例，故意不以get/load提前刷新旧实例；`sb03-foreign-clear-native-red-20261116-xml` 新项实测open成功、HTTP2、旧Cookie2，旧UA返回正控制仍绿，证实可重播已清Cookie。最小修正只在prepare recover后调用一次原Jar.get刷新，立即复核context，再取B/seed，不改变轮询、Jar规则或共享事务。
 - `sb03-foreign-clear-native-green-20261116` 21秒 PASS，主代理独立核对NativeUA2（新跨实例项及原返回项）零失败/错误/跳过；新项open失败、真实HTTP0/旧Cookie0。Controller/Test两文件Format/ChangedCheck和diff检查通过，其他43个未受改路径复用，第三批累计 **45个不同用例全绿**。该一审必要修正独审通过并同批补架构说明；本批owned worker/launcher全部退出、无活动协调器。完整清站及跨进程实时撤回已发请求不因这一打开检查成为已实现。
 - **SB-03 继续未完成**：原生全局 UA 与受管 HTTP 按 host/path/Secure 选择的全 URL 等价、跨重启/跨域 credential 身份、站点本地存储/IndexedDB/service worker/插件令牌清除、可见作品→网页登录→返回闭环仍须完成。当前目标身份和注入路由对照不是整项退出或用户验收；SB-04–16保持原依赖和未勾选状态。
+
+
+### SB-03 清站能力核验与 SB-06 原插件偏好回调
+
+- 基线 `56b062848f6106e6ce3ffaae56688fa063c6b174`，沿用隔离 worktree 与两名实施代理。固定 SDK 实际 IDL 只按 profile/type/time 清理；CDP 缺已证明的完整持久 origin/storage-key 枚举，当前 Chromium origin 清理也不能替代分区 key。没有把当前/观察到的 origin 列表或全 profile 删除冒充完整按站清理；所有权、旧共享 profile、SSO 与迁移前提已补设计§5.4，SB-03 此项仍未完成。为继续完整目标，推进仅依赖 SB-02 的独立 SB-06，不删减原清站要求。
+- 本批超过8文件/400行，围绕同一插件设置链：source-api 的可选原对象 binding、Android 兼容 store/setter、实际 adapter/Screen、窄 IO runtime/Material 行及真实 UI/loader 夹具；没有复制登录算法或新增偏好主存。旧 JVM 构造器/默认路径保留；标准 namespace 按实际 preferenceKey 首次需要时捕获一次，legacy root 与 JVM collector 直接添加 Android 对象都先绑定原 store。未知 namespace 不猜、不泛迁移；运行时缺能力安全不可用，setup 失败给通用安全反馈。
+- 普通动作执行原 click listener，false 消费结果不当登录失败；值类验证后执行原 change listener 一次，false 零宿主写。回调自写/清 Token 后读真实 backend，原 typed setter 同值写另以 per-original opaque identity 防覆盖。持久 missing 保持 null，显示只用显式 default；动作结束推进纯 RAM UI 代次，使其他行也重读。密码输入/摘要掩码、取消零回调、IO 收集/事件、源替换前后准入、全页 busy 与泛化错误均已接真实 production 链。原插件已进入的网络/自写副作用不承诺撤回。
+- 有效红：`sb06-preference-callback-ui-red2-20261116-xml` UI6全失败（漏普通动作、listener未执行、密码明文、源替换后旧写）；`sb06-preference-namespace-branches-red-20261116-xml` 新UI2/真实loader2全失败，loader/class/codeSource前置通过。初次 RecordedRequest.path 编译错误未执行测试，不计产品红。`sb06-callback-boundaries-and-regression-20261116` 33项中30绿/3红，确认同值 setter/同 key 删除、跨行重读与多选持久化缺口。多选旧 U+0000 被本机 JDK Preferences 拒写，已与唯一既有 Core U+001F 格式统一；同 node 双向互读已实测，不增加序列化系统。`sb06-preference-default-propagation-red-20261116` 另取得显式默认 true 实际显示 Off 的红，修后 Runtime raw null 与 UI 显式默认分离。
+- 最终组合证据为 **33个不同用例，零失败/错误/跳过**：`sb06-preference-final-green-format-20261116-xml` 的 UI9/真实loader2/Comix2共13绿，复用前述33项快照中未受后改影响的 descriptor17/旧Wiring3。主代理逐 XML 独立合计；不是最后代码全模块/全量重跑。受控 JAR 确认真实扩展 classloader/codeSource、原 listener、实际 namespace、canonical 自写/删除和 HTTP；Comix 是既有真实 APK 转换属性保护，不冒充 SB-07 中文站点登录验收。
+- 末尾既定退出补验 `sb06-unsupported-dialog-red-20261116`：普通 click 返回 false 的真实 HTTP/summary 前置通过，未知 DialogPreference 无不可用反馈。窄 guard 只拒未知 Dialog，保 performClick()V 和已支持值类。首版同 guard 一次失败、只加 phase label 后一次通过，原失败的具体时序未实测定位，不归因为夹具。独审另确认 metadata load 与 action 共写反馈存在覆盖路径，最终分离两者状态所有权，load 不再清 action 错误；`sb06-dialog-feedback-repeat1-20261116`、`sb06-dialog-feedback-repeat2-20261116` 同一方法实际重复通过，覆盖普通 false 副作用及未知对话框不可用。该方法替换原33中的同名用例，不另加计数。
+- 格式：`sb06-preference-final-format-check-20261116` 的 clean/new14检查通过；Full18仅旧SharedPrefs6/Adapter1/Screen74/Wiring198共279条，组合exit1，不冒称完整文件全绿。主代理从原始JSON按文件/rule/message/源行复算 HEAD283、actual279、新增0、删除4（删除原 setup raw-error 格式化调用），不整文件重排。末尾 Row/Test 两文件格式另通过；资源XML、manifest JSON、diff检查通过。manifest source-preferences.edit补真实证据，较广 EX-01 parity 仍 PARTIAL，不因本批勾选改成全插件兼容。
+- 未实施目标部分者交叉独审 bridge/存储与 IO/UI，主代理核对整链，必要修正已关闭。SB-06 勾选只表示本任务实现、focused验证、独审和同批提交，不代表用户验收、真实网站认证成功或整个 roadmap 完成。无全量/完整模块、正式构建、发布、推送或桌面输入；SB-03 仍需完整清站、全 URL UA 等价和可见登录返回，SB-04/05/07–16按原前置继续。

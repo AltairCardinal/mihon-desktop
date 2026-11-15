@@ -1,12 +1,17 @@
 package eu.kanade.tachiyomi.source
 
+import eu.kanade.tachiyomi.source.preference.ActionPreference
 import eu.kanade.tachiyomi.source.preference.CheckBoxPreference
 import eu.kanade.tachiyomi.source.preference.EditTextPreference
+import eu.kanade.tachiyomi.source.preference.JvmPreferenceBinding
 import eu.kanade.tachiyomi.source.preference.JvmPreferenceItem
 import eu.kanade.tachiyomi.source.preference.ListPreference
 import eu.kanade.tachiyomi.source.preference.MultiSelectListPreference
 import eu.kanade.tachiyomi.source.preference.PreferenceCategoryItem
 import eu.kanade.tachiyomi.source.preference.SwitchPreference
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 /**
  * Desktop implementation of PreferenceScreen.
@@ -26,6 +31,9 @@ actual class PreferenceScreen {
     private val _preferences = mutableListOf<JvmPreferenceItem>()
 
     val preferences: List<JvmPreferenceItem> get() = _preferences.toList()
+
+    /** Optional host binding for original Android objects; JVM-only descriptors do not need a store. */
+    var preferenceBinder: ((Any) -> Unit)? = null
 
     /** Null on desktop unless set via [setContext]. */
     var context: Any? = null
@@ -52,7 +60,10 @@ actual class PreferenceScreen {
     fun addPreference(preference: Any) {
         when (preference) {
             is JvmPreferenceItem -> _preferences.add(preference)
-            else -> reflectConvertAll(preference).forEach { _preferences.add(it) }
+            else -> {
+                preferenceBinder?.invoke(preference)
+                reflectConvertAll(preference).forEach { _preferences.add(it) }
+            }
         }
     }
 
@@ -63,23 +74,16 @@ actual class PreferenceScreen {
     private fun reflectConvertAll(pref: Any): List<JvmPreferenceItem> = try {
         val items = mutableListOf<JvmPreferenceItem>()
         val cls = pref::class.java
-        val simpleName = cls.simpleName ?: ""
+        val simpleName = cls.preferenceKind()
 
         if (simpleName == "PreferenceCategory") {
             val key = cls.method("getKey")?.invoke(pref) as? String ?: ""
             val title = cls.method("getTitle")?.invoke(pref)?.toString() ?: ""
             items.add(PreferenceCategoryItem(key = key, title = title))
-            // Extract sub-preferences stored in the private _prefs field
-            try {
-                val field = cls.getDeclaredField("_prefs").also { it.isAccessible = true }
-
-                @Suppress("UNCHECKED_CAST")
-                val subPrefs = field.get(pref) as? List<*> ?: emptyList<Any>()
-                subPrefs.forEach { sub ->
-                    if (sub != null) items.addAll(reflectConvertAll(sub))
-                }
-            } catch (_: Exception) {
-                // _prefs field not accessible; skip sub-preferences
+            val count = cls.method("getPreferenceCount")?.invokeOriginal(pref) as? Int ?: 0
+            val child = cls.method("getPreference", Int::class.javaPrimitiveType!!)
+            repeat(count) { index ->
+                child?.invokeOriginal(pref, index)?.let { items.addAll(reflectConvertAll(it)) }
             }
         } else {
             reflectConvertSingle(pref, cls)?.let { items.add(it) }
@@ -96,20 +100,33 @@ actual class PreferenceScreen {
         val summary = cls.method("getSummary")?.invoke(pref)?.toString()
         val isEnabled = cls.method("isEnabled")?.invoke(pref) as? Boolean ?: true
         val isVisible = cls.method("isVisible")?.invoke(pref) as? Boolean ?: true
+        val boundPersistent = cls.method("isPersistent")?.invoke(pref) != false &&
+            cls.method("getSharedPreferences")?.invoke(pref) != null
+        val explicitDefault = cls.field("defaultValue")?.get(pref)
 
-        val item: JvmPreferenceItem? = when (cls.simpleName) {
+        val item: JvmPreferenceItem? = when (cls.preferenceKind()) {
             "SwitchPreferenceCompat", "SwitchPreference", "TwoStatePreference" -> {
                 val checked = cls.method("isChecked")?.invoke(pref) as? Boolean ?: false
-                val defaultValue = cls.field("defaultValue")?.get(pref) as? Boolean ?: checked
+                val defaultValue = explicitDefault as? Boolean ?: if (boundPersistent) false else checked
                 SwitchPreference(key = key, title = title, defaultValue = defaultValue)
             }
             "CheckBoxPreference" -> {
                 val checked = cls.method("isChecked")?.invoke(pref) as? Boolean ?: false
-                CheckBoxPreference(key = key, title = title, defaultValue = checked)
+                CheckBoxPreference(
+                    key = key,
+                    title = title,
+                    defaultValue = explicitDefault as? Boolean ?: if (boundPersistent) false else checked,
+                )
             }
             "EditTextPreference" -> {
                 val text = cls.method("getText")?.invoke(pref) as? String
-                val defaultValue = text ?: cls.field("defaultValue")?.get(pref) as? String ?: ""
+                val defaultValue = if (boundPersistent) {
+                    explicitDefault as? String ?: ""
+                } else {
+                    text
+                        ?: explicitDefault as? String
+                        ?: ""
+                }
                 val dialogTitle = cls.method("getDialogTitle")?.invoke(pref)?.toString()
                 EditTextPreference(
                     key = key,
@@ -123,7 +140,12 @@ actual class PreferenceScreen {
                 val values = (cls.method("getEntryValues")?.invoke(pref) as? Array<*>)
                     ?.map { it.toString() } ?: emptyList()
                 val value = cls.method("getValue")?.invoke(pref) as? String
-                val defaultValue = value ?: cls.field("defaultValue")?.get(pref)?.toString()
+                val defaultValue = if (boundPersistent) {
+                    explicitDefault?.toString()
+                } else {
+                    value
+                        ?: explicitDefault?.toString()
+                }
                 ListPreference(
                     key = key,
                     title = title,
@@ -142,7 +164,7 @@ actual class PreferenceScreen {
                 val selected = cls.method("getValues")?.invoke(pref) as? Set<String> ?: emptySet()
 
                 @Suppress("UNCHECKED_CAST")
-                val defaultValue = cls.field("defaultValue")?.get(pref) as? Set<String> ?: selected
+                val defaultValue = explicitDefault as? Set<String> ?: if (boundPersistent) emptySet() else selected
                 MultiSelectListPreference(
                     key = key,
                     title = title,
@@ -151,21 +173,74 @@ actual class PreferenceScreen {
                     defaultValue = defaultValue,
                 )
             }
+            "Preference" -> ActionPreference(key, title)
             else -> null
         }
         item?.also {
             it.summary = summary
             it.isEnabled = isEnabled
             it.isVisible = isVisible
+            it.binding = OriginalPreferenceBinding(pref, cls, it)
         }
     } catch (_: Exception) {
         null
     }
 
-    private fun Class<*>.method(name: String) = try {
-        getMethod(name)
-    } catch (_: NoSuchMethodException) {
-        null
+    private fun Class<*>.method(name: String, vararg parameters: Class<*>): Method? =
+        generateSequence(this) { it.superclass }.filter { Modifier.isPublic(it.modifiers) }.mapNotNull {
+            try {
+                it.getMethod(name, *parameters).takeIf { method -> Modifier.isPublic(method.declaringClass.modifiers) }
+            } catch (_: NoSuchMethodException) {
+                null
+            }
+        }.firstOrNull()
+
+    private fun Class<*>.preferenceKind(): String? = generateSequence(this) { it.superclass }
+        .map { it.simpleName }
+        .firstOrNull {
+            it in setOf(
+                "PreferenceCategory", "PreferenceScreen", "SwitchPreferenceCompat", "SwitchPreference",
+                "TwoStatePreference", "CheckBoxPreference", "EditTextPreference", "ListPreference",
+                "MultiSelectListPreference", "Preference",
+            )
+        }?.let { if (it == "PreferenceScreen") "PreferenceCategory" else it }
+
+    private inner class OriginalPreferenceBinding(
+        private val original: Any,
+        private val type: Class<*>,
+        private val item: JvmPreferenceItem,
+    ) : JvmPreferenceBinding {
+        private var callbackWroteValue = false
+        override fun read(): Any? = required("desktopReadValue").invokeOriginal(original)
+        override fun write(value: Any?) {
+            if (!callbackWroteValue) required("desktopWriteValue", Any::class.java).invokeOriginal(original, value)
+        }
+        override fun change(value: Any?): Boolean {
+            val before = required("desktopValueWriteIdentity").invokeOriginal(original)
+            callbackWroteValue = false
+            return try {
+                required("callChangeListener", Any::class.java).invokeOriginal(original, value) as Boolean
+            } finally {
+                callbackWroteValue = required("desktopValueWriteIdentity").invokeOriginal(original) !== before
+            }
+        }
+        override fun click(): Boolean = required("desktopPerformClick").invokeOriginal(original) as Boolean
+        override fun refresh() {
+            item.summary = type.method("getSummary")?.invokeOriginal(original)?.toString()
+            item.isEnabled = type.method("isEnabled")?.invokeOriginal(original) as? Boolean ?: true
+            item.isVisible = type.method("isVisible")?.invokeOriginal(original) as? Boolean ?: true
+            if (item is EditTextPreference) {
+                item.dialogTitle = type.method("getDialogTitle")?.invokeOriginal(original)?.toString()
+            }
+        }
+        private fun required(name: String, vararg parameters: Class<*>): Method =
+            type.method(name, *parameters) ?: throw UnsupportedOperationException("Preference adapter is unavailable")
+    }
+
+    private fun Method.invokeOriginal(receiver: Any, vararg args: Any?): Any? = try {
+        invoke(receiver, *args)
+    } catch (failure: InvocationTargetException) {
+        throw failure.targetException
     }
 
     private fun Class<*>.field(name: String) = try {

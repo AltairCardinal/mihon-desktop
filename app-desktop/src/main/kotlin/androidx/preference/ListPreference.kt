@@ -9,7 +9,15 @@ open class ListPreference(context: Context) : DialogPreference(context) {
 
     var entries: Array<CharSequence>? = null
     var entryValues: Array<CharSequence>? = null
-    var value: String? = null
+    private var storedValue: String? = null
+    private var valueSet = false
+    var value: String?
+        get() = desktopString(if (valueSet) storedValue else defaultValue as? String ?: storedValue)
+        set(value) {
+            valueSet = true
+            storedValue = value
+            persistDesktopValue(value)
+        }
 
     fun getEntry(): CharSequence? {
         val idx = entryValues?.indexOfFirst { it.toString() == value } ?: -1

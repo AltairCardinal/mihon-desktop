@@ -28709,7 +28709,7 @@
                 "change": "UNCHANGED"
               },
               "entry": "Desktop DIALOG `source-preferences` production entry -> `app-desktop/src/main/kotlin/mihon/desktop/ui/extension/SourcePreferencesScreen.kt:258` (`private fun EditTextRow(item: EditTextPreference, prefStore: DesktopPreferenceStore) {` / `private fun EditTextRow(item: EditTextPreference, prefStore: DesktopPreferenceStore) {`).",
-              "feedback": "The action-specific Desktop production consumer is committed; confirmation policy is `NONE`. EX-01 owns only the remaining upstream-parity delta."
+              "feedback": "Desktop preserves original preference click/change callbacks and the actual source preferenceKey store through IO execution, lifecycle admission, rejected or self-written values, and masked inputs. SourcePreferenceCallbackWiringTest and SourcePreferenceNamespaceIntegrationTest cover real UI and extension-loader integration. Broader source-setting parity remains PARTIAL under EX-01; callback completion is not an authentication-success claim."
             }
           ],
           "sourceEntryIds": {
