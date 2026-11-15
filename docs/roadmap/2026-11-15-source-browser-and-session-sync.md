@@ -1,0 +1,226 @@
+# 图源内置浏览器与登录态同步 roadmap
+
+日期：2026-11-15。状态：**计划已编写，所有实现任务尚未开始**。
+
+类型：独立执行计划，不自动替换其他 roadmap 的 active child。
+
+`active-task: SB-01`（下一实施入口，NOT_STARTED；本文不启动产品实现）。
+
+设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
+
+## 1. 固定交付与执行规则
+
+承诺：Desktop 两个入口、Windows WebView2 与 macOS adapter、完整 Cookie 桥、原请求登录恢复、插件登录回调、Android/Desktop 双向登录态同步、默认开启的总/按源开关，以及配置流程和设置 UI。默认开启是用户本轮指令，不能沿用早前默认关闭建议。
+
+不承诺：所有插件自动兼容、任意设备绑定会话迁移、同步密码、通用浏览器、None 空间明文认证同步或自动迁移加密模式。受支持源的会话默认参加；不支持必须显示原因。依赖条件与状态见设计 §9–12，不能用“暂不支持”事后移除必做样本。
+
+开始实现前：重读当前 AGENTS 与动作指南，核对真实主干/工作区、未提交改动和构建占用；当前文档目录有其他任务内容，采用独立 worktree 或无争用主干路径，不覆盖数据层/共享 UI。按用户级工作流把首个实质任务簇 SB-01 交给实施子代理，主代理冻结接口、整合与验收；后续按依赖安排，不在同一 native/SQL 文件上并行写入。
+
+每项流程：固定生产行为与失败断言 → 有效红测（区分环境失败）→ 最小实现 → 同 focused 范围绿测 → 必要集成/格式 → 风险审查 → 内聚提交。每条 checkbox 表示上述工作与维护文档完成，不表示用户验收或发布通过。提交前按 Git 细则核对，仅提交本任务；不自动推送、打包或发布。
+
+本文仅一个 active-task；完成后更新到下一个依赖已满足的未完成项，证据集中追加在本文 §6，不创建逐任务状态系统。既有 parity manifest 只按真实能力/证据更新，不凭文档将 GAP 改为完成。
+
+## 2. 阶段与依赖
+
+| 阶段 | 任务 | 可交付边界 |
+|---|---|---|
+| 原生与本机会话 | SB-01 → SB-02 → SB-03；SB-04/05 依赖 SB-02 | 可验证的 Windows/Android/macOS 本机会话链，不含跨端声明 |
+| 插件认证 | SB-06 → SB-07，依赖 SB-02 | 原插件回调与代表性认证/切账号行为恢复 |
+| 跨端协议与 runtime | SB-08 → SB-09 → SB-10 → SB-11 → SB-12 | 默认开启策略、加密交换、冲突/撤销、真实双向应用 |
+| 可见开关与站点材料 | SB-13/14 依赖 SB-08/12；SB-15 依赖 SB-04/07/12/14 | 配置/设置/单源完整控制与 Cookie之外的明确材料 |
+| 分层体验收口 | SB-16 依赖所有前项 | 当前范围的定向集成、原生与资源结果；无自动正式发布 |
+
+独立且接口稳定后可并行：SB-04 Android 与 SB-05 Mac；SB-06 回调与 SB-08 策略；SB-13 共享总开关与 SB-14 源开关。共享 DTO/schema 改动由唯一责任者协调，不能用并行掩盖先后依赖。
+
+粗估：原生及 Cookie 约 9–15 人日，插件约 3–5 人日，跨端协议/runtime 约 8–13 人日，UI/专项适配/体验约 6–10 人日，合计约 26–43 人日，含合理逐任务测试，不是工期承诺。平台可用性与未知插件行为是主要变量。每次实施另报当次代理/验证/成本预算；不把此估算当无限扩展许可。
+
+## 3. 任务定义
+
+### SB-01 — Windows 原生浏览器可行性与宿主形态冻结
+
+- [ ] **SB-01**（约 1–2 人日；无前置）。责任：Desktop Web/Auth platform adapter、小型原生 bridge、定向 native 测试；不改同步、扩展登录、全局网络实现。
+  - 先固定隔离 profile、本地 HTTP/HTTPS 登录夹具及受管 OkHttp 请求。红测执行真实“引擎不可用/未回传会话 → 请求仍 401”，不能用找不到类或构建失败冒充产品红测。
+  - 验证 WebView2 runtime 检测、STA 回调、真实表单/302、HttpOnly、domain/path/expiry、创建关闭。首选小型 C ABI+既有 JNA，不引入自带 .NET runtime。
+  - 对比可行的嵌入 pane/应用拥有窗口，按焦点、Esc/返回、中文输入、DPI/缩放/弹窗定位冻结一种形态。登录 Cookie 通过原生接口回传到真实生产 jar，使同一请求变 200。
+  - 原生测试使用未来 production bridge；临时实验材料保留在忽略目录，不把未接线服务提交。退出为已被测试宿主消费的 adapter 与失败反馈契约，不假装已接作品页。
+  - 拟测试：`WindowsSourceBrowserNativeTest`；现有 `DesktopBrowserLoginAdapterTest` 相关用例作保护。记录 runtime/native版本、架构、产物来源和窗口资源释放证据。
+  - **失败出口**：运行库、窗口或代理关键能力不可实现时保持未完成，提出 JCEF/宿主调整及新增成本，不自动改选引擎或降低验收。
+
+### SB-02 — 共享 Cookie delta、完整性与本地事务
+
+- [ ] **SB-02**（约 2–3 人日；前置 SB-01）。责任：domain/core 共享契约、DesktopCookieJar 与 committer 接线、现有 CookieManager ABI 的受管桥；不做跨端传输。
+  - 先写 full/partial snapshot、same-name不同path、parent/hostOnly、Secure/HttpOnly/expiry、partition unsupported、空快照、明确删除的 production 红测。
+  - 实现设计 §5 的 B/W/C reconcile 和 CAS revision。真实 HTTP 在浏览器开放期间 Set-Cookie；仅浏览器改动部分合并，双方同改进入冲突。不得改旧 complete-session 接口为部分替换。
+  - 统一受支持的 ABI CookieManager 与生产 port，测试真实扩展自建 jar 通过此ABI读写并在宿主HTTP中体现。任意私有自建 jar 保留能力边界。
+  - 锁内无网络/COM；写盘失败、回写 native失败、取消与重启 journal 均验证旧完整组或可恢复状态，不能半组成功。现有 JSON 本地格式限制如实保留；新增秘密记录不写明文SQL。
+  - 拟测试：`SourceSessionMergeTest`（Android/JVM共享契约）、`SourceSessionCommitIntegrationTest`、`AndroidCookieManagerSessionBridgeTest`；复验 `DesktopCookieJarTest`、`DesktopCookieJarPersistenceTest`、`SourceLoginSessionTest` 受影响用例。
+  - **退出**：真实jar/HTTP消费者接受一致会话，回归与格式通过；公共Cookie机制由未实施者独审后才能供下游使用。
+
+### SB-03 — Desktop 两个浏览器入口与原失败请求恢复
+
+- [ ] **SB-03**（约 2–3 人日；前置 SB-02）。责任：MangaDetailScreen、SourceBrowseScreen/GlobalSearch既有恢复入口、browser Screen/controller、Desktop DI；不改批量更新/下载调度。
+  - 红测真实点击作品详情及图源页 → 正确 source/URL/context → 同一个 BrowserHost；保留外部浏览器和第三方进度记录入口。
+  - 完成源headers/UA/origin边界及全局/插件代理快照，单窗口上下文、profile身份、返回与焦点；首个导航等待 Cookie 播种。显式不支持的网络策略必须反馈，禁止直连降级。
+  - 网页返回采集并提交；接入现有 attempt/ticket 和 `retryAfterLogin`。真实401→登录→单次200；改查询/切源/离页/换扩展后旧结果零重试；普通Browse返回零自动查询。
+  - 清除此站确认、返回失败重试、取消与提交竞争、窗口关闭/应用退出清理。验证主文档/XHR/子资源/HTTP同路由及跨origin敏感头不泄漏。
+  - 拟测试：`SourceBrowserEntryWiringTest`、`SourceBrowserRecoveryIntegrationTest`、`SourceBrowserNetworkContextTest`；复用 `SourceSharedStateWiringTest`、`DesktopChallengeLoginWiringTest` 受影响范围。
+  - **退出**：Screen/DI真实点击与一条原生作品→网页登录→返回路径通过。Windows能力可单独记录，Mac不随之完成。
+
+### SB-04 — Android 完整 Cookie采集/应用与实例隔离
+
+- [ ] **SB-04**（约 1–2 人日；前置 SB-02）。责任：AndroidCookieJar、现有WebViewActivity和Android会话port；不重做WebView页面、不扫描浏览器私有数据库。
+  - 红测 GET_COOKIE_INFO支持/不支持、带HttpOnly/过期属性与URL覆盖范围，确保现有name/value-only结果不会被当成完整域快照。
+  - 增加特性检测、HTTP Set-Cookie观察及adapter声明路径的有界采集；本地网页登录在不支持完整导出时仍可用；能力不足显示具体原因。
+  - 受支持会话通过统一journal应用到实际CookieManager；异步setCookie完成、flush/重启、部分失败补偿、已在途HTTP与应用屏障均验证。
+  - 测试普通/恢复实例数据目录隔离，取消旧attempt不访问另一实例；保留Android原生Cookie即时生效，取消不承诺撤回已保存网页会话，只停止未提交导入和原请求重试。不更改Android最低版本以绕过限制。
+  - 拟测试：`AndroidSourceSessionCookieContractTest`、`AndroidSourceSessionWebViewIntegrationTest`；共享 `SourceSessionMergeTest` Android目标。
+  - **退出**：隔离模拟器真实WebView→受管HTTP与反向导入通过；厂商/实体设备独有风险另列，不以模拟器结果代表所有WebView版本。
+
+### SB-05 — macOS 原生 adapter 与网络能力
+
+- [ ] **SB-05**（约 3–5 人日；前置 SB-02，消费SB-03统一UI契约）。责任：WKWebView/WKHTTPCookieStore native adapter、平台工厂、Mac packaging相关最小改动；不引入Windows DLL、不删除Mac外部能力。
+  - Mac上先写同一登录夹具对应的原生失败测试，再接AppKit主线程、数据目录、会话枚举/写入与窗口生命周期。
+  - 固定支持的最低OS/架构与实际代理API；本地代理夹具验证必要UA、headers、文档/子资源出口；不支持已配置策略时明确失败，不能擅自改全局代理。
+  - 执行SB-03同等用户入口、返回/焦点、清除和一次恢复；native load/签名/profile重复打开与关闭资源验证。
+  - 拟测试：`MacSourceBrowserNativeTest` 与共享browser契约。原生从既有 `scripts/mac-acceptance.py` 入口执行，遵循Mac指南，不另造控制/验收服务。
+  - **退出**：目标Mac原生及对应候选打包验证通过；机器或工具不可用保持NOT_RUN和未勾选，不把Windows通过当作替代。
+
+### SB-06 — 插件偏好回调、输入与命名空间
+
+- [ ] **SB-06**（约 1–2 人日；前置 SB-02）。责任：JvmPreferenceItems、PreferenceScreen转换、DesktopAndroidPreferenceAdapter、SourcePreferencesScreen及必要兼容stubs；不复制站点登录算法。
+  - 真实extension fixture红测：普通Preference点击发HTTP、EditText change listener拒绝写入、开关返回false但有动作、change listener清Token、callback自行写偏好及错误。
+  - 保留原对象/原listener，验证→callback→条件持久化→重读，严格至多一次；输入掩码、summary和取消行为执行真实UI事件。
+  - 核对每fixture的真实getPreferences节点及source归属；缺失命名空间不可猜测/泛迁移。回调失效于扩展替换/卸载，异常隔离且不阻塞EDT。
+  - 拟测试：`SourcePreferenceCallbackWiringTest`、`SourcePreferenceNamespaceIntegrationTest`；复用 `RealExtensionPreferenceCompatTest` 和 `ExtensionDetailsPreferencesWiringTest` 受影响路径。
+  - **退出**：真实UI→原回调→HTTP/偏好结果通过；纯summary listener不被计作成功登录，自定义Android UI明确Unavailable。
+
+### SB-07 — 代表性中文插件登录回归
+
+- [ ] **SB-07**（约 2–3 人日；前置 SB-06）。责任：受支持扩展登录接线、令牌清理及必要小型adapter；不扩成全部中文源兼容工程。
+  - 固定签名/版本/hash的花火、再漫画、東立、禁漫、哔咔及summary-only样本。优先本地HTTP fixture执行真实插件代码，真实站点只作独立人工证据。
+  - 花火从A改B后清除旧cookie token；再漫画/東立改凭据清Token并在后续请求重登；禁漫立即签到动作执行且不保存true；哔咔请求期自动登录/401续期保留；错误凭据与取消不误报成功。
+  - 覆盖账号设置节点与会话port一致性、已有已登录状态重进页面、请求失败后可重试；Android原行为与Desktop共享contract fixture比较。
+  - 拟测试：`ChineseSourceLoginCompatibilityTest`、`SourceAccountChangeIntegrationTest`。每类只覆盖所列职责，不因网站限流重跑全插件集。
+  - **退出**：对应行为达到源版本基线并记录未支持ABI；不能笼统勾选“全部插件登录”。
+
+### SB-08 — 默认开启策略、scope及可迁移材料契约
+
+- [ ] **SB-08**（约 1 人日；前置 SB-02）。责任：SyncPreferences/source开关、scope/portability策略与有效状态domain模型；测试与真实runtime暂定consumer一起落地，不能只注册未使用的服务。
+  - 红测总/源缺键均true、显式false保留、空间/owner隔离、域共享别名任一源关闭时不旁路导出或远端应用、未知账号冲突、设备绑定排除。
+  - requested/effective分离：None/未解锁/不支持适配器/未连接原因有类型，不能把偏好改false。关闭产生policy revision屏障，重新开启强制reconcile而非重放旧payload。
+  - 明确第一方Cookie默认参与、session期限、站点白名单storage、refresh-token不安全默认排除；禁止任意Preferences导出或按token名推断账号。
+  - 拟测试：`SourceSessionSyncPolicyTest`（Android/JVM）、`SourceSessionScopeContractTest`；以runtime gate fixture证明真实consumer读取策略。
+  - **退出**：设计§9/10所有truth table都有生产契约；UI在SB-13/14消费，不先宣称开关可用。
+
+### SB-09 — 独立auth协议、加密与版本限制
+
+- [ ] **SB-09**（约 2–3 人日；前置 SB-08）。责任：domain/data auth codec、密码空间子密钥/AAD、大小/版本校验、opaque路径；不修改普通SyncCategory与space descriptor格式。
+  - 红测同夹具Android/JVM编码解码、None零秘密输出、错误key/篡改/AAD错space或generation拒绝、未知adapter/version隔离、所有预算上限、路径不含域/账号/秘密；冻结撤销epoch/水位压缩后的防重放规则，以及session转交5分钟上限/进程ID/重启作废契约。
+  - 固定`.mihon-sync/auth-v1/`、完整会话组与parent refs/revoke、派生密钥purpose；复用现有AEAD，不手写加密算法或旁建第二套KDF/password体系。
+  - 日志/toString/错误/test路由的秘密不泄漏用真实对象序列化与失败路径断言，不用源码字符串扫描。故意畸形nonce/tag/header长度均在受控范围失败。
+  - 拟测试：`SourceSessionSyncCodecContractTest`、`SourceSessionSyncCryptoContractTest`；既有空间crypto针对复用调用边界补保护。
+  - **退出**：协议格式与安全边界独审通过后才能由SB-10写入远端；原None书架同步契约仍通过。
+
+### SB-10 — 保密队列、Git交换与旧客户端共存
+
+- [ ] **SB-10**（约 2–3 人日；前置 SB-09）。责任：auth outbox/inbox/索引/游标、SQL migration、Git transport扩展；不改变旧事件投影/偏好备份语义。
+  - 真SQLite旧schema升级红测、加密payload写入/重启/回滚、secret store单值64KiB边界与分块/拒绝；普通SQL/WAL/诊断不存明文认证材料。
+  - MockWebServer真实Git流程：主空间初始化成功后才写auth；旧客户端读写书架保留auth字节；新客户端保留未知子树；auth与书架并发提交冲突重读最新tree，不丢任何一侧。
+  - 空/畸形/超限tree、403/429/500、保存上传后断网、幂等重试、旧游标和空间换代验证；auth坏记录隔离而共用授权失败仍正确上报。
+  - 合并同scope待发最新版，明确Revoke优先保留、head/index有界，压缩payload但不删除撤销epoch/水位；测试长期离线旧head经压缩仍被拒绝，达到撤销元数据预算暂停而非淘汰。不能无界增加文件触碰20,000总树上限。
+  - 拟测试：`SourceSessionSyncStorageContractTest`、`SourceSessionGitTransportIntegrationTest`、`SourceSessionLegacyClientCoexistenceTest`；现有transport涉及发布CAS的指定用例补验。
+  - **退出**：真实存储/HTTP/混版本/重启通过且高风险独审，无授权的None明文或普通事件格式变化。
+
+### SB-11 — 跨设备合并、撤销与平台应用
+
+- [ ] **SB-11**（约 2–3 人日；前置 SB-04/09/10；Mac应用另消费SB-05）。责任：auth reducer/projector、会话应用journal、平台/插件缓存失效；不实现通用分布式refresh-token锁。
+  - 两个隔离runtime红测：Android→Desktop与反向、同账号因果更新、不同账号/Unknown确认、并发登录、离线旧快照/迟到刷新不复活已撤销lineage。
+  - Session/Revoke的epoch与parents，墙钟漂移不改变胜负；新用户登录与旧状态恢复区分。远端应用不触发重新上传/再次登出循环。
+  - 跨store部分失败/重启恢复、dirty本地较新变更、scope已被关闭、browser开着时远端更新、插件缓存清理均执行真实port。session转交验证发送重启清未发、接收重启不重放、receiveBy过期/时钟异常拒绝与非持久原生store；不支持时整个不可拆组LocalOnly。
+  - 拟测试：`SourceSessionCausalMergeTest`、`SourceSessionCrossDeviceApplyContractTest`、`SourceSessionLogoutRecoveryTest`；受管HTTP验证有效账户而非只看jar值。
+  - **退出**：一致性/撤销/应用边界独审后供runtime调用；存在未解冲突就保留待处理，不把冲突当空数据。
+
+### SB-12 — 双端runtime、调度与DI接线
+
+- [ ] **SB-12**（约 1–2 人日；前置 SB-08/10/11）。责任：SyncRuntime及现有exchange协调点、Android/Desktop DI、调度/面板状态；不额外起后台保活服务。
+  - 在已验证space/material/account token provider上下文运行独立auth阶段，复用现有串行/限流/Git写入协调。测试真实启动、周期/显式同步、网络恢复与空间切换。
+  - 总/源关闭在publish/apply前检查policy revision；已在途请求收尾状态准确；None/Locked为待处理而书架继续；shared授权/网络失败不能被忽略成成功。
+  - runtime停止、账号/space/generation切换取消旧attempt和秘密payload，不将旧space待发数据投往新仓库；回调零越权apply。
+  - 拟测试：`SourceSessionSyncRuntimeWiringTest`（两端真实DI+production runtime）、`SourceSessionSyncLifecycleContractTest`；`SyncRuntimeWiringTest`/`SyncPanelStorageContract`只补受影响用例。
+  - **退出**：真实调度到传输和真实接收应用闭环，进度区分书架成功与会话失败；未使用注册项不能作为完成。
+
+### SB-13 — 共享配置流程与设置总开关
+
+- [ ] **SB-13**（约 1–2 人日；前置 SB-08/12）。责任：共享SyncPanel状态/action/controller、presentation-sync配置与SettingsPage、双端挂载；不新增主空间原地加密迁移。
+  - 真实UI红测新配置默认true、取消不持久化/不上传、提交草稿后策略生效、重组不清密码；开关与正常同步自动周期开关相互独立。
+  - Password空间解锁路径；用户选择None时需选择返回密码保护或显式关闭继续；升级已有None保持true+RequiresProtection，普通同步继续且有现有新建/切换入口。
+  - 设置页即时开关真实controller→pref→runtime gate；保存失败反馈并恢复显示，关闭收尾与重新开启reconcile；两端键盘/触摸、返回、窄屏及文本缩放。
+  - 拟测试：`SourceSessionSyncSetupUiTest`、`SourceSessionSyncSettingsUiTest` 与平台wrapper接线；不会只测孤立开关Composable。
+  - **退出**：配置流程和设置均实际可控，有准确保护/可用状态；i18n与格式通过。
+
+### SB-14 — 图源级开关、状态与安全动作
+
+- [ ] **SB-14**（约 1–2 人日；前置 SB-08/12，可与SB-13分文件并行）。责任：双端宿主源设置入口、共享会话状态、冲突/撤销反馈；不把宿主开关塞进扩展私有Preferences。
+  - 红测普通源及非ConfigurableSource都可达会话区域，缺省true与显式false重启保留，源A/B和space隔离；域共享别名关闭时提示关联影响且无旁路上传。
+  - 总关时每源选择保留；不支持源显示原因，不能装成已同步。关闭不清Cookie、不撤销远端；单源重新开启先收远端版本。
+  - 本机清除与同步设备退出分别确认，取消零删除；冲突保留本机/使用收到完整组和返回焦点；离线远端撤销显示等待，不伪报所有设备已退出。
+  - 拟测试：`SourceSessionSourceSettingsWiringTest`（两端）、`SourceSessionConflictActionsIntegrationTest`；真实UI→policy→HTTP/Git副作用断言。
+  - **退出**：至少每平台一条完整路径，图源无插件设置也能控制；同时满足设计§9的可访问与反馈要求。
+
+### SB-15 — 站点令牌适配与固定跨端样本
+
+- [ ] **SB-15**（约 2–3 人日；前置 SB-04/07/12/14）。责任：站点会话adapter白名单与测试；不增加未证明可迁移的refresh token或设备材料。
+  - 固定样本：Komiic Cookie组（含续期边界）、CCC声明的localStorage accessToken、花火/再漫画至少一个插件访问会话；另用Hikarinagi或WNACG验证受限路径会话恢复。
+  - 先用脱敏固定fixture和真实生产adapter做红测，再实现导出/导入/账户验证；浏览器存储仅在声明origin/键访问，不遍历全localStorage。
+  - 每样本两方向：初次登录、重启、改账号、过期/错误凭据、明确登出、离线重连；排除cf_clearance/设备密钥/不安全refresh token，不把传输成功当站点认证成功。
+  - 拟测试：`SourceSessionSiteAdapterContractTest`、`SourceSessionBidirectionalIntegrationTest`。真实站点因账号权限/付费/限额失败单列观察，不计作宿主红绿结果。
+  - **退出**：每个承诺样本都有版本/签名/hash和两向证据；未支持源保留明确状态，不扩大为所有中文插件承诺。
+
+### SB-16 — 分层原生体验、资源与维护收口
+
+- [ ] **SB-16**（约 2–3 人日；前置所有任务）。责任：受影响用户路径、性能记录、原生包装、既有能力状态与维护文档；不默认全量、finalParityAudit、正式版本或公开发布。
+  - 复用有效逐任务结果，补尚缺的真实跨模块路径，不重复无新证据的整模块验证。审查协议/密钥/退出/并发/插件边界的未关闭问题，问题归还原任务修复并同范围复验。
+  - 以同源码候选和隔离profile执行Windows、Mac、Android路径：作品/图源→登录→返回请求；总/源开关→真实双向交换→冲突/退出/重新登录。平台未完成不能整体勾选。
+  - 设计§13场景采集体积/冷暖打开/内存进程树/关闭稳定期/10次开关；测试前固定噪声与回归阈值，报告Runtime独立占用和网页缓存，不引用聊天估算当实测。
+  - 拟测试：复用前项已存在且受最终改动影响的指定类；原生场景由`WindowsSourceBrowserNativeTest`、`MacSourceBrowserNativeTest`、`AndroidSourceSessionWebViewIntegrationTest`承担。仅补跨端漏测场景，不新建聚合全量测试门禁。
+  - 用户要求体验时走项目preview/Android candidate；主干包使用独立main-preview快照。签名/本机库/架构/缺运行库/退出清理按对应平台指南验证，报告实际产物和源码清单。
+  - 更新维护设计与既有parity evidence的实际状态；公共README/website/changelog须待用户明确验收本次功能后另处理。
+  - **退出**：承诺平台与样本都有可核验结果、限制/恢复指南和本地提交；若仍有阻塞保持未完成。正式发布需要用户另指定里程碑和审批范围。
+
+## 4. focused 验证执行约束
+
+上文新测试类均为拟新增，实施时先检查模块现有source set、JUnit/原生框架并创建测试，不能直接运行不存在的名字然后声称环境失败。沿用现有真实fixture/MockWebServer/Compose/native工具，不新增独立验收框架。
+
+Gradle统一由协调器在同一worktree串行；示意命令（把占位符替换为本任务实际类）：
+
+```powershell
+python scripts/gradle-coordinator.py run --key <任务>-focused -- .\gradlew.bat :domain:jvmTest --tests <共享契约类> :domain:testDebugUnitTest --tests <同契约类> --no-parallel --max-workers=2 --console=plain
+python scripts/gradle-coordinator.py run --key <任务>-desktop -- .\gradlew.bat :app-desktop:jvmTest --tests <真实接线测试类> --no-parallel --max-workers=2 --console=plain
+python scripts/gradle-coordinator.py run --key <任务>-data -- .\gradlew.bat :data:jvmTest --tests <存储或transport测试类> --no-parallel --max-workers=2 --console=plain
+```
+
+Android app的具体变体按当前指南/任务实际配置选择；native测试不被JVM stub测试替代。格式只覆盖本任务文件。外层超时先查协调器status，不另起Gradle或全局杀Java。
+
+专项审查覆盖公共Cookie机制、认证协议/保密存储、代际撤销和跨端应用，在下游使用前完成；可合并稳定任务簇，但不能把安全审查全部留到最后。实施会话按预算安排未实施者审查，document-only本轮复核不替代后续代码独审。
+
+扩验须先给出focused无法覆盖的具体风险、最小范围和成本并获批准；本roadmap不包含自动全模块/全仓命令。提交、checkoff、会话结束和SB-16都不额外触发发布门禁。
+
+## 5. 用户验收清单（实现后执行，目前均未运行）
+
+- [ ] Windows作品详情/图源页 → 应用内网页登录 → 返回 → 原受限请求成功；未发起批量更新。
+- [ ] Android现有WebView登录 → Desktop同步 → 支持源可访问；Desktop登录 → Android同样可用。
+- [ ] Mac相同入口及双向会话路径 → 真正使用平台adapter，profile与日常浏览器隔离。
+- [ ] 登录期间后台请求刷新Cookie → 返回网页不丢新Cookie；退出/过期后不被旧窗口复活。
+- [ ] 同步首次配置 → 总开关默认开启；密码空间可用，无密码选择有明确解释和显式关闭路径。
+- [ ] 已有None空间升级 → 开关仍开启、状态待保护；书架同步继续，零明文登录材料上传。
+- [ ] 设置总开关关闭/单源关闭 → 对应设备停止上传与应用，本机仍能阅读；重新开启不重放旧payload。
+- [ ] 花火/再漫画/東立改账号、禁漫立即签到、哔咔请求期登录 → 达到固定插件版本行为。
+- [ ] CCC等非Cookie登录材料 → 经过声明adapter后跨端可用；设备绑定材料明确留在本机。
+- [ ] 两端并发不同账号/显式退出/离线设备重连 → 出现可操作冲突或撤销，旧会话不自动恢复。
+- [ ] 关闭应用内网页 → 不残留本任务拥有的窗口/事件/任务；未打开网页时普通启动和阅读无网页进程。
+
+## 6. 实施证据登记（尚无）
+
+每个已完成任务在此追加一条：`任务ID | 基线+差异 | 有效红测原因 | focused命令与实际结果/零跳过或原因 | 平台/原生边界 | 独审问题与关闭 | 实现commit | 剩余风险`。原始日志留在已有测试输出/忽略的coordinator目录，文档记录可复核路径；不逐任务复制大型日志。
+
+本轮仅编写两份文档，未运行任何产品构建/测试、未下载引擎、未启动应用、未接触用户账号。前期56项测试不计入本roadmap新能力完成证据。文档检查与提交在本轮完成报告列出，所有实现checkbox保持未勾选。

@@ -1,0 +1,269 @@
+# 图源内置浏览器、会话桥与双向登录态同步：实现设计
+
+日期：2026-11-15。状态：**Proposed / 尚未实施**。执行入口：[roadmap](../roadmap/2026-11-15-source-browser-and-session-sync.md)。
+
+本文是 [ADR-0002](adr/0002-platform-interface-boundaries.md) 的后续设计补充，定义拟增加的 Web/Auth adapter，不将规划写成已经生效的架构事实。任务完成与用户验收分别记录。
+
+## 1. 需求权威与范围
+
+本轮用户明确要求五项能力：
+
+1. 从作品详情、图源页面打开内置浏览器，网页登录后返回应用，自动接回会话；Windows 优先 WebView2，macOS 独立 adapter。
+2. 浏览器与实际图源请求统一 Cookie 桥，保留属性，处理退出、过期及并发，禁止部分 URL 快照覆盖整站。
+3. 复用现有会话校验、持久化、取消及失败恢复，仅重试仍有效的原失败请求；保持源 headers、UA、网络出口语义。
+4. 补齐插件原有登录回调、偏好命名空间和 Cookie 接线，特殊 Android API 按明确适配边界处理。
+5. Android/Desktop 双向登录态同步**默认开启**，有总开关与按图源开关；总开关同时出现在同步配置流程和设置界面。
+
+第 5 项覆盖先前讨论中的“默认关闭”建议。总开关与每源偏好的缺省值均为 `true`；可用性、保护条件和用户选择是不同状态，不用默认关闭伪装不支持。
+
+不纳入：通用多标签浏览器、密码管理器、系统浏览器账号读取、完整浏览器 profile 复制、任意 Android Activity/WebView ABI 仿真、绕过站点设备绑定、同步用户原始密码、改造全部图源请求栈、自动发布或正式版本分配。Linux 保留明确 unavailable 和既有外部浏览器路径，不因此删除既有能力。
+
+## 2. 已读取的起点（SOURCE）
+
+文档编写基线：工作区 `e3843ff1c47a157458ace2b8e8469ba05258ad87`，分支 `codex/extension-compatibility-preserved-20261106`。该目录有其他任务未提交内容，特别是同步 runtime、SQL 与共享 UI；本文不覆盖这些改动。后续实现先核对主干、并发和实际基线，不在此脏工作区换分支。
+
+| 现有入口 | 事实与复用边界 |
+|---|---|
+| [SourceLoginSession](../../domain/src/commonMain/kotlin/tachiyomi/domain/source/service/SourceLoginSession.kt) | 已有 BrowserLoginAdapter、会话域校验、取消/超时及有限原子提交；不是完整浏览器上下文协议 |
+| [DesktopBrowserLoginAdapter](../../app-desktop/src/main/kotlin/mihon/desktop/network/DesktopBrowserLoginAdapter.kt) | opaque ticket 单次完成；默认启动系统浏览器；committer 接生产 CookieJar |
+| [DesktopSourceLoginController](../../app-desktop/src/main/kotlin/mihon/desktop/ui/browse/DesktopSourceLoginDialog.kt) / [查询 coordinator](../../app-desktop/src/main/kotlin/mihon/desktop/ui/browse/DesktopSourceQueryCoordinators.kt) | 手工 Cookie 导入后重试；`retryAfterLogin` 检查 request 和 recovery action，保留其代际保护 |
+| [DesktopCookieJar](../../core/common/src/jvmMain/kotlin/eu/kanade/tachiyomi/network/DesktopCookieJar.kt) | name/domain/path 身份、属性匹配、写盘和回滚；旧 complete-session 提交会替换目标 host 可发送的 Cookie，不能作为任意网页增量 API |
+| [DesktopNetworkHelper](../../app-desktop/src/main/kotlin/mihon/desktop/platform/DesktopNetworkHelper.kt) | 受管插件客户端派生自共享基础客户端；代理/DoH/插件路由不会自动进入浏览器 |
+| [AndroidCookieJar](../../core/common/src/androidMain/kotlin/eu/kanade/tachiyomi/network/AndroidCookieJar.kt) / [WebViewActivity](../../app/src/main/java/eu/kanade/tachiyomi/ui/webview/WebViewActivity.kt) | Android 已与系统 CookieManager 接线；`getCookie()` 只有 name/value，尚非完整属性导出 |
+| [Desktop CookieManager ABI](../../app-desktop/src/main/kotlin/android/webkit/CookieManager.kt) / [WebView ABI](../../app-desktop/src/main/kotlin/android/webkit/WebViewCompat.kt) | 前者是独立内存 map；后者明确没有网页引擎。新增用户浏览器不等于消除所有扩展 ABI 缺口 |
+| [PreferenceScreen 转换](../../source-api/src/jvmMain/kotlin/eu/kanade/tachiyomi/source/PreferenceScreen.kt) / [设置 adapter](../../app-desktop/src/main/kotlin/mihon/desktop/ui/extension/DesktopAndroidPreferenceAdapter.kt) / [设置 UI](../../app-desktop/src/main/kotlin/mihon/desktop/ui/extension/SourcePreferencesScreen.kt) | 当前仅复制若干描述字段与输入校验；普通 action 和 change listener 缺失；命名空间须按真实扩展核对 |
+| [SyncProtocol](../../domain/src/commonMain/kotlin/mihon/domain/sync/SyncProtocol.kt) | 现有类别仅 FAVORITE/FOLLOW/READING；不混入认证事件破坏旧客户端解析 |
+| [SyncSpaceCrypto](../../data/src/commonMain/kotlin/mihon/data/sync/crypto/SyncSpaceCrypto.kt) / [Git transport](../../data/src/commonMain/kotlin/mihon/data/sync/transport/GitHubGitDatabaseClient.kt) | 已有 Password/None、加密、Git 非强推与冲突重试；常规写树基于现有 tree，未知命名空间仍须混版本行为测试保护 |
+
+先前研究的 56 项测试是已有 Cookie/会话实现的历史基线，不是新功能测试结果；详见[研究报告](../research/2026-11-15-desktop-source-login-feasibility.md)。本文所有新增接口名、表名、测试类名都是拟定名称。
+
+## 3. 分层与依赖（PROJECT_POLICY）
+
+| 层 | 责任与拟新增对象 | 禁止事项 |
+|---|---|---|
+| `domain` | `SourceSessionScope`、Cookie delta/完整性、会话可迁移策略、开关与有效状态、跨端会话因果关系 | 不依赖 COM/AppKit/android.webkit；不直接访问磁盘或图源私有实现 |
+| `core/common` | Cookie 规范化/验证策略与平台 Cookie port，沿用现有网络包；受管客户端的同步通知 | 不额外创建一套不经过插件路由的 HTTP client |
+| `data` | 会话变更持久化元数据、auth 加密传输、应用/回滚 journal、与现有 sync runtime 接线 | 不在普通 SQL、诊断或日志写 Cookie/token 明文 |
+| `app-desktop` | BrowserHost/CookieStore/NetworkContext adapter、WebView2/WKWebView、Voyager 入口、扩展设置兼容、DI | UI 不直接操作 HWND/NSView/系统 Cookie 数据库 |
+| Android `app` / `core androidMain` | 复用现有 WebView，补 Cookie 属性采集、会话应用和插件令牌 adapter | 不引入 Desktop stubs、JNA 或桌面 scheduler |
+| `presentation-sync` | 共享总开关、保护状态、待确认/失败与按源会话状态投影 | 不持有秘密、平台 Cookie 对象或执行网络认证 |
+
+优先在现有模块中扩展，不先建浏览器/状态服务工程。DI owner 负责创建、生命周期、关闭；浏览器对外通过接口暴露 immutable DTO。新增 commonMain 依赖必须共同适用，平台 binding 留在各自 source set。
+
+```mermaid
+flowchart LR
+  Entry[作品详情 / 图源 / 登录恢复] --> Session[共享会话协调与代际校验]
+  Session --> Browser[平台 BrowserHost]
+  Browser <--> Bridge[Cookie 与站点存储 adapter]
+  Bridge <--> Jar[现有生产 Cookie port]
+  Jar --> HTTP[插件 / 章节 / 图片 / 下载请求]
+  Bridge --> Policy[每源开关与可迁移策略]
+  Policy --> Auth[加密 auth 通道]
+  Auth <--> Remote[现有 Git 同步传输]
+  Auth --> Apply[接收校验与应用 journal]
+  Apply --> Bridge
+```
+
+## 4. 图源、站点与浏览器请求身份
+
+`SourceSessionScope` 必须包含宿主登记的 source ID、扩展包归属与签名身份、adapter ID/version、允许的 origin 集合、站点账号标识（能可靠获取时）及本机会话 epoch。稳定源 ID 来自现有登记，不能在失败 UI 中再次调用坏扩展 getter。
+
+账号标识不可用时标记 Unknown，不从 Cookie 值推断或将 token hash 当跨站账号 ID；远端导入不得自动覆盖已有不同/未知身份的本地会话。多账号同时合并不在首版，冲突由用户保留本机或使用收到的完整会话解决。
+
+拟扩展 `DesktopBrowserOpener` 为接收完整 `SourceBrowserRequest`，字段：scope、初始 URL、来源 headers、实际 UA、effective network policy 快照、浏览器 profile 引用、purpose（Browse/LoginRecovery）、attempt 和原请求引用。原 URI-only opener 保留在外部浏览器 fallback，不能再被认作自动接线实现。
+
+跨域策略：页面可进行正常 SSO 重定向；初始 Authorization/Cookie/自定义敏感 headers 仅发往允许 origin，不跟随到身份提供方或广告域。HTTP Cookie 的发送仍按标准域/路径/secure 规则。允许 API sibling host 必须由站点 adapter 声明并验证，不把整个公共后缀放进 allowlist。用户手动导航到另一站点不自动扩大原图源同步范围。
+
+profile 从真实 `DesktopPlatformPaths`/Android 实例隔离配置派生；常用、test、preview、恢复实例互不读写。相同站点多源本地按 Android 域共享语义工作；跨设备导出和远端应用只有在所有共享同一会话组的已登记图源开关都允许时生效，避免源 A 关闭后由别名源 B 泄漏或间接改写其会话。界面及清除/撤销确认提示全部关联源并允许一次调整，不能自动改用户开关。
+
+## 5. Cookie 桥与本机会话事务
+
+### 5.1 数据契约
+
+`SessionCookie` 至少保存 name/value/domain/hostOnly/path/expiresAt（空代表 session）/secure/httpOnly/sameSite/partitionKey（有则保留）；`CookieKey` 为 name+规范化 domain+path+partitionKey，hostOnly 为属性且必须保真。未知属性能力不能伪造：不能表示的分区 Cookie 不导出，缺失关键属性的记录标记 NeedsAdapter。
+
+`CookieSnapshot` 包含 scope、revision、读取时间和 `coverage`：EnumeratedDomains 或明确的 URL/path 范围。URL 查询结果绝不能声明覆盖整域。`CookieDelta` 区分 Upsert/ExplicitDelete/Expired/Unknown；空集合本身不证明退出登录。值和账号不得出现在 toString、崩溃附件、Test Mode/HTTP API、SQL 参数诊断或同步进度中。
+
+Android 优先经 `CookieManagerCompat.getCookieInfo()` 并检测 GET_COOKIE_INFO；不支持时保留本地网页登录，接收有完整属性的受支持记录可单独声明能力，导出不降级为猜测 domain/expiry。不得读取 WebView 私有 SQLite 或依靠 root。原生 URL 枚举还会漏掉未知 path，需要组合 HTTP Set-Cookie 观察与站点声明的 URL 集合；覆盖不足时不产生删除事件。
+
+### 5.2 合并算法
+
+1. 开浏览器前在短锁内记录生产 jar 基线 B 与 scope revision，锁外播种平台 Cookie store；播种完成后才发起首个导航。
+2. Desktop浏览器导航完成及返回前异步读取快照 W，记录完整性；导航时仅更新本次 attempt 暂存，不提交生产 jar。用户返回应用时才执行下面的合并/提交步骤，Desktop普通 Browse 和 LoginRecovery 一致。与 B 比较得到浏览器确实修改的 key 集合；仅在覆盖完整且原 key 可确认消失，或原生删除事件明确时生成 delete。
+3. 取得最新生产状态 C。W 未修改的 key 沿用 C；W 与 C 同改一 key 且值不同则冲突，重新采集/重试，不按墙钟时间强盖。scope 被清除或 epoch 改变时旧快照整体拒收。
+4. 校验域、属性、大小与版本，用 CAS(expectedRevision) 原子提交新快照及变更序号。持锁部分仅有限本地工作；网络验证、浏览器线程等待不能持锁。
+5. 主存提交成功后平台投影回写；失败时标记 NativeApplyPending、暂停同 scope 后续导出/请求恢复，重试幂等回写。Android CookieManager 无跨 Cookie 原子事务，使用 scope 应用屏障+journal/补偿，不能把多次 setCookie 叫作原生原子提交。
+6. 对受管请求提供一致的提交屏障，已发出的请求不追溯修改。失败保留旧可用组；无法完整回滚时进入 RepairRequired，禁止将半组会话视为成功。重启先完成此 scope 的恢复，再解除屏障。
+
+现有 `commitAuthenticatedSession()` 的“完整集合替换”语义和测试保留；新增 `applyDelta`/reconcile API，不静默改变旧方法使已有登录恢复全绿但行为漂移。source-local/session Cookie 的存活期限保持原语义，不补一年有效期。HTTP Set-Cookie 回写也经过同一 mutation/revision 链，浏览器投影和远端应用带 origin，不能再作为本地新登录无限上传。
+
+Android本地WebView保留上游系统CookieManager即时生效语义，不能假装导航采集前没有发生本机变更。该平台将原生已提交事实送入revision/变更观察；共享reconcile用于带完整属性的导入与并发保护，不另建Android第二套网页Cookie权威。取消只阻止尚未提交的导入/ticket和原请求重试，不能撤回系统已经保存的网页登录态，UI须明确此平台差异；不以失败回滚删除用户既有WebView会话。Android受管请求和远端应用的屏障需覆盖真实CookieManager读写与已提交观察，不能只锁宿主镜像。
+
+现有 Desktop CookieJar 的本地 JSON 格式不是加密保险箱。首版不重构所有历史 Cookie 存储；新建 auth outbox/inbox 的秘密必须是空间密钥加密 blob 或安全存储引用，不能增加明文副本。插件令牌需要本地持久化时复用平台安全存储，不能因加入同步而扫描/复制整个 Preferences。
+
+### 5.3 清除、取消与返回
+
+| 动作 | 必须行为 |
+|---|---|
+| 网页后退 / Alt-Left | 在网页历史内后退；无历史时走“返回应用” |
+| 顶栏返回应用、Escape（无更高层弹框）、关闭浏览器窗口 | 采集并提交已有网页变更，成功后关闭；提交失败保留窗口和重试/放弃本次导入入口 |
+| 显式“取消登录恢复” | 提交前取消 ticket、拒绝迟到回调、不重试源；隔离的本次 browser profile 未提交变更需清除或隔离，下次不能悄悄导入 |
+| 已开始不可取消的有限提交 | 等真实持久化结果；不能报告取消但后台实际改了会话 |
+| 网页普通登出 | 采集确定删除；默认开启且可同步时输出同会话的撤销事实；不能仅根据 401 推断全端退出 |
+| “清除此站登录态” | 确认框说明域共享及跨端范围；清除 jar、原生 profile 的该 scope、插件 adapter 令牌并推进 epoch；不清其他站点 |
+
+本地完整会话清除、单纯过期、站点拒绝以及用户跨端撤销分开建模。Cookie 字符串存在不表示登录成功；反馈区分“会话已保存”“原请求恢复成功”“站点要求重新登录”。
+
+## 6. 浏览器平台 adapter 与网络约束
+
+### 6.1 Windows
+
+先做真实 WebView2 spike，再冻结 binding。首选小型原生 C ABI bridge + 项目现有 JNA；验证时比较嵌入式 HWND pane 与应用拥有的独立网页窗口，冻结一种宿主形态后再做业务 UI。两者都必须由 Mihon 管理 profile/会话/返回和生命周期，不能用系统浏览器冒充。
+
+COM 在自己的 STA+消息循环创建/访问/销毁，Compose EDT 与 native STA 异步通信；回调先拷贝 Cookie 元数据再离开所属线程。不嵌套同步模态消息循环，不在 EDT 等待网络或 COM。bridge 只暴露创建/导航/读取写入 Cookie/返回事件/关闭等窄接口，网页不得拿到任意 native host object。
+
+使用 Evergreen Runtime，按需初始化，不随包默认附带固定 Chromium；缺 Runtime/ABI 不符返回 RuntimeMissing/Unavailable 并提供安装说明和原有外部路径，不静默下载、不借用其他软件中的同名引擎。native DLL 的架构、版本和来源随候选清单记录。
+
+### 6.2 macOS
+
+WKWebView + WKWebsiteDataStore/WKHTTPCookieStore，AppKit 主线程操作，复用统一 Cookie DTO 与窗口/返回契约。先实测当前最低系统与各架构，再固定依赖和分发清单。网络代理配置的 API 存在性、作用域、系统支持逐项检测；不因系统有 WebKit 就声称插件代理/DoH 已覆盖。
+
+Mac 缺少当前任务机器或 binding 验证时状态为 NOT_RUN，不能通过 Windows 的结果勾选。外部浏览器 fallback 可用不等于 Mac 内置浏览器已完成。直接 JCEF 是实验失败后的重规划备选，不能自动引入大运行库和扩大成本。
+
+### 6.3 UA、headers 与代理
+
+浏览器初始化先固定图源实际 UA（含脚本可见 UA）和有效全局/插件路由；继承源请求必要 headers，敏感头按 origin 限定。用本地 HTTP/HTTPS、重定向及代理夹具验证主文档、子资源、XHR 和原插件请求走预期出口；TLS、DNS、代理握手分别记录结果。
+
+首版同一实例串行开网页，不串行所有 HTTP。不同策略无法在同一 browser environment 隔离时按 network context 隔离 environment/profile；策略变化先结束旧网页登录、重建上下文，不修改正在使用的另一个上下文。不支持的显式代理/SOCKS/DoH 不静默直连；展示具体不可用与返回设置/外部路径。禁止整页转发给 OkHttp 的临时代理替代原生网络而破坏证书/JS 登录语义。
+
+## 7. 现有登录恢复接线
+
+扩展既有 `BrowserLoginAdapter` 与 factory，仍以 SourceLoginSession 驱动状态；DesktopSourceLoginController 只消费本次 attempt 结果。普通 Browse 不携带 retry token。LoginRecovery 持有 source 对象归属、查询 request、generation、原 failure action、policy revision；完成后重新通过 coordinator 的现有校验，最多重试这一个请求一次。
+
+关闭页面、改查询、切源、卸载/更新插件、账号空间改变、开关关闭或安全屏障推进后，旧结果不能自动执行网络动作。保留新本地会话是否可接收与能否重试原请求分别判断，避免把过时 UI 操作错当当前意图。章节/图片/下载的失败恢复先复用各自已有手动重试，不扩成自动重放整队列。
+
+错误类型至少覆盖 RuntimeMissing、NavigationFailed、NetworkContextUnsupported、SnapshotIncomplete、CookiesRejected、ConcurrentMutation、CommitFailed、NativeApplyPending、Cancelled、TimedOut；映射现有反馈机制。保留手工 Cookie fallback，但不把手工拼出的 host-only 属性用于全精度跨端导出。
+
+## 8. 插件设置登录回调
+
+`JvmPreferenceItem` 增加 action 和原始回调 handle（实际签名在兼容 spike 冻结），handle 绑定扩展实例/类加载器代际。adapter 收集、UI 渲染和事件执行各自隔离错误，不吞掉取消/致命错误，不让一个插件损坏其他源。
+
+文本/开关确认次序：输入验证 → 原 `callChangeListener` → 尊重 false 拒绝或插件自行写入 → 沿其实际持久化约定至多写一次 → 重新读取 summary/value。listener 可能只更新文案、清令牌或发请求，不能一律解读为登录。点击项执行原 click listener，不能伪造切换值；禁漫“立即签到”那种返回 false 的开关不能被保存为 true。
+
+UI 的 `/mihon/source_$id`、Android兼容的命名 store 与扩展真实 `getPreferences` 绑定统一由 adapter 决定；不能统一改成 `source_prefs`。迁移只处理能证明归属的键、可回滚且不覆盖已有较新值。回调自身网络不能在 Compose EDT 阻塞；需要 Android Looper/UI 的逻辑只有已实现对应 adapter 时启用，否则明确 UnsupportedExtensionUi。
+
+敏感输入掩码和 summary 由真实 inputType/adapter 决定；不得将密码值显示成普通字符串。绑定网页 CookieManager 的插件使用统一 Cookie port；任意自建 CookieJar、原生 Activity 或 JS 解密扩展逐项登记能力，不把本任务扩大为整套 Android UI 仿真。
+
+固定样本：花火验证改账号后 clearTokens；再漫画/東立验证改凭据清 Token；禁漫验证“立即签到”不持久化开关；哔咔验证请求期自动登录，不误要求即时回调；喜漫/NoyAcg 的纯 summary 回调不当登录红测。真实版本固定 artifact、签名与 hash；网站故障不得冒充宿主回归。
+
+## 9. 默认开启的登录态同步：开关与界面
+
+### 9.1 偏好与有效状态
+
+拟在 SyncPreferences 增加 `sourceSessionSyncEnabled`，缺省 true；每源偏好也缺省 true，键绑定活动 space+generation 与稳定 source/owner，使用现有本机 app-state 偏好命名方式。总开关本机生效，对所有空间均有总闸；源级排除按空间隔离。开关不随远端会话同步、不被旧备份或另一设备覆盖。迁移已有显式 false 必须保留，新键缺失才取 true。
+
+`effective = requestedGlobal && requestedSource && connected && passwordProtected && unlocked && trustedSource && adapterSupported && !scopeConflict && !repairPending`。UI 不仅展示 boolean，还显示 NotConnected/RequiresProtection/Locked/Unsupported/Conflict/Paused/Ready/Syncing/ReceivedNeedsLogin 等原因。
+
+| 场景 | 规定 |
+|---|---|
+| 新同步配置 | 账号/仓库与保护设置步骤可见总开关，默认开启；开启时选择密码保护并完成现有密码确认，不静默选择 None |
+| 用户明确选择无密码空间 | 显示“登录态同步需要密码保护空间”；可返回选择密码保护，或显式关闭登录态同步后继续；不上传明文秘密 |
+| 升级已有 None 空间 | 开关保持默认 true，有效状态 RequiresProtection；书架/阅读同步继续；提供现有新建/切换空间入口或关闭开关，不假定已有原地加密升级功能 |
+| 现有 Password 空间 | 解锁完成后默认参与；本机已知支持的会话进入有界初始同步，先执行身份/冲突与安全校验 |
+| 关闭总开关或某源开关 | 停止该设备相应范围的上传与应用，不退出账号、不删除远端、不取消书架同步；推进 policy revision，清未发送的秘密快照，保留非秘密 dirty 标记 |
+| 重新开启 | 先重新读取远端撤销和版本，再生成当前会话快照；不能重放关闭前旧 payload |
+| 不支持的源或设备绑定材料 | 偏好仍可保持 true，显示不可迁移原因；禁止显示“已同步” |
+
+关闭返回成功的同步点是 policy barrier 已提交；之后旧任务不得进入 publish/apply。已经发给服务器的请求无法回收，必须在 UI 保留“已有传输收尾中”，读取实际远端结果，不谎称撤回。若需要删除远端或让其他设备退出，使用单独确认动作。
+
+### 9.2 UI 契约
+
+| 页面 | 入口/状态所有者/返回/副作用 |
+|---|---|
+| Desktop 作品详情/图源页 | 有明确“应用内打开”，保留外部打开；沿用 Voyager Screen 和 prepared source identity；浏览器关闭返回原位置与触发器焦点 |
+| 应用内网页 | 标题域名、后退/前进/刷新/返回应用/清除此站；加载、错误、保存中均保留容器；弹框先消费 Escape，提交中不重复关闭；网页焦点与宿主工具栏键盘路径可达 |
+| 同步配置流程（Android/Desktop 共享） | SyncPanel setup 草稿包含总开关；取消不提交偏好或上传会话，提交后才初始化 auth 通道；密码输入不被开关重组清空 |
+| 同步设置 | 总开关即时保存，保护/锁定原因就地显示；可以进入图源列表查看每源开关、上次同步和可用性；保留现有启动同步、周期设置及其他偏好 |
+| 单源设置（包括非 ConfigurableSource） | 宿主会话区域置于插件设置区之外；提供该源开关、来源/接收状态、本机清除/跨端撤销动作；不能因插件无设置页面而失去开关 |
+| 会话冲突/撤销 | 复用共享同步确认/待处理展示机制，使用专用 auth item 类型；只显示源名、设备别名、粗粒度时间、动作，不展示凭据；保留本机/使用收到的/取消均有明确效果 |
+
+所有按钮、状态和说明进入 i18n base/zh-rCN；按既有主题、布局、焦点和无障碍约束做真实 Compose 交互。Android 复用当前 WebView页面，主要补同步开关/属性能力，不重新造网页 UI。
+
+## 10. 可迁移材料与账号策略
+
+| 材料 | 首版策略 |
+|---|---|
+| 第一方普通持久化 Cookie | 完整属性、合法 scope、可信源且无已知设备绑定时默认参与；导入结果仍需真实请求验证 |
+| Session Cookie | 仅经明确声明支持的adapter做短时会话转交，保持session属性、不写接收端长期Cookie存储；无此能力的通用adapter为LocalOnly，细则见下文 |
+| 访问令牌/localStorage | 站点 adapter 声明键和适用 origin、校验账户/expiry；只导出声明的登录材料。CCC accessToken 属此类，不能只完成 Cookie 桥便勾选 |
+| 旋转 refresh token | 通用同步禁止导出；首版 adapter 仅在 access-only 可独立验证时导出访问会话，接收端到期提示重新登录，不自动消费远端 refresh token |
+| 非旋转或明确多设备 refresh token | 必须有站点协议证据与独立 adapter/并发测试后才加入，不能凭 token 名猜测 |
+| cf_clearance、设备私钥、设备绑定 token、分区未知 Cookie | 保留本机，跨设备排除；另一端重新验证 |
+| 用户名密码、GitHub同步凭据、其他OAuth平台凭据 | 不在图源登录态通道内；不可通过泛读插件 Preferences 导出 |
+
+通用 Cookie 不能可靠判断站点所有轮换语义；已知轮换/绑定的 cookie 组必须声明 NeedsAdapter/LocalOnly，未知站点导入失败只提示重新登录，不进行自动刷新争用、验证码绕过或无限重试。不同设备平台 UA 不强行改成相同；本机浏览器与该机图源请求需一致，跨设备站点拒绝属于明确能力边界。
+
+Session Cookie转交记录绑定随机发送进程session ID、capturedAt及最多5分钟的receiveBy；未发送队列在发送进程结束/重启时作废，接收游标不得在接收进程重启后重放此类记录。接收端只在当前进程内存/非持久原生store应用，进程结束清除，持续使用不回写成有expiresAt的Cookie。Git异步传输不能证明发送进程仍活着：已发布记录在receiveBy前允许建立接收端独立会话，即使发送端刚结束；不承诺原端离线即撤销另一端。无法实现非持久存储或可靠时间边界的adapter标记LocalOnly；session材料与持久材料无法拆分为有效会话时整个组LocalOnly。首版协议测试覆盖时钟异常、进程崩溃/重启、延迟接收和历史重放，不用通用持久head无限保存可应用的session。
+
+每个 scope 以完整、经过adapter定义的可迁移会话组发布，不逐 Cookie 跨账号拼接。同一账号更新且因果明确可自动应用；不同账号或 Unknown 覆盖现有会话进入用户确认。手动确认不得触发远端刷新令牌消费。
+
+## 11. auth 通道、加密与混版本兼容
+
+不修改现有 SyncCategory/SyncObjectType 来塞入 Cookie；增加独立版本命名空间 `.mihon-sync/auth-v1/`，复用现有 transport、repository 身份校验、调度与非强推发布机制。不要在原 index/heads/batches 目录中放认证记录，旧客户端不能尝试按旧事件解析。
+
+最小远端布局：一个有界加密 index 与每 scope 的少量当前加密 head blob；文件名用独立子密钥 HMAC 得到的 opaque scope ID，不暴露站点/账号/Cookie名。index 记录 heads、父因果引用、epoch、撤销水位与 adapter 版本，业务内容均加密。固定大小和总条目预算，禁止为每次 HTTP Set-Cookie 创建一个永久新文件。
+
+复用 Password 空间的加密基础并以带版本/purpose 的标准 KDF 派生 auth 子密钥与命名子密钥；AEAD 的 AAD 绑定 space ID/generation/authVersion/opaqueScope/revision/recordKind。nonce 不重用，所有敏感字段连同元数据受认证。None/未解锁不能构建上传秘密明文，也不能通过“私有仓库”放宽。空间恢复复用既有流程并显式重建auth子密钥/水位；本轮未证实已有密钥轮换UX，不把它说成可直接复用。首版检测descriptor/密钥身份变化先停止auth，清旧待发并经明确恢复/重新绑定后继续，不隐式跨密钥复用游标。本任务不另造第二套账号/密码体系或 None→Password 原地迁移。
+
+auth 使用独立解析结果与游标，损坏/不支持版本隔离此通道或 scope，普通书架事件仍可同步。Git ref 级授权失效/网络错误由现有 runtime 处理，不能吞掉共用传输故障。普通进度显示会话阶段/失败数，不能把 auth 停止掩盖为全部同步成功。
+
+新发布必须基于实际最新 tree、保留普通及未知文件，并使用既有 fast-forward/CAS 竞争处理；书架与 auth 同时写主分支时统一由 transport 协调发布，不能各自强推或重写树。旧客户端读/写/备份/恢复与新 auth 文件共存须用旧协议真实解码+MockWebServer Git fixture 证明，不以路径字符串断言替代。
+
+本地 SQL 只保存 scope 引用、版本、journal 阶段和加密 blob/安全引用；schema/migration 唯一在 `data/src/commonMain/sqldelight/`。大payload用原子落盘的AEAD密文文件或SQL密文blob，平台secure store只保存有界key/ref（既有单值64KiB限制），不直接把128KiB记录塞入secure store。提交前检查旧数据库升级、事务失败与恢复。源名/账号不进入远端路径；认证失败报告与同步诊断只输出类型、计数和脱敏标识。
+
+建议首版硬上限：单 scope 明文 64 KiB、256 个 Cookie、单记录 128 KiB、每轮最多 32 个 scope/1 MiB、同 scope 最多 8 个冲突 head；超限提示并暂停该 scope，不截断成“成功”。auth 当前文件最多 2,000 个，并预留远端总树现有 20,000 文件限制；达到预算前压缩已确认因果分支并保留撤销水位，不删除未知记录或无声吞并冲突。具体参数在协议任务红测固定，后续改变需版本/兼容评估。
+
+## 12. 双向冲突、退出与恢复
+
+`SessionRecord` 包含 scope/adapterVersion/accountIdentity、随机 loginEpoch、actor/seq、parent refs、kind（Session/Revoke）、expiry policy 与加密 payload；墙钟时间只用于显示。接收顺序不能决定账号胜负。
+
+- 同 epoch 的因果后继更新覆盖前驱；同 scope 并发不同账号/内容保留冲突 heads，停止自动应用，由用户决定整组会话。
+- 显式本机/网页退出在同步有效时生成 Revoke，撤销观察过的会话 lineage；重放/离线旧 Session 不能恢复该 lineage。并发新登录不自动战胜撤销，进入确认。
+- 显式“在同步设备退出此图源”确认后推进 scope 撤销水位、清除本机、发布 Revoke；在线设备应用后清除，离线设备下次同步生效，不承诺站点服务器或断网设备立即登出。
+- 关闭某设备同步不等于撤销。关闭期间本机清除不自动传给其他设备；重新开启先取得撤销与 heads，旧会话存在与否不能当成自动新登录。
+- 新登录只有真实本地用户认证/adapter确定会话重建才开新 epoch，后台旧 Cookie 恢复、401 和单纯刷新不能产生“全新登录”逃过撤销。
+- 本机有更晚用户操作时拒绝迟到导入；平台应用失败走 journal 修复，不上报已应用，不重新上传远端材料，不抹去其他站点。
+- auth 失密钥、恢复至新 generation 或换仓库先取消相关任务、丢弃旧 attempt 和加密待发数据，再从当前本机重新采集；旧空间数据不能转投新空间。
+
+撤销持久化规则：每个scope保存已撤销的loginEpoch集合及actor因果水位；乱序到达的同epoch记录即使从未观察，也因epoch撤销而拒绝。Revoke引用已观察heads并撤销这些epoch；未知新epoch与Revoke并发时一律待确认，不按时间猜先后。压缩只删除已被因果后继替代的payload/head，不能删除其撤销epoch/水位；不得因“当前在线设备均确认”或按天数淘汰长期离线设备的防重放边界。撤销元数据达到预算则暂停此scope并提示通过现有新generation空间恢复路径重新建立边界，不无声删tombstone。协议任务要证明压缩后旧密文/旧设备恢复仍不能复活；需要撤销所有历史密钥持有者的能力不在本机tombstone承诺内。
+
+Git 历史仍可能保留过去的加密版本；关闭开关或移除当前远端文件不等于历史秘密被擦除。需要使旧会话失效时引导站点端撤销/退出所有会话；本功能只管理应用间复制和本地消费，不承诺远端认证服务器撤销能力。
+
+## 13. 性能与资源验收
+
+既往“桥接增加约 1–10 MB、单网页额外约 100–300 MB内存”只是估算，不是本项目测量门槛。实现以相同源码快照、相同 JRE/架构的浏览器前后候选比较：压缩分发包、解包体积、Runtime独立安装占用、缓存分开报告。
+
+按需加载 native library/engine，日常启动不预热、不启动网页；关闭后释放本实例 WebView controller、回调、环境和任务句柄，不能全局杀其他 WebView2/浏览器进程。若采用运行库共享辅助进程，记录可归属资源与退出后残留，不能凭进程名计算本应用全部开销。
+
+固定场景：未打开网页冷启动/书架/阅读路径；一个本地静态登录页首次与二次打开；代表验证码页面人工登录；关闭后稳定期；连续开关 10 次。采集进程树 private bytes/working set、CPU/GPU活动、首帧/可输入时间、文件与句柄、缓存大小。浏览器不启用路径必须无本任务网页进程；重复关闭后不得单调积累 owner/handle，回归阈值根据同机基线和测量噪声在原生任务开始前固定，不实现后放宽。
+
+Cookie revision/delta 事件触发同步，去重和有界 debounce；禁止每帧/每张图片上传。复用现有同步调度，常规会话变化合并到同 scope 的待发最新版；Revoke 不被普通快照合并覆盖。移动后台遵守现有 scheduler/系统限制，不增加常驻保活。
+
+## 14. 验证与失败处理
+
+每个 roadmap 任务先写执行 production 行为的有效失败测试，再最小实现、同范围复验、按任务检查格式。同步安全、公共 Cookie 机制和协议在使用前完成未实施者独立审查。先用本地 HTTP/HTTPS/代理、两个隔离实例和虚构账号，原生引擎与公开站点人工验收分开。
+
+覆盖矩阵：Cookie属性/局部快照/并发/删除；真实网页登录→请求；原查询代际；插件回调→偏好→HTTP；开关→调度→真实上传/应用；两平台导出/接收；加密None/锁定/错误key/篡改/旧版本；账号冲突/撤销/重启；原生窗口/代理/资源。导航、DI、HTTP均有相应接线测试。
+
+HTTP 受影响行为至少验证成功、空/缺失数据、401/403/429/500、畸形响应；按该任务实际链路限定，不为每个小改动重跑全模块。发生失败保留首次证据，修复受影响范围，其他有效结果可复用。不以 roadmap 完成触发全量、finalParityAudit、正式构建；扩大验证仍按根规则说明具体风险并取得批准。
+
+未知网页能力、Apple API 支持、平台机器和真实站点若阻塞，保持任务未勾选，报告具体边界；不得改必做验收为不适用。功能公共说明仅在用户明确验收后更新，本轮不写 README/website/changelog 的能力承诺。
+
+## 15. 一手资料与计划状态
+
+- [WebView2 CookieManager](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2cookiemanager?view=webview2-1.0.3537.50)、[线程模型](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/threading-model)、[Runtime 分发](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)、[性能指南](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/performance)。
+- [WKHTTPCookieStore API](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKHTTPCookieStore.h)：Cookie 获取/写入/删除；代理支持必须另做当前平台实验，不由 Cookie API 推导。
+- [Android CookieManagerCompat](https://developer.android.com/reference/androidx/webkit/CookieManagerCompat)：按 URL 获取带属性 Cookie，须功能检测；不表示任意版本能全域枚举。
+- [Cloudflare clearance](https://developers.cloudflare.com/cloudflare-challenges/concepts/clearance/)：设备绑定边界。
+
+上述资料提供 API 能力，未提供本项目原生集成的通过证据。本文与 roadmap 是本轮仅有交付物；不创建额外 manifest/生成器/状态服务，后续各任务证据集中追加到 roadmap，机器能力状态在既有 parity manifest 中按实际结果更新。
