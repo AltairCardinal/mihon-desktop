@@ -1,6 +1,6 @@
 # Windows 图源浏览器原生 port（验收状态见 roadmap）
 
-此目录是由 `WindowsSourceBrowserHost` 经现有 JNA 消费的 Windows x64 C ABI，测试宿主已使用真实 WebView2。当前没有作品/图源页面入口、DI 或默认打包接线；不表示用户已经能够使用内置浏览器。SB-03 接线前必须完成 SB-01 剩余验收和 SB-02 Cookie reconcile，不能将 native profile 枚举结果直接当作任意图源的完整会话提交。
+此目录是由 `WindowsSourceBrowserHost` 经现有 JNA 消费的 Windows x64 C ABI，测试宿主已使用真实 WebView2。当前没有作品/图源页面入口或默认打包接线；不表示用户已经能够使用内置浏览器。宿主冻结、恢复机制和完整 Cookie 能力的实际状态统一见 roadmap，SB-03 接线须满足其前置，不能将 native profile 枚举结果直接当作任意图源的完整会话提交。
 
 ## 构建与来源
 
@@ -21,12 +21,18 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 ## ABI 与所有权
 
-- `sb_abi`：`40064` 表示 ABI 4/x64；新增焦点意图票据的 `sb_focus_intent`、`sb_focus_with_intent`，保留 `sb_attach`、严格 `sb_focus` 及焦点退出序号；拒绝 ABI 1/2/3。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
+- `sb_abi`：`50064` 表示 ABI 5/x64；增加精确 Cookie 删除命令，保留 ABI 4 的焦点意图票据 `sb_focus_intent`、`sb_focus_with_intent`、`sb_attach`、严格 `sb_focus` 及焦点退出序号；拒绝 ABI 1/2/3/4。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
 - `sb_open`：配置实例的 `configDir/source-browser/webview2`，创建排他的 `.mihon-browser.lock`。启动到独立 STA 消息循环；验证 runtime 返回的真实数据目录与指定 profile 相同。此 HWND 在组合宿主中作为隐藏 STA/lifecycle anchor；pane/独立窗口比较与形态冻结结论统一见 roadmap §6。
-- `sb_call`：导航、全 profile Cookie API 枚举、有限状态。所有 COM 访问和元数据复制在 STA。队列上限 256、枚举上限 4096、JVM输出上限 4 MiB；不完整、超时或超限明确失败，不截断。异步回调持有独立 owner/promise，不借用 JVM 输出 buffer；超时后的回调不会写已返回的内存。
+- `sb_call`：导航、全 profile Cookie API 枚举、有限状态，以及 operation 4 的单个 Cookie 精确删除。删除输入仅为 name、原始 native domain、path 三段，以换行分隔，上限分别 1024/255/4096 字符、总长 5377，不传 Cookie 值，不开放通配整站清理。通过公开 `DeleteCookiesWithDomainAndPath` 在 STA 执行；拒绝缺段、多段或非法长度。所有 COM 访问和元数据复制在 STA。队列上限 256、枚举上限 4096、JVM输出上限 4 MiB；不完整、超时或超限明确失败，不截断。异步回调持有独立 owner/promise，不借用 JVM 输出 buffer；超时后的回调不会写已返回的内存。
 - `sb_cookie`：通过原生 CreateCookie/AddOrUpdateCookie 写入 name/value/domain/path/expiry、Secure、HttpOnly、SameSite；expiry `-1` 表示 session。`navigate(url, initialCookies)` 先完整验证不可变输入，再持同一 host monitor 等待逐项 STA 写入，并通过异步 GetCookies 读回确认值、属性和过期删除，全部确认后才调用 Navigate；其他 navigate/close 不能插入批次中间。无效输入零写入，原生拒绝/不完整读回时零导航；已完成的部分写入仍留在隔离 profile，不是原子事务，不修改生产 jar。每次写入前、读回前和导航前检查取消；已经提交的写入/导航不承诺撤回。等待 host monitor 期间取消已做真实红绿验证，精确发生在写入/确认期间的竞态仍 NOT_RUN。
 - `sb_close`：停止接收、收尾在途回调、解绑事件并在 STA 关闭 controller、释放 COM/HWND，等待对应 browser 进程退出后才释放 profile 锁。进程由实际 WebView 的 BrowserProcessId 取得，打开稳定句柄并检查 PID 和创建时间，不按进程名扫描或强杀。外部等待上限 30 秒；超时、进程句柄获取/身份验证/等待失败均保留 owner 与 profile 锁，调用者必须处理 cleanup pending；等待失败可凭保留的同一进程句柄重试，无法取得可信句柄时不能宣称已清理，须由应用关闭处理。初始化失败清理不成功返回 `CleanupPending(host)`，初始化取消清理不成功通过 `CleanupPendingException.host` 移交所有权，不能丢弃它。
 - JVM 方法在 IO 执行，关闭使用不可取消的有限等待；正常关闭幂等。原始 Cookie 的值不进入 toString/日志。返回的是 native 属性，不承诺 partition 属性或浏览器 profile 无损迁移；通用完整性、删除和冲突语义属于 SB-02。
+
+`replaceCookies(scope, cookies)` 先通过共享规则完整验证不可变目标，再在同一 Host monitor 内枚举、删除该 scope 的所有 path、写入并读回核验属性和精确 key 集合；其他站点及 hostOnly 父域记录保留。重复执行同一目标幂等，但逐项 WebView2 调用不是原生原子事务；失败可能留下部分原生组，调用者必须先持久登记待应用状态，并在重试/重启恢复前保留请求屏障。monitor 只保护此 Host 操作，不持 Jar/文件锁等待 COM。
+
+`WindowsCookieProjectionPort` 只绑定已打开的 Host，其 opaque ID 来自 canonical native profile 路径摘要，不记录原路径。当前 Cookie API 只表达 None/Lax/Strict，UNKNOWN、UNSPECIFIED 与 Partitioned 不能强制映射为另一语义，返回 Unrepresentable 并保留待应用状态。枚举接口仍不证明完整分区知识；通用浏览器采集/播种与缺失能力反馈必须在后续接线完成，不能凭受控夹具的完整集合推断任意站点可迁移。profile 的唯一 `DesktopSourceSessionApplier` 显式登记/撤销 port；读取 ID、创建 service 和应用普通启动不会初始化 WebView2。
+
+每次登记产生独立 lease，即使重用同一个 port 对象，旧 lease 的重复 close 也不能撤销新登记。`DesktopCookieProjectionPort.withLease` 把准入谓词传到真正的 native 执行点：在 IO/Host monitor 排队后、首次读写前复核，不能只在协程调度前或 COM 返回后检查。谓词只读 Atomic/volatile 状态，不取工作流、Jar 或文件锁，不调用 COM。该检查后已准入的有限批次可继续完成；同一 Host 后续批次由 monitor 排序。关闭/替换登记后尚未准入的旧批次零写入，投影完成后仍复核 resolver identity，旧结果不能解除新 owner 的屏障。
 
 ## 组合宿主的原生契约
 

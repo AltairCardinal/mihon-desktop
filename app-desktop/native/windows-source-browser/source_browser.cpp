@@ -336,7 +336,7 @@ static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
     if (!PostThreadMessageW(host->threadId, dispatchMessage, 0, 0)) { host->queue.pop_back(); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) int sb_abi() noexcept { return 40064; }
+extern "C" __declspec(dllexport) int sb_abi() noexcept { return 50064; }
 extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* target) noexcept {
     try {
         auto host = findHost(id); if (!host) return -1;
@@ -466,6 +466,19 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                 }
                 if (!host->cookies) { reply->set_value("!unavailable"); return; }
                 if (operation == 1) { checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return; }
+                if (operation == 4) {
+                    if (text.size() > 5377) throw std::runtime_error("Cookie identity limit");
+                    const auto first = text.find(L'\n');
+                    const auto second = first == std::wstring::npos ? first : text.find(L'\n', first + 1);
+                    if (first == std::wstring::npos || second == std::wstring::npos ||
+                        text.find(L'\n', second + 1) != std::wstring::npos || first == 0 ||
+                        second == first + 1 || second + 1 == text.size()) throw std::runtime_error("Cookie identity");
+                    const auto name = text.substr(0, first), domain = text.substr(first + 1, second - first - 1), path = text.substr(second + 1);
+                    if (name.size() > 1024 || domain.size() > 255 || path.size() > 4096 || path[0] != L'/')
+                        throw std::runtime_error("Cookie identity limit");
+                    checked(host->cookies->DeleteCookiesWithDomainAndPath(name.c_str(), domain.c_str(), path.c_str()));
+                    reply->set_value("{}"); return;
+                }
                 if (operation == 2) {
                     ++host->pending;
                     HRESULT hr = host->cookies->GetCookies(nullptr, Callback<ICoreWebView2GetCookiesCompletedHandler>(

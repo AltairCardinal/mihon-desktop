@@ -113,7 +113,15 @@ Desktop Jar 的 v2 JSON envelope 将持久 Cookie、SameSite 知识、revision�
 
 Desktop runtime 初始化时把 Android 兼容 ABI `CookieManager` 绑定到生产 HTTP 的同一 Jar；扩展自建 CookieJar 只有经过此 ABI 才参加。每个绑定实例固定原 profile，关闭后拒绝新的调用，缓存的旧实例不能改写替换 profile；已准入的有限操作可在旧 Jar 完成。无 runtime 的兼容实例仅保留独立内存，不向后来绑定的生产 profile 自动迁移。
 
-这些机制尚不构成完整 §5.2 事务：新增 CAS/raw-header 写盘异常可以补偿内存、属性与原文件，但补偿本身失败、原生投影失败/重启 journal、取消及受管请求应用屏障仍是 SB-02 未完成项。项目使用的 OkHttp 5.3.2 已有可空 SameSite 属性：非空已知值应保留，null 仍标记 UNKNOWN，不能据此推断未设置。原始 Set-Cookie ABI 入口可以区分明确未设置与未知，并拒绝 Partitioned。标准 OkHttp Cookie 对象不携带 Partitioned 知识，已知 SameSite 也不能证明其未分区；完整采集/播种前仍须解决分区知识与平台能力，不能宣称任意会话均可完整导出或下游恢复已就绪。v2 envelope 不是 journal，也不新增明文 SQL 或认证材料副本。
+Desktop apply 恢复采用独立、有限大小的 Prepared marker 与主 Jar 同次原子保存的 operation receipt；marker 只含 opaque operation/scope/projection 引用、域和阶段，不保存 Cookie 值。主 v2 envelope 的可选 receipt 记录 operationId、committedRevision 与 pending，持久 Cookie 仍只保存在原 Jar 文件，session-only 材料只驻 RAM。Prepared 前须有与当前权威组一致的有效持久基线；写盘或补偿无法确定时保留 RepairRequired。重启严格读取唯一主存，不能将缺失/损坏文件按空组解除门禁，也不能仅凭全局 revision 断言某次操作已提交。恢复当前有效组不等于宣称原 attempt 成功；receipt 的 operationId 才证明归属。
+
+`CookieApplyTransaction` 只串行一个 profile 的工作流；同步 store 操作退出 Jar/文件锁后才调用 suspend projection。Mutex 和 IO 排队都未 claim，必须在真正进入有限 prepare 前检查原 caller 取消与 owner 有效性；进入 prepare 后用不可取消的有限工作等真实结果。投影失败/能力不足保留待应用状态；finish 在短锁中复验当前 revision、epoch、operationId 与完整组，过时结果不能解除门禁。旧 complete-session 保持完整替换及单次主文件原子提交，明确 master-only 的 receipt 为 pending=false，随后只清 marker，不伪造 native 已应用。
+
+门禁覆盖实际 Jar 请求准入与相关共享父域，不追溯修改已经发出的请求。已在途响应可更新当前 authority；若新增共享父域，需在同一有限持久链扩展受影响域，不能漏掉 sibling。无关域回应仍须可更新，跨实例写入先在短 journal 锁中重读 authority 并保留 pending receipt，不可用旧 RAM 覆盖其他 scope。RAM/disk 漂移不是回放最初 proposal 的许可；特别不能复活已被 HTTP 更新/删除的 session，无法确定完整组时必须封闭并恢复。
+
+每个 `DesktopNetworkHelper` 只创建一个 `DesktopSourceSessionApplier`，DI 返回同一对象。仅登记已经打开的同 profile projection port，正常启动和读取 ID 不初始化引擎。每次登记的 lease 独立可撤销；原生实际执行准入和返回后的 resolver identity 均复核，关闭后未 claim 的旧任务零写入。当前 Windows port 精确替换/核验 scope，失败可能留下部分原生组，不能据逐项成功宣称原生原子事务；重试与重启恢复均在屏障内完成。
+
+完整属性能力仍未收口：OkHttp 5.3.2 的非空 SameSite 已知值保留，null 仍为 UNKNOWN。raw ABI 能区分 UNSPECIFIED 与 UNKNOWN，并拒 Partitioned；标准 Cookie 对象不携带 Partitioned 知识。当前 WebView2 Cookie API 的 None/Lax/Strict 不能无损表示 UNKNOWN/UNSPECIFIED/分区，projection 明确返回 Unrepresentable 并保持门禁，不能改成猜测值或静默跳过。通用采集/播种、清除代际长期有界策略及各平台接线仍按 SB-02/后续平台任务收口，不能把受控完整夹具当任意站点可迁移；Android 的实际 authority/应用协议由 SB-04 对接，不建立第二套普通 Cookie Jar。v2 envelope 本身不等于完整 journal，新增 marker/receipt 不增加明文 SQL 或 Cookie 秘密副本。
 
 ### 5.3 清除、取消与返回
 

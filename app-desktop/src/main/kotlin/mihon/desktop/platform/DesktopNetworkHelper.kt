@@ -89,6 +89,11 @@ class DesktopNetworkHelper(
         storageFile = cookieStorageFile,
     )
 
+    val sourceSessionApplier = mihon.desktop.network.DesktopSourceSessionApplier(
+        cookieJar,
+        cookieStorageFile.absoluteFile.parentFile,
+    )
+
     private var cookieManagerBinding: AutoCloseable? = null
 
     internal fun bindCookieManagerAbi() {
@@ -296,6 +301,7 @@ class DesktopNetworkHelper(
     override fun clearCookies() = cookieJar.clear()
 
     override fun close() {
+        sourceSessionApplier.close()
         cookieManagerBinding?.close()
         cookieManagerBinding = null
         pluginClients.values.map { it.connectionPool }.distinct().forEach(ConnectionPool::evictAll)

@@ -82,7 +82,7 @@ def main() -> None:
     run([compiler, "/nologo", "/LD", "/MT", "/EHsc", "/std:c++17", "/utf-8", "/O2", "/Brepro", source,
          "/link", "/MACHINE:X64", "/INCREMENTAL:NO", "/OUT:" + str(output), "WebView2LoaderStatic.lib",
          "user32.lib", "ole32.lib", "version.lib", "advapi32.lib", "shell32.lib", "shlwapi.lib"], build, env)
-    manifest = {"abi": 4, "architecture": "x64", "sdkVersion": VERSION, "sdkUrl": SDK_URL,
+    manifest = {"abi": 5, "architecture": "x64", "sdkVersion": VERSION, "sdkUrl": SDK_URL,
                 "sdkSha256": SDK_SHA256, "compiler": str(compiler), "windowsSdk": sdk_version,
                 "runtime": "Evergreen; static WebView2 loader and MSVC CRT", "dllSha256": digest(output),
                 "sourceSha256": digest(source), "buildScriptSha256": digest(Path(__file__))}
@@ -93,7 +93,7 @@ def main() -> None:
         fixture_hashes = {}
         for name, defines in (("abi1", []), ("missing-abi", ["/DMISSING_ABI"]),
                               ("abi2", ["/DOLD_ABI"]), ("abi3", ["/DABI3"]),
-                              ("abi4-incomplete", ["/DCURRENT_ABI"]),
+                              ("abi4", ["/DABI4"]), ("abi5-incomplete", ["/DCURRENT_ABI"]),
                               ("runtime-missing/mihon-source-browser", ["/DMISSING_RUNTIME"])):
             target = fixtures / f"{name}.dll"
             target.parent.mkdir(parents=True, exist_ok=True)

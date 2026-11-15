@@ -6,6 +6,12 @@ import com.sun.jna.Native
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.WString
+import eu.kanade.tachiyomi.network.CookieCoverage
+import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.CookieSnapshot
+import eu.kanade.tachiyomi.network.SessionCookie
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
+import eu.kanade.tachiyomi.network.SourceSessionMerge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -151,6 +157,12 @@ class WindowsSourceBrowserHost private constructor(
     private fun seedAndNavigate(url: HttpUrl, cookies: List<Cookie>, context: CoroutineContext) {
         context.ensureActive()
         check(handle != 0L) { "Browser is closed" }
+        writeAndConfirmCookies(cookies, context)
+        context.ensureActive()
+        call(1, url.toString())
+    }
+
+    private fun writeAndConfirmCookies(cookies: List<Cookie>, context: CoroutineContext) {
         cookies.forEach { cookie ->
             context.ensureActive()
             val result = api.sb_cookie(
@@ -189,8 +201,6 @@ class WindowsSourceBrowserHost private constructor(
                 check(confirmed) { "Browser did not confirm cookie write; navigation was not started" }
             }
         }
-        context.ensureActive()
-        call(1, url.toString())
     }
 
     suspend fun state(): State = withContext(Dispatchers.IO) {
@@ -208,6 +218,75 @@ class WindowsSourceBrowserHost private constructor(
 
     /** Enumerates this isolated profile, including HttpOnly and cookies outside the current URL's path. */
     suspend fun cookies(): List<Cookie> = withContext(Dispatchers.IO) { readCookies() }
+
+    /** Replaces only this local Cookie scope; the caller owns the durable apply barrier. */
+    suspend fun replaceCookies(
+        scope: CookieScope,
+        cookies: List<Cookie>,
+        isCurrent: () -> Boolean = { true },
+    ) = withContext(Dispatchers.IO) {
+        val frozenScope = scope.copy(allowedHosts = scope.allowedHosts.toSet())
+        val desired = cookies.toList()
+        val target = CookieSnapshot(
+            frozenScope,
+            0,
+            "native-projection",
+            System.currentTimeMillis(),
+            desired.map { cookie ->
+                SessionCookie(
+                    cookie.name, cookie.value, cookie.domain, cookie.hostOnly, cookie.path, cookie.expiresAt,
+                    cookie.secure, cookie.httpOnly,
+                    when (cookie.sameSite) {
+                        0 -> SessionCookieSameSite.NONE
+                        1 -> SessionCookieSameSite.LAX
+                        2 -> SessionCookieSameSite.STRICT
+                        else -> throw IllegalArgumentException("Unsupported browser Cookie attributes")
+                    },
+                )
+            },
+            CookieCoverage.FullDomains(frozenScope.allowedHosts + desired.map { it.domain }),
+        )
+        require(SourceSessionMerge.validate(target) == null) { "Invalid browser Cookie projection" }
+        val hosts = frozenScope.allowedHosts.map { checkNotNull(SourceSessionMerge.canonicalCookieDomain(it)) }.toSet()
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            context.ensureActive()
+            check(handle != 0L) { "Browser is closed" }
+            check(isCurrent()) { "Browser Cookie projection lease expired" }
+            val existing = readCookies().filter { it.inScope(hosts) }
+            existing.forEach { cookie ->
+                // The delimiter protocol carries only a bounded exact identity, never Cookie values.
+                require(
+                    cookie.name.length in 1..1024 && cookie.domain.length in 1..255 && cookie.path.length in 1..4096,
+                )
+                require(
+                    listOf(cookie.name, cookie.domain, cookie.path).none {
+                        '\n' in it || '\r' in it ||
+                            '\u0000' in it
+                    },
+                )
+            }
+            existing.forEach { cookie ->
+                context.ensureActive()
+                call(4, "${cookie.name}\n${cookie.domain}\n${cookie.path}")
+            }
+            writeAndConfirmCookies(desired, context)
+            context.ensureActive()
+            val now = System.currentTimeMillis()
+            val expectedKeys = desired.filter {
+                it.expiresAt == null || it.expiresAt > now
+            }.map { it.projectionKey() }.toSet()
+            val actualKeys = readCookies().filter { it.inScope(hosts) }.map { it.projectionKey() }.toSet()
+            check(expectedKeys == actualKeys) { "Browser Cookie projection is incomplete" }
+        }
+    }
+
+    private fun Cookie.inScope(hosts: Set<String>): Boolean {
+        val canonical = SourceSessionMerge.canonicalCookieDomain(domain) ?: return false
+        return hosts.any { it == canonical || (!hostOnly && it.endsWith(".$canonical")) }
+    }
+
+    private fun Cookie.projectionKey() = Triple(name, SourceSessionMerge.canonicalCookieDomain(domain), path)
 
     private fun readCookies(): List<Cookie> = Json.parseToJsonElement(call(2)).jsonArray.map { entry ->
         val cookie = entry.jsonObject
@@ -311,7 +390,7 @@ class WindowsSourceBrowserHost private constructor(
                             "sb_focus_with_intent",
                             "sb_close",
                         ).forEach(native::getFunction)
-                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 40064
+                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 50064
                     } catch (_: LinkageError) {
                         false
                     }

@@ -587,6 +587,7 @@ private fun registerDesktopNetwork(
             ?: DesktopSourceLoginSessionFactory(authenticatedSessionCommitter),
     )
     Injekt.addSingleton(networkHelper)
+    Injekt.addSingleton(networkHelper.sourceSessionApplier)
     Injekt.addSingleton<DesktopNetworkMaintenancePort>(networkHelper)
     Injekt.addSingleton(networkHelper.client)
     Injekt.addSingleton(

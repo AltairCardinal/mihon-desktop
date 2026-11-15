@@ -263,7 +263,7 @@ class WindowsSourceBrowserNativeTest {
     @Test
     fun `old ABI and missing ABI exports fail before runtime or profile access`(@TempDir root: Path) = runBlocking {
         val fixtures = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")))
-        for (name in listOf("abi1", "abi2", "abi3", "missing-abi", "abi4-incomplete")) {
+        for (name in listOf("abi1", "abi2", "abi3", "abi4", "missing-abi", "abi5-incomplete")) {
             val resources = root.resolve(name).toFile().apply { mkdirs() }
             Files.copy(fixtures.resolve("$name.dll").toPath(), resources.resolve("mihon-source-browser.dll").toPath())
             val result = WindowsSourceBrowserHost.open(
