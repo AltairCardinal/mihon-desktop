@@ -13,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <stdexcept>
+#include <cmath>
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -212,7 +213,7 @@ static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
     if (!PostThreadMessageW(host->threadId, dispatchMessage, 0, 0)) { host->queue.pop_back(); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) int sb_abi() noexcept { return 10064; }
+extern "C" __declspec(dllexport) int sb_abi() noexcept { return 20064; }
 extern "C" __declspec(dllexport) int sb_runtime(wchar_t* buffer, int capacity) noexcept {
     LPWSTR version = nullptr; HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(nullptr, &version);
     if (FAILED(hr) || !version) return -1;
@@ -283,6 +284,30 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
         if (!value.empty() && value[0] == '!') return -4;
         if (value.size() + 1 > static_cast<size_t>(capacity)) return -5;
         memcpy(output, value.c_str(), value.size() + 1); return static_cast<int>(value.size());
+    } catch (...) { return -6; }
+}
+extern "C" __declspec(dllexport) int sb_cookie(unsigned long long id, const wchar_t* name, const wchar_t* value,
+    const wchar_t* domain, const wchar_t* path, double expires, int secure, int httpOnly, int sameSite) noexcept {
+    try {
+        auto host = findHost(id); if (!host) return -1;
+        if (!name || !value || !domain || !path || sameSite < 0 || sameSite > 2 ||
+            !std::isfinite(expires) || (expires < 0 && expires != -1)) return -4;
+        std::wstring copiedName(name), copiedValue(value), copiedDomain(domain), copiedPath(path);
+        auto reply = std::make_shared<std::promise<int>>(); auto result = reply->get_future();
+        if (!post(host, [host, reply, copiedName, copiedValue, copiedDomain, copiedPath, expires, secure, httpOnly, sameSite] {
+            try {
+                if (host->stopping || !host->cookies) { reply->set_value(-1); return; }
+                ComPtr<ICoreWebView2Cookie> cookie;
+                checked(host->cookies->CreateCookie(copiedName.c_str(), copiedValue.c_str(), copiedDomain.c_str(), copiedPath.c_str(), &cookie));
+                checked(cookie->put_IsSecure(secure != 0)); checked(cookie->put_IsHttpOnly(httpOnly != 0));
+                checked(cookie->put_SameSite(static_cast<COREWEBVIEW2_COOKIE_SAME_SITE_KIND>(sameSite)));
+                checked(cookie->put_Expires(expires));
+                checked(host->cookies->AddOrUpdateCookie(cookie.Get()));
+                reply->set_value(0);
+            } catch (...) { reply->set_value(-4); }
+        })) return -2;
+        if (result.wait_for(30s) != std::future_status::ready) return -3;
+        return result.get();
     } catch (...) { return -6; }
 }
 extern "C" __declspec(dllexport) int sb_close(unsigned long long id) noexcept {

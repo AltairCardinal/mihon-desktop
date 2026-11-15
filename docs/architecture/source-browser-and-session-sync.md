@@ -1,6 +1,6 @@
 # 图源内置浏览器、会话桥与双向登录态同步：实现设计
 
-日期：2026-11-15。状态：**Proposed / 尚未实施**。执行入口：[roadmap](../roadmap/2026-11-15-source-browser-and-session-sync.md)。
+日期：2026-11-15。状态：**Proposed / SB-01 原生 port 部分实施，整体设计尚未落地**。执行入口：[roadmap](../roadmap/2026-11-15-source-browser-and-session-sync.md)。
 
 本文是 [ADR-0002](adr/0002-platform-interface-boundaries.md) 的后续设计补充，定义拟增加的 Web/Auth adapter，不将规划写成已经生效的架构事实。任务完成与用户验收分别记录。
 
@@ -266,4 +266,4 @@ HTTP 受影响行为至少验证成功、空/缺失数据、401/403/429/500、�
 - [Android CookieManagerCompat](https://developer.android.com/reference/androidx/webkit/CookieManagerCompat)：按 URL 获取带属性 Cookie，须功能检测；不表示任意版本能全域枚举。
 - [Cloudflare clearance](https://developers.cloudflare.com/cloudflare-challenges/concepts/clearance/)：设备绑定边界。
 
-上述资料提供 API 能力，未提供本项目原生集成的通过证据。本文与 roadmap 是本轮仅有交付物；不创建额外 manifest/生成器/状态服务，后续各任务证据集中追加到 roadmap，机器能力状态在既有 parity manifest 中按实际结果更新。
+上述资料提供 API 能力；本项目后续原生子集的实际证据见 roadmap §6，不表示整体设计已通过。最初规划轮次的交付物仅为本文与 roadmap；不创建额外 manifest/生成器/状态服务，后续各任务证据集中追加到 roadmap，机器能力状态在既有 parity manifest 中按实际结果更新。

@@ -243,3 +243,20 @@ Android app的具体变体按当前指南/任务实际配置选择；native测�
 - 剩余 SB-01：HTTPS/Secure、父域 Cookie、Cookie 写入、缺 Runtime 的真实环境、真实站点、代理/网络策略、pane 与 owned HWND 比较、返回/焦点/中文输入/DPI/弹窗，以及设计 §13 的十次开关和完整资源指标验收均 **NOT_RUN**；测试前须另固定同机噪声/阈值。当前 owned HWND 仅为候选，未冻结宿主形态。适配器仅由测试宿主消费，不声称图源/作品用户入口已完成；后续默认打包须显式准备固定 SDK 并纳入统一资源目录。详细维护边界见 [native README](../../app-desktop/native/windows-source-browser/README.md)。
 
 - 内聚性说明：本次超过 400 行，均围绕同一 Windows native port 的 ABI/STA、JNA adapter、构建来源与真实 HTTP/生命周期测试；不拆开不可独立编译验证的接线，不扩大到页面或共享会话机制。
+
+### SB-01 — Cookie 播种与首次导航屏障续批（未完成整项）
+
+- 基线 `905174cf432b0f3f915ccb500e724df26b0144bb`，仍在同一隔离 worktree。只扩展 native/JNA port、对应测试及维护材料，不改 SB-02 共享合并算法、全局网络或页面。改动超过 400 行的主要原因是端到端播种/拒绝/取消夹具和 ABI 加载契约；这些共同保护同一 native 边界，不拆出未接线的服务。
+- 有效红测 `sb01-seed-red-20261115`：真实 WebView 的首次 HTTP 请求在没有播种时，期望 200、实际 401；1 项失败、0 跳过。随后新增 ABI 2/x64（`20064`）及 STA `sb_cookie`，支持 session/expiry、host/domain、path、Secure/HttpOnly/SameSite。`navigate(url, initialCookies)` 在任何原生写入前验证整批输入，持同一 host monitor 完成写入，再异步枚举并确认值/关键属性或过期删除，全部确认后才发首个导航；拒绝或未确认时零导航，已写入的部分仅留隔离 profile，不承诺原子事务。
+- 原生验证：同一首次 WebView 请求由 401 变 200；session expiry 为 null，两个不同 host/domain 与 path、Secure、HttpOnly、SameSite 三种值及过期删除经 native API 读回。非法输入零写入；引擎拒绝非法 `__Host-` Cookie 时零 HTTP 请求且成功导航计数为 0。受控目标 host 的完整枚举结果再进入既有 committer/jar，真实 OkHttp 请求由 401 变 200；Secure 的生产 jar URL 匹配是独立断言，不计作 HTTPS 网络验证。
+- ABI 失败反馈：测试专用静态 C++ 源生成 ABI 1、缺 ABI 导出、ABI 2 但缺必需导出的三种小 DLL。精确路径真实加载后均在 runtime/profile 访问前返回 AbiMismatch；全部 ABI 2 导出预检防止懒绑定 LinkageError。`sb01-seed-green-20261115` 曾发现被拒绝 DLL 未卸载导致 JUnit 无法删除测试目录，现已在拒绝路径显式卸载并通过重验。测试 DLL 输出在 `build/windows-source-browser/test-fixtures`，不进入 appResources，清单记录其源码和摘要。
+- 取消有效红测 `sb01-seed-cancel-red-20261115`：测试持实际 host monitor，ThreadMXBean 确认生产 IO worker 真实 BLOCKED 在该锁上，再取消并放锁。未加锁内取消检查的生产实现实际发出 1 次 HTTP 请求，期望 0；1 项失败、0 跳过。修正为取得锁后、每次写入前、读回前及导航前检查当前 Job；已提交的写入/导航不撤回。精确发生在原生写入/确认瞬间的取消竞态仍 **NOT_RUN**，不用此用例替代。
+- 最终 focused 命令（key `sb01-seed-final-focused-20261115`）：
+
+  ```powershell
+  python scripts/gradle-coordinator.py run --key sb01-seed-final-focused-20261115 -- .\gradlew.bat :app-desktop:nativeWindowTest --tests mihon.desktop.network.WindowsSourceBrowserNativeTest -PincludeSourceBrowserNative=true :app-desktop:jvmTest --tests mihon.desktop.network.DesktopBrowserLoginAdapterTest --offline --no-parallel --max-workers=2 --console=plain
+  ```
+
+  `BUILD SUCCESSFUL in 21s`；XML 为 native 7 项、既有 adapter 6 项，0 失败/错误/跳过。包括原 4 项 native/6 项 adapter 的相关回归；未运行完整模块/全量或正式构建。原始日志在 `.gradle-coordinator/`，XML 在原测试结果目录。项目 ktlint 1.8.0 仅覆盖本批三个 Kotlin/Gradle 文件，格式及最后只读核验结果在本批完成回执记录。
+- HTTPS 只读评估：仓库目标 test 资源没有现成证书夹具；本机 CurrentUser/My 的两张有效期内 CN=localhost 开发证书，在 `DisableCertificateDownloads=true`、`RevocationMode=NoCheck` 的系统离线链验证中均返回 `UntrustedRoot`。未加载私钥、导出 PFX、启动 HTTPS、安装信任或加入生产 TLS 忽略开关。HTTPS 保持 **NOT_RUN**；`.source.test` 父域只验证元数据，真实父域网络导航也保持 **NOT_RUN**。需另选既有可信证书或安全隔离信任方案，不能降低验收。
+- 主代理已独立核验本批 native/JNA/构建与取消接线、有效红测及最终 XML/格式日志，首轮问题已关闭；本条证据随实现提交保存，可用本节 Git blame 定位。SB-01 仍 active 且不勾选，HTTPS、宿主比较/中文/DPI/焦点、十次资源等缺口不推进给 SB-02。

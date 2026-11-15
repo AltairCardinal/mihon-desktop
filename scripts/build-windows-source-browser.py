@@ -41,6 +41,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--fetch-sdk", action="store_true")
+    parser.add_argument("--test-fixtures-dir", type=Path)
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("Windows x64/MSVC and Windows SDK are required")
@@ -81,10 +82,23 @@ def main() -> None:
     run([compiler, "/nologo", "/LD", "/MT", "/EHsc", "/std:c++17", "/utf-8", "/O2", "/Brepro", source,
          "/link", "/MACHINE:X64", "/INCREMENTAL:NO", "/OUT:" + str(output), "WebView2LoaderStatic.lib",
          "user32.lib", "ole32.lib", "version.lib", "advapi32.lib", "shell32.lib", "shlwapi.lib"], build, env)
-    manifest = {"abi": 1, "architecture": "x64", "sdkVersion": VERSION, "sdkUrl": SDK_URL,
+    manifest = {"abi": 2, "architecture": "x64", "sdkVersion": VERSION, "sdkUrl": SDK_URL,
                 "sdkSha256": SDK_SHA256, "compiler": str(compiler), "windowsSdk": sdk_version,
                 "runtime": "Evergreen; static WebView2 loader and MSVC CRT", "dllSha256": digest(output),
                 "sourceSha256": digest(source), "buildScriptSha256": digest(Path(__file__))}
+    if args.test_fixtures_dir:
+        fixtures = args.test_fixtures_dir.resolve()
+        fixtures.mkdir(parents=True, exist_ok=True)
+        fixture_source = source.parent / "test/abi_fixture.cpp"
+        fixture_hashes = {}
+        for name, defines in (("abi1", []), ("missing-abi", ["/DMISSING_ABI"]),
+                              ("abi2-incomplete", ["/DCURRENT_ABI"])):
+            target = fixtures / f"{name}.dll"
+            run([compiler, "/nologo", "/LD", "/MT", "/O2", "/Brepro", *defines,
+                 "/Fo" + str(build / f"{name}.obj"), fixture_source, "/link", "/MACHINE:X64", "/INCREMENTAL:NO",
+                 "/OUT:" + str(target), "/IMPLIB:" + str(build / f"{name}.lib")], build, env)
+            fixture_hashes[name] = digest(target)
+        manifest["testFixtures"] = {"sourceSha256": digest(fixture_source), "dllSha256": fixture_hashes}
     output.with_suffix(".build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(extracted / "LICENSE.txt", output.parent / "WebView2-LICENSE.txt")
     print(f"Source browser DLL: {output}", flush=True)

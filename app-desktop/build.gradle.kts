@@ -297,6 +297,7 @@ tasks.withType<Test> {
 
 val windowsReaderMinizHost = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
 val sourceBrowserAppResources = layout.buildDirectory.dir("generated/source-browser")
+val sourceBrowserTestFixtures = layout.buildDirectory.dir("windows-source-browser/test-fixtures")
 val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser") {
     group = "build"
     description = "Builds the x64 WebView2 bridge from pinned, verified SDK inputs (no implicit download)."
@@ -308,11 +309,21 @@ val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser"
     outputs.file(output)
     outputs.file(sourceBrowserAppResources.map { it.file("windows/mihon-source-browser.build.json") })
     outputs.file(sourceBrowserAppResources.map { it.file("windows/WebView2-LICENSE.txt") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi1.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("missing-abi.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi2-incomplete.dll") })
     environment("PYTHONUTF8", "1")
     environment("PYTHONIOENCODING", "utf-8")
     environment("PYTHONDONTWRITEBYTECODE", "1")
     workingDir(rootProject.projectDir)
-    commandLine("python", rootProject.file("scripts/build-windows-source-browser.py"), "--output", output.get().asFile)
+    commandLine(
+        "python",
+        rootProject.file("scripts/build-windows-source-browser.py"),
+        "--output",
+        output.get().asFile,
+        "--test-fixtures-dir",
+        sourceBrowserTestFixtures.get().asFile,
+    )
 }
 val readerMinizAppResources = layout.buildDirectory.dir("generated/reader-miniz-appResources")
 val buildWindowsReaderMiniz = tasks.register<Exec>("buildWindowsReaderMiniz") {
@@ -371,6 +382,7 @@ tasks.register<Test>("nativeWindowTest") {
             "mihon.sourceBrowser.resources.dir",
             sourceBrowserAppResources.get().dir("windows").asFile.absolutePath,
         )
+        systemProperty("mihon.sourceBrowser.testFixtures.dir", sourceBrowserTestFixtures.get().asFile.absolutePath)
     }
     testClassesDirs = jvmTestTask.get().testClassesDirs
     classpath = jvmTestTask.get().classpath

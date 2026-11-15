@@ -3,11 +3,14 @@ package mihon.desktop.network
 import com.sun.jna.Library
 import com.sun.jna.Memory
 import com.sun.jna.Native
+import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.WString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -21,6 +24,8 @@ import kotlinx.serialization.json.long
 import mihon.desktop.platform.DesktopPlatformPaths
 import okhttp3.HttpUrl
 import java.io.File
+import kotlin.coroutines.CoroutineContext
+import kotlin.math.abs
 
 /** Native platform port only. It does not interpret snapshots as complete source sessions or commit them. */
 class WindowsSourceBrowserHost private constructor(
@@ -51,9 +56,88 @@ class WindowsSourceBrowserHost private constructor(
         override fun toString(): String = "NativeBrowserCookie(value=<redacted>)"
     }
 
-    suspend fun navigate(url: HttpUrl) = withContext(Dispatchers.IO) {
+    /** All seed writes finish before this navigation; other host operations cannot interleave with the batch. */
+    suspend fun navigate(url: HttpUrl, initialCookies: List<Cookie> = emptyList()) = withContext(Dispatchers.IO) {
+        val cookies = initialCookies.toList()
+        require(cookies.size <= 4096) { "Cookie count exceeds native limit" }
+        cookies.forEach { cookie ->
+            require(
+                cookie.name.isNotEmpty() && cookie.name.length <= 1024 &&
+                    cookie.name.all {
+                        it.code in 33..126 && it !in "()<>@,;:/[]?={}" && it.code != 34 && it.code != 92
+                    },
+            ) { "Invalid cookie name" }
+            require(
+                cookie.value.length <= 16_384 && cookie.value.none {
+                    it.code < 32 || it.code == 127
+                },
+            ) { "Invalid cookie value" }
+            require(
+                cookie.domain.length in 1..255 && cookie.domain.none {
+                    it.code <= 32 || it.code == 127
+                },
+            ) { "Invalid cookie domain" }
+            require(
+                cookie.path.startsWith('/') && cookie.path.length <= 4096 &&
+                    cookie.path.none { it.code < 32 || it.code == 127 },
+            ) { "Invalid cookie path" }
+            require(cookie.expiresAt == null || cookie.expiresAt >= 0) { "Invalid cookie expiry" }
+            require(cookie.sameSite in 0..2) { "Invalid SameSite" }
+            // Validate all HTTP-consumable fields before the batch's first native mutation.
+            okhttp3.Cookie.Builder().name(cookie.name).value(cookie.value)
+                .domain(cookie.domain.trimStart('.')).path(cookie.path).build()
+        }
+        require(
+            cookies.map { Triple(it.name, it.domain.trimStart('.').lowercase(), it.path) }.distinct().size ==
+                cookies.size,
+        ) { "Duplicate cookie key" }
+        seedAndNavigate(url, cookies, currentCoroutineContext())
+    }
+
+    @Synchronized
+    private fun seedAndNavigate(url: HttpUrl, cookies: List<Cookie>, context: CoroutineContext) {
+        context.ensureActive()
+        check(handle != 0L) { "Browser is closed" }
+        cookies.forEach { cookie ->
+            context.ensureActive()
+            val result = api.sb_cookie(
+                handle, WString(cookie.name), WString(cookie.value), WString(cookie.domain), WString(cookie.path),
+                cookie.expiresAt?.div(
+                    1000.0,
+                ) ?: -1.0,
+                if (cookie.secure) 1 else 0, if (cookie.httpOnly) 1 else 0, cookie.sameSite,
+            )
+            check(result == 0) { "Browser cookie write failed (code=$result); navigation was not started" }
+        }
+        if (cookies.isNotEmpty()) {
+            context.ensureActive()
+            val snapshot = readCookies()
+            val now = System.currentTimeMillis()
+            cookies.forEach { expected ->
+                val actual = snapshot.singleOrNull {
+                    it.name == expected.name &&
+                        it.domain.trimStart('.').equals(expected.domain.trimStart('.'), ignoreCase = true) &&
+                        it.path == expected.path
+                }
+                val confirmed = if (expected.expiresAt != null && expected.expiresAt <= now) {
+                    actual == null
+                } else {
+                    actual != null && actual.value == expected.value && actual.hostOnly == expected.hostOnly &&
+                        actual.secure == expected.secure && actual.httpOnly == expected.httpOnly &&
+                        actual.sameSite == expected.sameSite &&
+                        (
+                            (actual.expiresAt == null && expected.expiresAt == null) ||
+                                (
+                                    actual.expiresAt != null && expected.expiresAt != null &&
+                                        abs(actual.expiresAt - expected.expiresAt) < 1000
+                                    )
+                            )
+                }
+                check(confirmed) { "Browser did not confirm cookie write; navigation was not started" }
+            }
+        }
+        context.ensureActive()
         call(1, url.toString())
-        Unit
     }
 
     suspend fun state(): State = withContext(Dispatchers.IO) {
@@ -68,20 +152,20 @@ class WindowsSourceBrowserHost private constructor(
     }
 
     /** Enumerates this isolated profile, including HttpOnly and cookies outside the current URL's path. */
-    suspend fun cookies(): List<Cookie> = withContext(Dispatchers.IO) {
-        Json.parseToJsonElement(call(2)).jsonArray.map { entry ->
-            val cookie = entry.jsonObject
-            Cookie(
-                cookie.getValue("name").jsonPrimitive.content,
-                cookie.getValue("value").jsonPrimitive.content,
-                cookie.getValue("domain").jsonPrimitive.content,
-                cookie.getValue("path").jsonPrimitive.content,
-                cookie.getValue("expiresAt").takeUnless { it == JsonNull }?.jsonPrimitive?.long,
-                cookie.getValue("secure").jsonPrimitive.boolean,
-                cookie.getValue("httpOnly").jsonPrimitive.boolean,
-                cookie.getValue("sameSite").jsonPrimitive.int,
-            )
-        }
+    suspend fun cookies(): List<Cookie> = withContext(Dispatchers.IO) { readCookies() }
+
+    private fun readCookies(): List<Cookie> = Json.parseToJsonElement(call(2)).jsonArray.map { entry ->
+        val cookie = entry.jsonObject
+        Cookie(
+            cookie.getValue("name").jsonPrimitive.content,
+            cookie.getValue("value").jsonPrimitive.content,
+            cookie.getValue("domain").jsonPrimitive.content,
+            cookie.getValue("path").jsonPrimitive.content,
+            cookie.getValue("expiresAt").takeUnless { it == JsonNull }?.jsonPrimitive?.long,
+            cookie.getValue("secure").jsonPrimitive.boolean,
+            cookie.getValue("httpOnly").jsonPrimitive.boolean,
+            cookie.getValue("sameSite").jsonPrimitive.int,
+        )
     }
 
     /** Failed shutdown retains the handle for a retry; callbacks never borrow JVM buffers. */
@@ -154,12 +238,33 @@ class WindowsSourceBrowserHost private constructor(
                     }
                     val library = resourceDirectory?.resolve("mihon-source-browser.dll")?.canonicalFile
                     if (library?.isFile != true) return@withContext OpenResult.Unavailable(Reason.NativeMissing)
+                    val native = try {
+                        NativeLibrary.getInstance(library.absolutePath)
+                    } catch (_: LinkageError) {
+                        return@withContext OpenResult.Unavailable(Reason.NativeMissing)
+                    }
+                    val compatible = try {
+                        listOf(
+                            "sb_abi",
+                            "sb_runtime",
+                            "sb_open",
+                            "sb_call",
+                            "sb_cookie",
+                            "sb_close",
+                        ).forEach(native::getFunction)
+                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 20064
+                    } catch (_: LinkageError) {
+                        false
+                    }
+                    if (!compatible) {
+                        native.close()
+                        return@withContext OpenResult.Unavailable(Reason.AbiMismatch)
+                    }
                     val api = try {
                         Native.load(library.absolutePath, SourceBrowserNativeApi::class.java)
                     } catch (_: LinkageError) {
                         return@withContext OpenResult.Unavailable(Reason.NativeMissing)
                     }
-                    if (api.sb_abi() != 10064) return@withContext OpenResult.Unavailable(Reason.AbiMismatch)
                     val runtime = Memory(512L * Native.WCHAR_SIZE).use { buffer ->
                         if (api.sb_runtime(buffer, 512) < 0) null else buffer.getWideString(0)
                     } ?: return@withContext OpenResult.Unavailable(Reason.RuntimeMissing)
@@ -217,5 +322,16 @@ private interface SourceBrowserNativeApi : Library {
     fun sb_runtime(output: Pointer, capacity: Int): Int
     fun sb_open(profile: WString, owner: Pointer?, visible: Int): Long
     fun sb_call(handle: Long, operation: Int, input: WString, output: ByteArray, capacity: Int): Int
+    fun sb_cookie(
+        handle: Long,
+        name: WString,
+        value: WString,
+        domain: WString,
+        path: WString,
+        expires: Double,
+        secure: Int,
+        httpOnly: Int,
+        sameSite: Int,
+    ): Int
     fun sb_close(handle: Long): Int
 }
