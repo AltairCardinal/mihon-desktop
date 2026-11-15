@@ -296,6 +296,24 @@ tasks.withType<Test> {
 }
 
 val windowsReaderMinizHost = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+val sourceBrowserAppResources = layout.buildDirectory.dir("generated/source-browser")
+val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser") {
+    group = "build"
+    description = "Builds the x64 WebView2 bridge from pinned, verified SDK inputs (no implicit download)."
+    onlyIf { windowsReaderMinizHost }
+    inputs.dir(layout.projectDirectory.dir("native/windows-source-browser"))
+    inputs.file(rootProject.file("scripts/build-windows-source-browser.py"))
+    inputs.file(layout.projectDirectory.file("build/webview2-sdk/sdk.zip"))
+    val output = sourceBrowserAppResources.map { it.file("windows/mihon-source-browser.dll") }
+    outputs.file(output)
+    outputs.file(sourceBrowserAppResources.map { it.file("windows/mihon-source-browser.build.json") })
+    outputs.file(sourceBrowserAppResources.map { it.file("windows/WebView2-LICENSE.txt") })
+    environment("PYTHONUTF8", "1")
+    environment("PYTHONIOENCODING", "utf-8")
+    environment("PYTHONDONTWRITEBYTECODE", "1")
+    workingDir(rootProject.projectDir)
+    commandLine("python", rootProject.file("scripts/build-windows-source-browser.py"), "--output", output.get().asFile)
+}
 val readerMinizAppResources = layout.buildDirectory.dir("generated/reader-miniz-appResources")
 val buildWindowsReaderMiniz = tasks.register<Exec>("buildWindowsReaderMiniz") {
     group = "build"
@@ -347,6 +365,13 @@ tasks.register<Test>("nativeWindowTest") {
     group = "verification"
     description = "Runs explicitly selected native window integration tests on a graphical desktop."
     dependsOn(tasks.named("jvmTestClasses"))
+    if (windowsReaderMinizHost && providers.gradleProperty("includeSourceBrowserNative").orNull == "true") {
+        dependsOn(buildWindowsSourceBrowser)
+        systemProperty(
+            "mihon.sourceBrowser.resources.dir",
+            sourceBrowserAppResources.get().dir("windows").asFile.absolutePath,
+        )
+    }
     testClassesDirs = jvmTestTask.get().testClassesDirs
     classpath = jvmTestTask.get().classpath
     systemProperty("java.awt.headless", "false")

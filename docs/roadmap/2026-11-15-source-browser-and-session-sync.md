@@ -1,10 +1,10 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**计划已编写，所有实现任务尚未开始**。
+日期：2026-11-15。状态：**SB-01 原生 HTTP 闭环子集已实现并定向验证；完整 SB-01 尚未完成**。
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
-`active-task: SB-01`（下一实施入口，NOT_STARTED；本文不启动产品实现）。
+`active-task: SB-01`（IN_PROGRESS；剩余验收未完成，不推进 SB-02）。
 
 设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
 
@@ -219,8 +219,27 @@ Android app的具体变体按当前指南/任务实际配置选择；native测�
 - [ ] 两端并发不同账号/显式退出/离线设备重连 → 出现可操作冲突或撤销，旧会话不自动恢复。
 - [ ] 关闭应用内网页 → 不残留本任务拥有的窗口/事件/任务；未打开网页时普通启动和阅读无网页进程。
 
-## 6. 实施证据登记（尚无）
+## 6. 实施证据登记
 
 每个已完成任务在此追加一条：`任务ID | 基线+差异 | 有效红测原因 | focused命令与实际结果/零跳过或原因 | 平台/原生边界 | 独审问题与关闭 | 实现commit | 剩余风险`。原始日志留在已有测试输出/忽略的coordinator目录，文档记录可复核路径；不逐任务复制大型日志。
 
-本轮仅编写两份文档，未运行任何产品构建/测试、未下载引擎、未启动应用、未接触用户账号。前期56项测试不计入本roadmap新能力完成证据。文档检查与提交在本轮完成报告列出，所有实现checkbox保持未勾选。
+最初规划轮次仅编写两份文档；前期 56 项测试仍不计入新能力完成证据。下述为后续实施轮次的实际结果，未接触用户账号，所有实现 checkbox 仍未勾选。
+
+### SB-01 — 2026-11-15 原生 HTTP 闭环子集（未完成整项）
+
+- 基线：独立 worktree `D:/Codex/worktrees/mihon-source-session-20261115`，HEAD `ee4a865aba871fe5fe6443c1452a6060fc407a75`。新增 Windows x64 C ABI/STA bridge、现有 JNA 消费的 `WindowsSourceBrowserHost`、显式 opt-in 的 native 测试构建和维护说明；未改共享 Cookie 实现、同步、页面入口或默认打包。
+- 工具及来源：MSVC `14.44.35207`、Windows SDK `10.0.26100.0`、本机 Evergreen Runtime `157.0.4341.46`；SDK `Microsoft.Web.WebView2 1.0.3537.50` 从官方 NuGet 下载，nupkg SHA-256 `5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa`。只准备 SDK，未安装/下载 Runtime。DLL 的来源、架构、ABI、源码和产物摘要位于同目录 `mihon-source-browser.build.json`；产物是忽略目录内的验证材料，不是用户体验包。
+- 有效红测：`sb01-red-20261115`，真实 `DesktopCookieJar`/OkHttp 同一 Request 先得到 401，现有 unavailable opener 没有回传会话，最终期望 200 实得 401；XML 为 1 项失败、0 跳过，非构建或 missing class 失败。
+- 真实绿测：本地 HTTP 表单 POST → 302 → native CookieManager 全 profile 枚举 → 受控夹具拥有的完整集合 → 既有 `DesktopAuthenticatedSessionCommitter` → 同一 Request 200。断言 HttpOnly、hostOnly、`/api` 与 `/other` 两个 path、session expiry 为 null、持久 Cookie expiry。测试中的 ticket 拼接只消费此受控完整集合，不是通用 Cookie reconcile 或真实用户入口接线。
+- 生命周期补测曾失败：`sb01-lifecycle-20261115` 的 HTTP 用例通过，但重复开关后 Chromium 文件仍被占用，JUnit 无法删除隔离 profile；另取消时关闭的 dispatcher 返回阶段被误判为 cleanup 失败。修正为释放 COM 后等待实际 WebView BrowserProcessId 对应的稳定进程句柄退出，再释放 profile 锁；校验 PID/创建时间，失败保留 cleanup-pending owner。关闭用外层 NonCancellable/内层 IO，初始化取消继续传播。保留首次失败日志，不以无故障结果猜测原因。
+- 独审反馈已纳入本子集：事件 weak owner 与 token 解绑、有界宿主命令队列/停止门禁、STA/回调异常收口、初始化失败及取消后的可重试 owner、JNA 不在 EDT 等待、精确 DLL/ABI 检查、SDK opt-in 和单独资源 property。主代理已独立核对关键 native/JNA/构建路径、最终 XML 与格式日志，本子集首轮审查问题已关闭；本条证据随实现提交保存（可用本节 Git blame 定位）。完整 SB-01 验收仍未通过。
+- 最终 focused 命令（协调器 key `sb01-final-focused-20261115`）：
+
+  ```powershell
+  python scripts/gradle-coordinator.py run --key sb01-final-focused-20261115 -- .\gradlew.bat :app-desktop:nativeWindowTest --tests mihon.desktop.network.WindowsSourceBrowserNativeTest -PincludeSourceBrowserNative=true :app-desktop:jvmTest --tests mihon.desktop.network.DesktopBrowserLoginAdapterTest --offline --no-parallel --max-workers=2 --console=plain
+  ```
+
+  `BUILD SUCCESSFUL in 20s`；本轮 XML：原生 4 项、既有 adapter 6 项，均 0 失败/错误/跳过。覆盖 DLL 缺失、无效 owner 初始化失败、profile 排他与实例隔离、初始化取消、重复关闭、重开，以及 HTTP 闭环。未运行完整模块/全量、正式构建或 preview。日志在 `.gradle-coordinator/`，XML 在 `app-desktop/build/test-results/{nativeWindowTest,jvmTest}/`。Kotlin/Gradle 三个改动文件使用缓存的项目 ktlint `1.8.0` 定向格式化；未扩大 lint 到无关文件。
+- 剩余 SB-01：HTTPS/Secure、父域 Cookie、Cookie 写入、缺 Runtime 的真实环境、真实站点、代理/网络策略、pane 与 owned HWND 比较、返回/焦点/中文输入/DPI/弹窗，以及设计 §13 的十次开关和完整资源指标验收均 **NOT_RUN**；测试前须另固定同机噪声/阈值。当前 owned HWND 仅为候选，未冻结宿主形态。适配器仅由测试宿主消费，不声称图源/作品用户入口已完成；后续默认打包须显式准备固定 SDK 并纳入统一资源目录。详细维护边界见 [native README](../../app-desktop/native/windows-source-browser/README.md)。
+
+- 内聚性说明：本次超过 400 行，均围绕同一 Windows native port 的 ABI/STA、JNA adapter、构建来源与真实 HTTP/生命周期测试；不拆开不可独立编译验证的接线，不扩大到页面或共享会话机制。

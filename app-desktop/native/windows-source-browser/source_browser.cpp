@@ -1,0 +1,305 @@
+#define NOMINMAX
+#include <windows.h>
+#include <wrl.h>
+#include <WebView2.h>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <deque>
+#include <future>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <stdexcept>
+
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
+using namespace std::chrono_literals;
+using Reply = std::shared_ptr<std::promise<std::string>>;
+struct Host {
+    std::atomic<DWORD> threadId{0};
+    HWND window = nullptr;
+    HANDLE profileLock = INVALID_HANDLE_VALUE;
+    HANDLE browserProcess = nullptr;
+    bool shutdownVerified = true;
+    FILETIME startedAt{};
+    ComPtr<ICoreWebView2Environment> environment;
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> web;
+    ComPtr<ICoreWebView2CookieManager> cookies;
+    HRESULT error = E_PENDING;
+    unsigned pending = 1;
+    unsigned navigations = 0;
+    bool stopping = false;
+    bool returnRequested = false;
+    std::mutex queueMutex;
+    std::deque<std::function<void()>> queue;
+    bool accepting = true;
+    EventRegistrationToken navigationToken{}, acceleratorToken{};
+    std::promise<void> exited;
+    std::shared_future<void> exit = exited.get_future().share();
+    void finishPending() { --pending; if (stopping && pending == 0) PostQuitMessage(0); }
+};
+static std::mutex registryMutex;
+static std::map<unsigned long long, std::shared_ptr<Host>> registry;
+static std::atomic<unsigned long long> nextId{1};
+static constexpr UINT dispatchMessage = WM_APP + 71;
+
+static std::string utf8(const wchar_t* value) {
+    if (!value) return {};
+    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, nullptr, 0, nullptr, nullptr);
+    if (!size) throw std::runtime_error("Invalid UTF-16");
+    std::string result(size, '\0');
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, result.data(), size, nullptr, nullptr);
+    result.pop_back(); return result;
+}
+static std::string quote(const std::string& value) {
+    std::string out = "\"";
+    const char* digits = "0123456789abcdef";
+    for (unsigned char c : value) {
+        if (c == '\\' || c == '"') { out += '\\'; out += c; }
+        else if (c < 32) { out += "\\u00"; out += digits[c >> 4]; out += digits[c & 15]; }
+        else out += c;
+    }
+    return out + "\"";
+}
+static void checked(HRESULT result) { if (FAILED(result)) throw std::runtime_error("Native operation failed"); }
+static std::string cookieJson(ICoreWebView2Cookie* cookie) {
+    LPWSTR name = nullptr, value = nullptr, domain = nullptr, path = nullptr;
+    auto release = [&] { CoTaskMemFree(name); CoTaskMemFree(value); CoTaskMemFree(domain); CoTaskMemFree(path); };
+    try {
+        checked(cookie->get_Name(&name)); checked(cookie->get_Value(&value));
+        checked(cookie->get_Domain(&domain)); checked(cookie->get_Path(&path));
+        BOOL secure, httpOnly, session; double expiry; COREWEBVIEW2_COOKIE_SAME_SITE_KIND sameSite;
+        checked(cookie->get_IsSecure(&secure)); checked(cookie->get_IsHttpOnly(&httpOnly));
+        checked(cookie->get_IsSession(&session)); checked(cookie->get_Expires(&expiry));
+        checked(cookie->get_SameSite(&sameSite));
+        std::string result = "{\"name\":" + quote(utf8(name)) + ",\"value\":" + quote(utf8(value)) +
+            ",\"domain\":" + quote(utf8(domain)) + ",\"path\":" + quote(utf8(path)) +
+            ",\"secure\":" + (secure ? "true" : "false") + ",\"httpOnly\":" + (httpOnly ? "true" : "false") +
+            ",\"expiresAt\":" + (session ? "null" : std::to_string(static_cast<long long>(expiry * 1000))) +
+            ",\"sameSite\":" + std::to_string(sameSite) + "}";
+        release(); return result;
+    } catch (...) { release(); throw; }
+}
+static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
+    auto host = reinterpret_cast<Host*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        host = static_cast<Host*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(host));
+    }
+    if (host && message == WM_SIZE && host->controller) {
+        RECT bounds; GetClientRect(hwnd, &bounds); host->controller->put_Bounds(bounds); return 0;
+    }
+    if (host && message == WM_CLOSE) { host->returnRequested = true; return 0; }
+    return DefWindowProcW(hwnd, message, w, l);
+}
+static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner, bool visible,
+                    std::shared_ptr<std::promise<void>> started) {
+    GetSystemTimeAsFileTime(&host->startedAt);
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    host->threadId = GetCurrentThreadId();
+    MSG message; PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE); started->set_value();
+    try { if (SUCCEEDED(initialized)) {
+        WNDCLASSW klass{}; klass.lpfnWndProc = windowProc; klass.hInstance = GetModuleHandleW(nullptr);
+        klass.lpszClassName = L"MihonSourceBrowserV1"; klass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        RegisterClassW(&klass);
+        host->window = CreateWindowExW(0, klass.lpszClassName, L"Mihon — 图源网页", WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT, CW_USEDEFAULT, 960, 720, owner, nullptr, klass.hInstance, host.get());
+        if (host->window) {
+            if (visible) ShowWindow(host->window, SW_SHOWNOACTIVATE);
+            auto hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), nullptr,
+                Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                [host, profile](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
+                    try {
+                    host->error = result;
+                    if (FAILED(result)) { host->finishPending(); return S_OK; }
+                    host->environment = environment;
+                    ComPtr<ICoreWebView2Environment7> environment7;
+                    LPWSTR actual = nullptr;
+                    if (FAILED(environment->QueryInterface(IID_PPV_ARGS(&environment7))) ||
+                        FAILED(environment7->get_UserDataFolder(&actual)) || !actual ||
+                        _wcsicmp(actual, profile.c_str()) != 0) {
+                        CoTaskMemFree(actual); host->error = E_ACCESSDENIED; host->finishPending(); return S_OK;
+                    }
+                    CoTaskMemFree(actual);
+                    HRESULT create = environment->CreateCoreWebView2Controller(host->window,
+                        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                        [host](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+                            try {
+                            host->error = result;
+                            if (SUCCEEDED(result)) {
+                                host->controller = controller; controller->get_CoreWebView2(&host->web);
+                                if (!host->browserProcess && host->web) {
+                                    UINT32 pid = 0; host->web->get_BrowserProcessId(&pid);
+                                    host->shutdownVerified = false;
+                                    host->browserProcess = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                                    if (!host->browserProcess) {
+                                        host->error = HRESULT_FROM_WIN32(GetLastError()); host->finishPending(); return S_OK;
+                                    }
+                                    FILETIME creation, exitTime, kernel, user;
+                                    if (!GetProcessTimes(host->browserProcess, &creation, &exitTime, &kernel, &user) ||
+                                        GetProcessId(host->browserProcess) != pid || CompareFileTime(&creation, &host->startedAt) < 0) {
+                                        CloseHandle(host->browserProcess); host->browserProcess = nullptr;
+                                        host->error = E_ACCESSDENIED; host->finishPending(); return S_OK;
+                                    }
+                                }
+                                if (host->stopping) { host->finishPending(); return S_OK; }
+                                ComPtr<ICoreWebView2_2> web2;
+                                host->error = host->web.As(&web2);
+                                if (web2) host->error = web2->get_CookieManager(&host->cookies);
+                                RECT bounds; GetClientRect(host->window, &bounds); controller->put_Bounds(bounds);
+                                host->web->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                                        auto host = weak.lock(); if (!host) return S_OK;
+                                        BOOL success; args->get_IsSuccess(&success);
+                                        if (success) ++host->navigations; return S_OK;
+                                    }).Get(), &host->navigationToken);
+                                controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                                        auto host = weak.lock(); if (!host) return S_OK;
+                                        UINT key; COREWEBVIEW2_KEY_EVENT_KIND kind; args->get_VirtualKey(&key); args->get_KeyEventKind(&kind);
+                                        if (key == VK_ESCAPE && kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) {
+                                            host->returnRequested = true; args->put_Handled(TRUE);
+                                        }
+                                        return S_OK;
+                                    }).Get(), &host->acceleratorToken);
+                            }
+                            host->finishPending(); return S_OK;
+                            } catch (...) { host->error = E_FAIL; host->finishPending(); return S_OK; }
+                        }).Get());
+                    if (FAILED(create)) { host->error = create; host->finishPending(); }
+                    return S_OK;
+                    } catch (...) { host->error = E_FAIL; host->finishPending(); return S_OK; }
+                }).Get());
+            if (FAILED(hr)) { host->error = hr; host->finishPending(); }
+        } else { host->error = HRESULT_FROM_WIN32(GetLastError()); host->finishPending(); }
+        while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+            if (message.message == dispatchMessage) {
+                for (;;) {
+                    std::function<void()> action;
+                    { std::lock_guard<std::mutex> lock(host->queueMutex);
+                      if (host->queue.empty()) break;
+                      action = std::move(host->queue.front()); host->queue.pop_front(); }
+                    action();
+                }
+            } else { TranslateMessage(&message); DispatchMessageW(&message); }
+        }
+    } else host->error = initialized;
+    } catch (...) { host->error = E_FAIL; }
+    { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; host->queue.clear(); }
+        if (host->web) host->web->remove_NavigationCompleted(host->navigationToken);
+        if (host->controller) { host->controller->remove_AcceleratorKeyPressed(host->acceleratorToken); host->controller->Close(); }
+        host->cookies.Reset(); host->web.Reset(); host->controller.Reset(); host->environment.Reset();
+        if (host->window) { DestroyWindow(host->window); host->window = nullptr; }
+        if (SUCCEEDED(initialized)) CoUninitialize();
+    if (host->browserProcess && WaitForSingleObject(host->browserProcess, INFINITE) == WAIT_OBJECT_0) {
+        host->shutdownVerified = true; CloseHandle(host->browserProcess); host->browserProcess = nullptr;
+    }
+    if (host->shutdownVerified) { CloseHandle(host->profileLock); host->profileLock = INVALID_HANDLE_VALUE; }
+    host->exited.set_value();
+}
+static std::shared_ptr<Host> findHost(unsigned long long id) {
+    std::lock_guard<std::mutex> lock(registryMutex);
+    auto entry = registry.find(id); return entry == registry.end() ? nullptr : entry->second;
+}
+static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
+    std::lock_guard<std::mutex> lock(host->queueMutex);
+    if (!host->accepting || host->queue.size() >= 256) return false;
+    host->queue.push_back(std::move(action));
+    if (!PostThreadMessageW(host->threadId, dispatchMessage, 0, 0)) { host->queue.pop_back(); return false; }
+    return true;
+}
+extern "C" __declspec(dllexport) int sb_abi() noexcept { return 10064; }
+extern "C" __declspec(dllexport) int sb_runtime(wchar_t* buffer, int capacity) noexcept {
+    LPWSTR version = nullptr; HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(nullptr, &version);
+    if (FAILED(hr) || !version) return -1;
+    int length = static_cast<int>(wcslen(version)) + 1;
+    if (capacity >= length) wcscpy_s(buffer, capacity, version);
+    CoTaskMemFree(version); return capacity >= length ? length : -2;
+}
+extern "C" __declspec(dllexport) unsigned long long sb_open(const wchar_t* profile, void* owner, int visible) noexcept {
+    try {
+        if (!profile || !*profile) return 0;
+        auto host = std::make_shared<Host>();
+        host->profileLock = CreateFileW((std::wstring(profile) + L"\\.mihon-browser.lock").c_str(),
+            GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (host->profileLock == INVALID_HANDLE_VALUE) return 0;
+        auto started = std::make_shared<std::promise<void>>(); auto ready = started->get_future();
+        const auto id = nextId.fetch_add(1);
+        { std::lock_guard<std::mutex> lock(registryMutex); registry[id] = host; }
+        try {
+            std::thread(runHost, host, std::wstring(profile), static_cast<HWND>(owner), visible != 0, started).detach();
+        } catch (...) {
+            CloseHandle(host->profileLock); std::lock_guard<std::mutex> lock(registryMutex); registry.erase(id); return 0;
+        }
+        ready.wait_for(5s); return id;
+    } catch (...) { return 0; }
+}
+extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operation, const wchar_t* input,
+                                            char* output, int capacity) noexcept {
+    try {
+        auto host = findHost(id); if (!host) return -1;
+        auto reply = std::make_shared<std::promise<std::string>>(); auto result = reply->get_future();
+        std::wstring text = input ? input : L"";
+        if (!post(host, [host, reply, operation, text] {
+            try {
+                if (host->stopping) { reply->set_value("!closed"); return; }
+                if (operation == 3) {
+                    UINT32 pid = 0; if (host->web) host->web->get_BrowserProcessId(&pid);
+                    reply->set_value("{\"ready\":" + std::string(host->cookies ? "true" : "false") +
+                        ",\"error\":" + std::to_string(host->error) + ",\"navigations\":" + std::to_string(host->navigations) +
+                        ",\"returnRequested\":" + (host->returnRequested ? "true" : "false") +
+                        ",\"browserPid\":" + std::to_string(pid) + "}"); return;
+                }
+                if (!host->cookies) { reply->set_value("!unavailable"); return; }
+                if (operation == 1) { checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return; }
+                if (operation == 2) {
+                    ++host->pending;
+                    HRESULT hr = host->cookies->GetCookies(nullptr, Callback<ICoreWebView2GetCookiesCompletedHandler>(
+                        [host, reply](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+                            try {
+                                checked(hr); UINT count; checked(list->get_Count(&count));
+                                if (count > 4096) throw std::runtime_error("Cookie limit");
+                                std::string json = "[";
+                                for (UINT i = 0; i < count; ++i) {
+                                    ComPtr<ICoreWebView2Cookie> cookie; checked(list->GetValueAtIndex(i, &cookie));
+                                    if (i) json += ','; json += cookieJson(cookie.Get());
+                                }
+                                reply->set_value(json + "]");
+                            } catch (...) { reply->set_value("!cookies"); }
+                            host->finishPending(); return S_OK;
+                        }).Get());
+                    if (FAILED(hr)) { host->finishPending(); reply->set_value("!cookies"); }
+                    return;
+                }
+                reply->set_value("!operation");
+            } catch (...) { reply->set_value("!native"); }
+        })) return -2;
+        if (result.wait_for(30s) != std::future_status::ready) return -3;
+        auto value = result.get();
+        if (!value.empty() && value[0] == '!') return -4;
+        if (value.size() + 1 > static_cast<size_t>(capacity)) return -5;
+        memcpy(output, value.c_str(), value.size() + 1); return static_cast<int>(value.size());
+    } catch (...) { return -6; }
+}
+extern "C" __declspec(dllexport) int sb_close(unsigned long long id) noexcept {
+    try {
+        auto host = findHost(id); if (!host) return 0;
+        if (host->exit.wait_for(0s) != std::future_status::ready) {
+            post(host, [host] {
+                { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; }
+                host->stopping = true; if (host->pending == 0) PostQuitMessage(0);
+            });
+            if (host->exit.wait_for(30s) != std::future_status::ready) return -2;
+        }
+        if (!host->shutdownVerified) {
+            if (!host->browserProcess || WaitForSingleObject(host->browserProcess, 0) != WAIT_OBJECT_0) return -4;
+            host->shutdownVerified = true; CloseHandle(host->browserProcess); host->browserProcess = nullptr;
+            CloseHandle(host->profileLock); host->profileLock = INVALID_HANDLE_VALUE;
+        }
+        std::lock_guard<std::mutex> lock(registryMutex); registry.erase(id); return 0;
+    } catch (...) { return -3; }
+}
