@@ -30,7 +30,7 @@ import kotlin.math.abs
 /** Native platform port only. It does not interpret snapshots as complete source sessions or commit them. */
 class WindowsSourceBrowserHost private constructor(
     private val api: SourceBrowserNativeApi,
-    private var handle: Long,
+    @Volatile private var handle: Long,
     val profileDirectory: File,
     val runtimeVersion: String,
 ) {
@@ -54,6 +54,33 @@ class WindowsSourceBrowserHost private constructor(
             context.ensureActive()
             check(handle != 0L) { "Browser is closed" }
             val result = api.sb_focus(handle, reason.nativeValue)
+            check(result >= 0) { "Browser focus request failed" }
+            result == 1
+        }
+    }
+
+    /** Short native-only update: safe for EDT, never takes the host's blocking operation monitor. */
+    fun grantFocusIntent(parent: Pointer): Long {
+        val current = handle
+        return if (current == 0L) 0L else api.sb_focus_intent(current, parent, 1)
+    }
+
+    /** Invalidates queued handoffs before the EDT callback returns, without waiting for the STA. */
+    fun revokeFocusIntent(parent: Pointer) {
+        val current = handle
+        if (current != 0L) api.sb_focus_intent(current, parent, 0)
+    }
+
+    suspend fun requestFocusIntent(
+        parent: Pointer,
+        token: Long,
+        reason: FocusReason = FocusReason.PROGRAMMATIC,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            context.ensureActive()
+            check(handle != 0L) { "Browser is closed" }
+            val result = api.sb_focus_with_intent(handle, parent, token, reason.nativeValue)
             check(result >= 0) { "Browser focus request failed" }
             result == 1
         }
@@ -280,9 +307,11 @@ class WindowsSourceBrowserHost private constructor(
                             "sb_cookie",
                             "sb_attach",
                             "sb_focus",
+                            "sb_focus_intent",
+                            "sb_focus_with_intent",
                             "sb_close",
                         ).forEach(native::getFunction)
-                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 30064
+                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 40064
                     } catch (_: LinkageError) {
                         false
                     }
@@ -366,4 +395,6 @@ private interface SourceBrowserNativeApi : Library {
     fun sb_close(handle: Long): Int
     fun sb_attach(handle: Long, parent: Pointer): Int
     fun sb_focus(handle: Long, reason: Int): Int
+    fun sb_focus_intent(handle: Long, parent: Pointer, active: Int): Long
+    fun sb_focus_with_intent(handle: Long, parent: Pointer, token: Long, reason: Int): Int
 }

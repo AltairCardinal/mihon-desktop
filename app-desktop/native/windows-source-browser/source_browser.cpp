@@ -47,6 +47,12 @@ struct Host {
     std::mutex queueMutex;
     std::deque<std::function<void()>> queue;
     bool accepting = true;
+    std::mutex focusIntentMutex;
+    bool focusIntentsOpen = true;
+    HWND focusIntentParent = nullptr;
+    HWND focusAttachedParent = nullptr;
+    unsigned long long focusIntentGeneration = 0;
+    unsigned long long focusIntentToken = 0;
     EventRegistrationToken navigationToken{}, acceleratorToken{}, focusExitToken{};
     EventRegistrationToken dialogOpeningToken{}, dialogClosedToken{};
     std::promise<void> exited;
@@ -58,6 +64,20 @@ static std::map<unsigned long long, std::shared_ptr<Host>> registry;
 static std::atomic<unsigned long long> nextId{1};
 static constexpr UINT dispatchMessage = WM_APP + 71;
 static int bridgeModuleAnchor;
+
+// This lock protects only small native-owned values. Never hold it over COM,
+// posting/waiting, or a callback into the JVM/EDT.
+static void invalidateFocusIntent(const std::shared_ptr<Host>& host, bool close = false, bool unbind = false) {
+    std::lock_guard<std::mutex> lock(host->focusIntentMutex);
+    host->focusIntentToken = 0; host->focusIntentParent = nullptr;
+    if (close) host->focusIntentsOpen = false;
+    if (close || unbind) host->focusAttachedParent = nullptr;
+}
+static bool matchesFocusIntent(const std::shared_ptr<Host>& host, HWND parent, unsigned long long token) {
+    std::lock_guard<std::mutex> lock(host->focusIntentMutex);
+    return token && host->focusIntentsOpen && host->focusIntentToken == token &&
+        host->focusIntentParent == parent && host->focusAttachedParent == parent;
+}
 
 // Window classes and detached STA epilogues outlive an individual JNA wrapper.
 // Pin only this small bridge, once per actual module, before publishing native callbacks.
@@ -284,6 +304,7 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
         }
     } else host->error = initialized;
     } catch (...) { host->error = E_FAIL; }
+    invalidateFocusIntent(host, true);
     { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; host->queue.clear(); }
         if (host->web) host->web->remove_NavigationCompleted(host->navigationToken);
         if (host->dialogOpeningReceiver) host->dialogOpeningReceiver->remove_DevToolsProtocolEventReceived(host->dialogOpeningToken);
@@ -315,7 +336,7 @@ static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
     if (!PostThreadMessageW(host->threadId, dispatchMessage, 0, 0)) { host->queue.pop_back(); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) int sb_abi() noexcept { return 30064; }
+extern "C" __declspec(dllexport) int sb_abi() noexcept { return 40064; }
 extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* target) noexcept {
     try {
         auto host = findHost(id); if (!host) return -1;
@@ -326,33 +347,49 @@ extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* targ
                 DWORD pid = 0; RECT client{}; HWND actual = nullptr;
                 GetWindowThreadProcessId(parent, &pid);
                 if (host->stopping || !host->controller || !IsWindow(parent) || pid != GetCurrentProcessId() ||
-                    !GetClientRect(parent, &client)) { reply->set_value(-1); return; }
+                    !GetClientRect(parent, &client)) { invalidateFocusIntent(host); reply->set_value(-1); return; }
                 checked(host->controller->get_ParentWindow(&actual));
-                if (actual != parent) checked(host->controller->put_ParentWindow(parent));
+                if (actual != parent) {
+                    // A grant cannot bind to a half-completed/failed reparent.
+                    invalidateFocusIntent(host, false, true);
+                    checked(host->controller->put_ParentWindow(parent));
+                }
                 checked(host->controller->put_Bounds(client));
                 checked(host->controller->put_IsVisible(IsWindowVisible(parent) && !IsIconic(GetAncestor(parent, GA_ROOT))));
                 checked(host->controller->NotifyParentWindowPositionChanged());
+                { std::lock_guard<std::mutex> lock(host->focusIntentMutex);
+                  if (host->focusAttachedParent != parent) {
+                      host->focusIntentToken = 0; host->focusIntentParent = nullptr;
+                  }
+                  host->focusAttachedParent = parent; }
                 reply->set_value(0);
-            } catch (...) { reply->set_value(-4); }
+            } catch (...) { invalidateFocusIntent(host, false, true); reply->set_value(-4); }
         })) return -2;
         if (result.wait_for(30s) != std::future_status::ready) return -3;
         return result.get();
     } catch (...) { return -6; }
 }
-extern "C" __declspec(dllexport) int sb_focus(unsigned long long id, int reason) noexcept {
+static int requestFocus(unsigned long long id, int reason, HWND requestedParent, unsigned long long token, bool withIntent) noexcept {
     try {
         auto host = findHost(id); if (!host || reason < 0 || reason > 2) return -1;
         auto reply = std::make_shared<std::promise<int>>(); auto result = reply->get_future();
-        if (!post(host, [host, reply, reason] {
+        if (!post(host, [host, reply, reason, requestedParent, token, withIntent] {
             try {
+                // Check before OS guards, so a hidden peer cannot mask an expired ticket.
+                if (withIntent && !matchesFocusIntent(host, requestedParent, token)) { reply->set_value(2); return; }
                 if (host->stopping || !host->controller) { reply->set_value(-1); return; }
                 HWND parent = nullptr; checked(host->controller->get_ParentWindow(&parent));
+                if (withIntent && parent != requestedParent) { reply->set_value(2); return; }
                 DWORD pid = 0; const DWORD thread = GetWindowThreadProcessId(parent, &pid);
                 GUITHREADINFO info{}; info.cbSize = sizeof(info);
                 const auto root = GetAncestor(parent, GA_ROOT);
                 if (!IsWindow(parent) || pid != GetCurrentProcessId() || !IsWindowVisible(parent) || !IsWindowEnabled(parent) ||
                     !root || IsIconic(root) || GetForegroundWindow() != root || !GetGUIThreadInfo(thread, &info) ||
-                    (info.hwndFocus != parent && !IsChild(parent, info.hwndFocus))) { reply->set_value(0); return; }
+                    (info.hwndFocus != parent && !IsChild(parent, info.hwndFocus) &&
+                        !(withIntent && info.hwndFocus == root))) { reply->set_value(0); return; }
+                // Linearization point: revokes before this check reject the handoff.
+                // After admission commits, a later revoke cannot retract the following COM call.
+                if (withIntent && !matchesFocusIntent(host, parent, token)) { reply->set_value(2); return; }
                 checked(host->controller->MoveFocus(static_cast<COREWEBVIEW2_MOVE_FOCUS_REASON>(reason)));
                 reply->set_value(1);
             } catch (...) { reply->set_value(-4); }
@@ -360,6 +397,27 @@ extern "C" __declspec(dllexport) int sb_focus(unsigned long long id, int reason)
         if (result.wait_for(30s) != std::future_status::ready) return -3;
         return result.get();
     } catch (...) { return -6; }
+}
+extern "C" __declspec(dllexport) int sb_focus(unsigned long long id, int reason) noexcept {
+    return requestFocus(id, reason, nullptr, 0, false);
+}
+extern "C" __declspec(dllexport) unsigned long long sb_focus_intent(unsigned long long id, void* target, int active) noexcept {
+    try {
+        auto host = findHost(id); if (!host || (active != 0 && active != 1)) return 0;
+        const auto parent = static_cast<HWND>(target);
+        std::lock_guard<std::mutex> lock(host->focusIntentMutex);
+        if (!active) { if (host->focusIntentParent == parent) host->focusIntentToken = 0; return 0; }
+        if (!host->focusIntentsOpen || !parent || host->focusAttachedParent != parent) return 0;
+        if (++host->focusIntentGeneration == 0) {
+            host->focusIntentsOpen = false; host->focusIntentToken = 0; host->focusIntentParent = nullptr; return 0;
+        }
+        host->focusIntentParent = parent;
+        host->focusIntentToken = host->focusIntentGeneration;
+        return host->focusIntentToken;
+    } catch (...) { return 0; }
+}
+extern "C" __declspec(dllexport) int sb_focus_with_intent(unsigned long long id, void* parent, unsigned long long token, int reason) noexcept {
+    return requestFocus(id, reason, static_cast<HWND>(parent), token, true);
 }
 extern "C" __declspec(dllexport) int sb_runtime(wchar_t* buffer, int capacity) noexcept {
     LPWSTR version = nullptr; HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(nullptr, &version);
@@ -464,6 +522,8 @@ extern "C" __declspec(dllexport) int sb_cookie(unsigned long long id, const wcha
 extern "C" __declspec(dllexport) int sb_close(unsigned long long id) noexcept {
     try {
         auto host = findHost(id); if (!host) return 0;
+        // Synchronous and independent of the STA queue: no new grants after close begins.
+        invalidateFocusIntent(host, true);
         if (host->exit.wait_for(0s) != std::future_status::ready) {
             post(host, [host] {
                 { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; }

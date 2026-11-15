@@ -24,12 +24,15 @@ import okhttp3.HttpUrl
 import java.awt.BorderLayout
 import java.awt.Canvas
 import java.awt.EventQueue
+import java.awt.Window
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.HierarchyBoundsAdapter
 import java.awt.event.HierarchyEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JPanel
@@ -66,7 +69,16 @@ class WindowsSourceBrowserSession private constructor(
     private val returnGate = AtomicBoolean()
     private val syncGate = AtomicBoolean()
     private val syncDirty = AtomicBoolean()
-    private var host: WindowsSourceBrowserHost? = null
+
+    @Volatile private var host: WindowsSourceBrowserHost? = null
+
+    private data class CanvasAttachment(
+        val canvas: BrowserCanvasPeer,
+        val host: WindowsSourceBrowserHost,
+        val parent: com.sun.jna.Pointer,
+    )
+
+    @Volatile private var focusAttachment: CanvasAttachment? = null
 
     @Volatile private var peer: BrowserCanvasPeer? = null
 
@@ -118,7 +130,7 @@ class WindowsSourceBrowserSession private constructor(
                         while (current.state().navigations == 0) delay(25)
                     }
                     mutableState.value = State(Phase.Ready)
-                    if (browserEdt { canvas.isFocusOwner }) current.requestFocus()
+                    browserEdt { requestCanvasFocus(canvas, WindowsSourceBrowserHost.FocusReason.PROGRAMMATIC) }
                     monitor = scope.launch {
                         try {
                             while (true) {
@@ -165,6 +177,7 @@ class WindowsSourceBrowserSession private constructor(
             if (!returnGate.compareAndSet(false, true)) return
             CompletableDeferred<Unit>().also { closeAttempt = it }
         }
+        revokeFocusIntent()
         opening?.cancel()
         scope.launch {
             try {
@@ -200,6 +213,7 @@ class WindowsSourceBrowserSession private constructor(
         try {
             host?.close()
             host = null
+            focusAttachment = null
             monitor?.cancel()
             mutableState.value = State(Phase.Closed)
             closed.complete(Unit)
@@ -246,6 +260,7 @@ class WindowsSourceBrowserSession private constructor(
         if (canvas != null && SwingUtilities.getWindowAncestor(canvas)?.isActive == true &&
             mutableState.value.phase == Phase.Ready && !returnGate.get()
         ) {
+            revokeFocusIntent(canvas)
             if (direction == 2) canvas.transferFocusBackward() else canvas.transferFocus()
             action()
             true
@@ -259,20 +274,44 @@ class WindowsSourceBrowserSession private constructor(
             check(canvas.isDisplayable) { "Browser Canvas peer is no longer displayable" }
             Native.getComponentPointer(canvas)
         }
-        host?.attachTo(parent)
+        val current = host ?: return
+        current.attachTo(parent)
+        focusAttachment = CanvasAttachment(canvas, current, parent)
     }
 
-    private fun focusGained(event: FocusEvent) {
+    private fun focusGained(canvas: BrowserCanvasPeer, event: FocusEvent) {
         val reason = when (event.cause) {
             FocusEvent.Cause.TRAVERSAL_FORWARD -> WindowsSourceBrowserHost.FocusReason.NEXT
             FocusEvent.Cause.TRAVERSAL_BACKWARD -> WindowsSourceBrowserHost.FocusReason.PREVIOUS
             else -> WindowsSourceBrowserHost.FocusReason.PROGRAMMATIC
         }
+        requestCanvasFocus(canvas, reason)
+    }
+
+    /** Only the actual focused foreground Canvas may authorize AWT's root HWND proxy. */
+    private fun requestCanvasFocus(canvas: BrowserCanvasPeer, reason: WindowsSourceBrowserHost.FocusReason) {
+        val attachment = focusAttachment ?: return
+        if (canvas !== peer || attachment.canvas !== canvas || attachment.host !== host ||
+            !canvas.isFocusOwner || !canvas.isShowing || SwingUtilities.getWindowAncestor(canvas)?.isActive != true ||
+            returnGate.get() || mutableState.value.phase != Phase.Ready
+        ) {
+            return
+        }
+        val token = attachment.host.grantFocusIntent(attachment.parent)
+        if (token == 0L) return
         scope.launch {
             lock.withLock {
-                if (!returnGate.get() && mutableState.value.phase == Phase.Ready) host?.requestFocus(reason)
+                if (!returnGate.get() && mutableState.value.phase == Phase.Ready) {
+                    attachment.host.requestFocusIntent(attachment.parent, token, reason)
+                }
             }
         }
+    }
+
+    /** Native-only invalidation bypasses queued IO/STA work and the host's blocking monitor. */
+    private fun revokeFocusIntent(canvas: BrowserCanvasPeer? = peer) {
+        val attachment = focusAttachment ?: return
+        if (canvas === peer && attachment.canvas === canvas) attachment.host.revokeFocusIntent(attachment.parent)
     }
 
     private fun syncPeer() {
@@ -300,7 +339,9 @@ class WindowsSourceBrowserSession private constructor(
         }
     }
 
-    private fun peerLost() {
+    private fun peerLost(canvas: BrowserCanvasPeer) {
+        if (canvas !== peer) return
+        revokeFocusIntent(canvas)
         if (mutableState.value.phase != Phase.Closed) {
             // An external owner violated close-before-unmount. Retain this owner until cleanup succeeds.
             mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
@@ -309,30 +350,51 @@ class WindowsSourceBrowserSession private constructor(
     }
 
     private class BrowserCanvasPeer(private val session: WindowsSourceBrowserSession) : Canvas() {
+        private var owner: Window? = null
+        private val ownerFocusListener = object : WindowAdapter() {
+            override fun windowDeactivated(e: WindowEvent) = session.revokeFocusIntent(this@BrowserCanvasPeer)
+            override fun windowLostFocus(e: WindowEvent) = session.revokeFocusIntent(this@BrowserCanvasPeer)
+        }
+
         init {
             isFocusable = true
             addComponentListener(object : ComponentAdapter() {
                 override fun componentResized(e: ComponentEvent) = session.syncPeer()
                 override fun componentShown(e: ComponentEvent) = session.syncPeer()
-                override fun componentHidden(e: ComponentEvent) = session.syncPeer()
+                override fun componentHidden(e: ComponentEvent) {
+                    session.revokeFocusIntent(this@BrowserCanvasPeer)
+                    session.syncPeer()
+                }
             })
             addHierarchyBoundsListener(object : HierarchyBoundsAdapter() {
                 override fun ancestorMoved(e: HierarchyEvent) = session.syncPeer()
                 override fun ancestorResized(e: HierarchyEvent) = session.syncPeer()
             })
-            addHierarchyListener { session.syncPeer() }
+            addHierarchyListener {
+                if (!isShowing) session.revokeFocusIntent(this)
+                session.syncPeer()
+            }
             addFocusListener(object : FocusAdapter() {
                 override fun focusGained(e: FocusEvent) {
-                    session.focusGained(e)
+                    session.focusGained(this@BrowserCanvasPeer, e)
                 }
+
+                override fun focusLost(e: FocusEvent) = session.revokeFocusIntent(this@BrowserCanvasPeer)
             })
         }
         override fun addNotify() {
             super.addNotify()
+            owner = SwingUtilities.getWindowAncestor(this)?.also {
+                it.addWindowListener(ownerFocusListener)
+                it.addWindowFocusListener(ownerFocusListener)
+            }
             session.peerReady(this)
         }
         override fun removeNotify() {
-            session.peerLost()
+            session.peerLost(this)
+            owner?.removeWindowListener(ownerFocusListener)
+            owner?.removeWindowFocusListener(ownerFocusListener)
+            owner = null
             super.removeNotify()
         }
     }

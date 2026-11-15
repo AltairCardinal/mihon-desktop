@@ -1,10 +1,10 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**SB-01 原生 HTTP/HTTPS、Cookie 播种与资源子集已验证；完整 SB-01 尚未完成**。
+日期：2026-11-15。状态：**SB-01 Windows 宿主可行性与形态冻结已完成；SB-02 待实施，整体 roadmap 尚未完成**。
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
-`active-task: SB-01`（IN_PROGRESS；剩余验收未完成，不推进 SB-02）。
+`active-task: SB-02`（READY；前置 SB-01 已完成，共享 Cookie delta、完整性与本地事务尚未实现）。
 
 设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
 
@@ -38,7 +38,7 @@
 
 ### SB-01 — Windows 原生浏览器可行性与宿主形态冻结
 
-- [ ] **SB-01**（约 1–2 人日；无前置）。责任：Desktop Web/Auth platform adapter、小型原生 bridge、定向 native 测试；不改同步、扩展登录、全局网络实现。
+- [x] **SB-01**（约 1–2 人日；无前置）。责任：Desktop Web/Auth platform adapter、小型原生 bridge、定向 native 测试；不改同步、扩展登录、全局网络实现。
   - 先固定隔离 profile、本地 HTTP/HTTPS 登录夹具及受管 OkHttp 请求。红测执行真实“引擎不可用/未回传会话 → 请求仍 401”，不能用找不到类或构建失败冒充产品红测。
   - 验证 WebView2 runtime 检测、STA 回调、真实表单/302、HttpOnly、domain/path/expiry、创建关闭。首选小型 C ABI+既有 JNA，不引入自带 .NET runtime。
   - 对比可行的嵌入 pane/应用拥有窗口，按焦点、Esc/返回、中文输入、DPI/缩放/弹窗定位冻结一种形态。登录 Cookie 通过原生接口回传到真实生产 jar，使同一请求变 200。
@@ -378,3 +378,18 @@ python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261
 - Shift+Tab退出后serial1/direction2，Win32焦点转root22287606；随后Tab1实际Webpage content高亮，Tab2实际Return to app高亮，Tab3高亮消失。两次无输入间隔的稳定metadata均确认：awtFocusOwnerClass=WindowsSourceBrowserSession$BrowserCanvasPeer、awtCanvasFocusOwner=true、awtCanvasHwnd=parent=38999780；awtWindowHwnd=osForegroundHwnd=osFocusHwnd=22287606；osGuiThreadId=parentThread=38712、GetGUIThreadInfo成功、awtWindowActive=true、phaseReady。DOM仍BODY/hasFocus=false，网页事件计数停在10。真实可见policy first/last均为BrowserCanvasPeer，排除本次JPanel空停靠点解释。
 - **已确认的准入不匹配，尚未修复**：合法Tab已取得Java Canvas逻辑焦点，但OS焦点在同一前台AWT root代理，既不是Canvas HWND也不是其子窗；当前sb_focus最后一个Win32焦点谓词因此拒绝这条交接，与同版JDK代理机制一致。不应简单放开root前台就允许MoveFocus：下一轮须先为合法AWT交接及同根工具栏/已迟到请求不夺焦点的反例补回归，再设计保留可见、前台和逻辑peer身份的最小交接机制。当前仅诊断，不宣称焦点bug已修复，不勾选SB-01或推进SB-02。
 - 按桌面归还规则未在前台阶段改代码/重编译；最后一次观察后只对本次close URL发一次POST返回200，日志SB01_COMPOSE_VISIBLE_CLOSED、phaseClosed，协调器exit0，精确JVM35012及本profile WebView2均已退出。Chrome_WidgetWin_0 unregister1411仍仅记录为非致命行。新增单fixture诊断与本节证据随同一提交保存，未新增产品入口、运行时服务或系统设置。
+
+
+### SB-01 — 可撤销的 AWT 焦点交接
+
+- 基线 `ba3b5356e83af0b087701b4d01d1aac5c4d742aa`，依据上一批真实Canvas逻辑焦点/Frame代理证据修复，不去掉前台保护、不修改SwingPanel的JPanel可聚焦性。保持原严格sb_focus，ABI4增加native-owned parent/generation意向；EDT真实peer、逻辑持焦、可见、active/Ready时短同步授票，失焦/失活/隐藏/卸载/返回同步撤票。捕获的异步请求不能重新授票；native实际parent变化及close入口清票。STA先验票，再保留原OS守卫，仅当前票额外接受root代理，紧贴COM再验票。最后准入检查之后已提交的交接不承诺可撤回，短锁不跨COM，没有虚构跨线程原子焦点事务。
+- 有效原生红 `sb01-focus-intent-native-red-20261115`：真实hidden Canvas/production JNA/STA queue gate确认请求已排队后，EDT撤票；旧scaffold只委托strict，expected ExpiredIntent=2 / actual hidden拒绝=0。此红依赖新ABI/API已可用，不是缺导出或伪造activeWindow。实现票据检查后，`sb01-focus-intent-native-green-compose-red-20261115`的NativeIntent1绿；真实Compose Canvas已注册listener输入标准FocusEvent后，Session仍漏撤票，取得独立有效红expected2/actual0。随后只最小接入实际事件，受控listener交付不冒充OS键源。
+- 最终 `sb01-focus-intent-final-focused-20261115` 43秒通过：NativeIntent1、ComposeIntent1、ComposeWindow2、Attachment1、Native7、Runtime1，共13项、0失败/错误/跳过，主代理已读六份原始XML。覆盖原ABI1/2/3和缺导出拒绝、兼容runtime-missing provider仍正确分流、实际Cookie/取消/生命周期、原strict/几何及新交接wiring；未运行完整模块/全量。未受影响的HTTPS/Shape/Module/Resource等复用此前有效证据，不宣称本版重跑。
+- 独审原生数据短锁/绑定/close/两次验票/ABI与构建通过；未实施Kotlin者独审JNA/Session/实际listener接线通过。独审发现的唯一覆盖缺口已补：同一真实STA屏障内同时排队raw请求及持Host operation monitor的requestFocusIntent，pending>=2后EDT撤票须2秒内完成，释放后raw=2/Host=false/真实COM observer=0。`sb01-focus-intent-monitor-focused-20261115`仅该NativeIntent1和定向格式补验，12秒成功、全零；其余12项继续复用，production未再改变。原红/绿XML保留在忽略的协调器目录，主代理已核对。
+- 实际production DLL 252,928 bytes、ABI4/x64，SHA256 `de97560fab9b9bac62e7c8ce8d8deaef3054cca4dc76f661d3c0519afc9e0926`，与来源清单一致，SDK/MSVC/Windows SDK未变。ABI升级涉及实际消费者/fixtures，增量围绕同一焦点交接边界，不新增全局服务、hook、JVM native回调或借用buffer；维护说明同步，状态集中引用本文。此DLL不是用户体验包，页面入口/通用Cookie reconcile仍属后续任务；末尾真实键盘结果决定本项是否可收口。
+
+- 最后真实验收 key `sb01-compose-visible-20261115-g`，fresh profile `sb01-compose-cua-20261115-g`、JVM25096/Adoptium21、localhost63250，当前CUA唯一匹配窗口。网页首input经Shift+Tab退出后serial1/direction2，逐项Tab经过Webpage content、Return to app，再Tab确实进入INPUT#words/hasFocus=true；metadata中Canvas逻辑持焦、parent=15209714，前台root18549174，OS焦点已进入WebView子窗33883400，phaseReady。本次不是靠点击输入框恢复，而是完整键盘重新进入，确认此前代理准入问题已修复。
+- 从该键盘入口工具键入“焦点验证”，截图与字段值一致、beforeinput/input各1；Tab到record、Enter后实际结果回显相同文字。继续Tab经过popup/close，最后Tab正向退出，serial2/direction1、Java owner回SkiaLayer、OS焦点回root；随后单次Shift+Tab再次进入网页末项BUTTON#close/hasFocus=true，OS焦点重回同一WebView子窗。真实前向/反向网页↔工具栏路径均通过；工具Unicode输入不冒充实体IME候选窗证据。
+- 无弹窗Escape正常返回，日志owner return、terminal reason=compose-or-native-return、SB01_COMPOSE_VISIBLE_CLOSED，协调器exit0，精确JVM25096与本profile WebView2已退出。未额外POST/强杀；Chrome_WidgetWin_0 unregister1411保留为既有非致命观察。最后一次观察后仅收尾、登记证据及本批提交，没有继续编译或长期占用桌面。
+- **SB-01 退出审计/形态冻结**：隔离profile与Runtime/ABI失败分流、原生STA创建关闭、HTTP/HTTPS真实表单302及HttpOnly/domain/path/expiry/Secure、native→生产jar使原受管Request401→200，分别已有本节指定类证据；primitive Frame/Canvas三尺寸及像素比较、production Compose生命周期/返回失败/cleanup、十次句柄/窗口/进程/锁收尾已有记录；本机DPI144/150%几何与真实zoom/默认弹窗Escape由前批实际验收，本批完成焦点与中文键盘闭环。对应红绿/独审/格式和本次提交满足本项范围，勾选SB-01，唯一active转SB-02。
+- 采用**应用拥有的独立ComposeWindow+SwingPanel Canvas**，复用主题/i18n/Material工具栏，隐藏native HWND只承担STA/lifecycle；理由是保持应用管理profile、返回与关闭顺序，同时与主阅读/导航内容隔离，已有真实输入/几何证据，而不是复制Win32工具栏。该冻结只针对Windows平台宿主，不表示作品/图源入口、完整Cookie reconcile、代理/headers、Mac或跨端同步已完成，不改变用户capability manifest为已交付；后续SB-03/SB-05继续各自接线。完整资源指标、实体IME与不同DPI热迁移未据当前结果冒称已验收，遵循SB-16和平台边界。

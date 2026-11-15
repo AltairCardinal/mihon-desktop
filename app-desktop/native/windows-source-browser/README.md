@@ -1,4 +1,4 @@
-# Windows 图源浏览器原生 port（SB-01 部分实施）
+# Windows 图源浏览器原生 port（验收状态见 roadmap）
 
 此目录是由 `WindowsSourceBrowserHost` 经现有 JNA 消费的 Windows x64 C ABI，测试宿主已使用真实 WebView2。当前没有作品/图源页面入口、DI 或默认打包接线；不表示用户已经能够使用内置浏览器。SB-03 接线前必须完成 SB-01 剩余验收和 SB-02 Cookie reconcile，不能将 native profile 枚举结果直接当作任意图源的完整会话提交。
 
@@ -21,8 +21,8 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 ## ABI 与所有权
 
-- `sb_abi`：`30064` 表示 ABI 3/x64；新增 `sb_attach`、`sb_focus` 及状态中的焦点退出序号，不兼容 ABI 1/2。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
-- `sb_open`：配置实例的 `configDir/source-browser/webview2`，创建排他的 `.mihon-browser.lock`。启动到独立 STA 消息循环；验证 runtime 返回的真实数据目录与指定 profile 相同。应用拥有的 HWND 是候选形态，尚未完成与嵌入 pane 的原生比较。
+- `sb_abi`：`40064` 表示 ABI 4/x64；新增焦点意图票据的 `sb_focus_intent`、`sb_focus_with_intent`，保留 `sb_attach`、严格 `sb_focus` 及焦点退出序号；拒绝 ABI 1/2/3。初始化先核对全部必需导出及版本，再调用 runtime/profile API；ABI 不符或导出缺失返回 AbiMismatch 并卸载被拒绝的库，不将懒绑定 LinkageError 留到用户导航时。`sb_runtime` 只检测 Evergreen，不自动安装。JVM 从精确资源目录加载 DLL，拒绝不支持的平台和覆盖 profile/runtime/参数的 WebView2 环境变量。
+- `sb_open`：配置实例的 `configDir/source-browser/webview2`，创建排他的 `.mihon-browser.lock`。启动到独立 STA 消息循环；验证 runtime 返回的真实数据目录与指定 profile 相同。此 HWND 在组合宿主中作为隐藏 STA/lifecycle anchor；pane/独立窗口比较与形态冻结结论统一见 roadmap §6。
 - `sb_call`：导航、全 profile Cookie API 枚举、有限状态。所有 COM 访问和元数据复制在 STA。队列上限 256、枚举上限 4096、JVM输出上限 4 MiB；不完整、超时或超限明确失败，不截断。异步回调持有独立 owner/promise，不借用 JVM 输出 buffer；超时后的回调不会写已返回的内存。
 - `sb_cookie`：通过原生 CreateCookie/AddOrUpdateCookie 写入 name/value/domain/path/expiry、Secure、HttpOnly、SameSite；expiry `-1` 表示 session。`navigate(url, initialCookies)` 先完整验证不可变输入，再持同一 host monitor 等待逐项 STA 写入，并通过异步 GetCookies 读回确认值、属性和过期删除，全部确认后才调用 Navigate；其他 navigate/close 不能插入批次中间。无效输入零写入，原生拒绝/不完整读回时零导航；已完成的部分写入仍留在隔离 profile，不是原子事务，不修改生产 jar。每次写入前、读回前和导航前检查取消；已经提交的写入/导航不承诺撤回。等待 host monitor 期间取消已做真实红绿验证，精确发生在写入/确认期间的竞态仍 NOT_RUN。
 - `sb_close`：停止接收、收尾在途回调、解绑事件并在 STA 关闭 controller、释放 COM/HWND，等待对应 browser 进程退出后才释放 profile 锁。进程由实际 WebView 的 BrowserProcessId 取得，打开稳定句柄并检查 PID 和创建时间，不按进程名扫描或强杀。外部等待上限 30 秒；超时、进程句柄获取/身份验证/等待失败均保留 owner 与 profile 锁，调用者必须处理 cleanup pending；等待失败可凭保留的同一进程句柄重试，无法取得可信句柄时不能宣称已清理，须由应用关闭处理。初始化失败清理不成功返回 `CleanupPending(host)`，初始化取消清理不成功通过 `CleanupPendingException.host` 移交所有权，不能丢弃它。
@@ -30,11 +30,17 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 ## 组合宿主的原生契约
 
-`WindowsSourceBrowserSession`/`DesktopSourceBrowserWindow` 使用真实 ComposeWindow 与 SwingPanel Canvas 消费此 port；尚无图源/作品页面入口，也没有通用会话提交接线。组合 owner **必须以 `open(visible=false)` 创建 host**，原生 HWND 只作隐藏 STA/lifecycle anchor；`attachTo` 不自动隐藏既有可见 owned-window。宿主形态与实际输入仍需原生验收，不能由隐藏集成测试冻结。
+`WindowsSourceBrowserSession`/`DesktopSourceBrowserWindow` 使用真实 ComposeWindow 与 SwingPanel Canvas 消费此 port；尚无图源/作品页面入口，也没有通用会话提交接线。组合 owner **必须以 `open(visible=false)` 创建 host**，原生 HWND 只作隐藏 STA/lifecycle anchor；`attachTo` 不自动隐藏既有可见 owned-window。宿主形态与实际输入验收状态统一见 roadmap §6，隐藏集成测试不能代替真实键源验收。
 
 `attachTo(parent: Pointer)` 在 IO 的同一 host monitor 内，等待 STA 校验现存同 PID HWND，再同步实际 GetClientRect、controller ParentWindow/Bounds/IsVisible 与 NotifyParentWindowPositionChanged。调用者负责提供真实 AWT peer 并保有它；同 parent 只同步，不重复 reparent。controller 可见性跟随 parent 的实际可见性及顶层未最小化状态，不强制隐藏页面预渲染。挂接后 anchor 的 WM_SIZE 不再覆盖 Canvas bounds。失败可能已完成部分 COM 更新，调用者须保留 owner 并执行 close/retry，不能先移除 Canvas。
 
 `requestFocus(FocusReason)` 的 PROGRAMMATIC/NEXT/PREVIOUS 对应原生 0/1/2。排队动作在 STA **执行当时**检查实际 parent 可见、enabled、顶层为当前 foreground、未最小化，且 parent 或其真实后代已有系统焦点；不满足返回 false。它不激活窗口、不调用 SetFocus/AttachThreadInput、不忙等。无效或关闭的 host 明确失败。Canvas 的 focusGained 才请求进入引擎，尺寸同步不会主动抢焦点；所有异步原生等待均不占 EDT。
+
+Windows AWT 的 Canvas 逻辑焦点可能对应顶层 Frame 的系统代理焦点，不能要求 Canvas HWND 已持有 Win32 焦点后才首次进入 WebView。ABI 4 的 `sb_focus_intent(id,parent,active)` 仅在短 native 数据锁内授予或撤销票据，不进入 STA 队列、不碰 COM、不持 JVM operation monitor；授予只接受已成功 attach 的 parent，返回每次更新不同的非零 generation。`active=0` 撤销同 parent 当前票据。实际 parent 变更先清票并取消绑定，完整 attach 成功后重新发布绑定；失败清票，部分 attach 失败保持未绑定。`sb_close` 一进入便永久禁止新授予并清票，不等排队关闭动作。
+
+`sb_focus_with_intent(id,parent,token,reason)` 仍在 IO/STA 执行。先检查当前票据和 parent 绑定，失效（包括 token=0）返回 `2`，随后才检查原有 Win32 安全条件；有效票据仅额外允许系统焦点恰好为该 parent 的 root HWND，不扩展到任意同根兄弟窗口。OS 条件拒绝返回 `0`，真实 MoveFocus 成功返回 `1`，无效 host/原生错误为负数；旧 `sb_focus` 仍严格要求 Canvas/后代焦点。紧贴 COM 前再次检查票据，撤销在线性化的最终准入检查之前完成时保证拒绝；检查完成后已提交的交接及已进入 COM 的调用不承诺撤回。短锁不跨 COM/队列等待，因此没有“逻辑焦点+Win32 焦点”跨线程原子事务。
+
+组合宿主只在 EDT 确认真实 Canvas 当前持有逻辑焦点、窗口 active 且会话 Ready 后授予；实际失焦、窗口失活/失焦、隐藏、peer 卸载及返回立即撤票。异步任务携带捕获的 parent/token，不能在执行前替旧请求重新授予。`WindowsSourceBrowserFocusIntentNativeTest` 使用真实隐藏 AWT peers、production JNA grant/revoke、实际 STA 队列屏障与真实 controller observer，验证排队后撤票返回 `2`、零 MoveFocus、generation/parent/close 边界及隐藏保护仍返回 `0`。测试专用 handle/barrier/pending 导出不进入 production DLL；这些测试不冒充可见 root-proxy 正向焦点验收。诊断夹具分次取得 native、session 与 EDT 快照，过渡帧非原子，须核对 parent/Canvas 身份和稳定读数后解释。
 
 实际 controller 的 MoveFocusRequested 仅在 attached parent 存在且不是 anchor、未 stopping、reason 为 NEXT/PREVIOUS 时标记 Handled，并递增 `State.focusExitSerial`、记录 `focusExitDirection`（1/2）；owned-window、未知原因保留默认处理。弱 owner 回调不调用 Java/EDT，close 先解绑 token、释放 handler、关闭 controller，再由组合 owner dispose AWT/Compose peer。UI 轮询序号，在自身窗口仍 active 时把焦点交回 Compose；serial 是观测事件，不改变旧 returnRequested 的 sticky 语义。
 
@@ -50,9 +56,9 @@ ready 必须同时具有 CookieManager 且初始化 HRESULT 成功，必需事�
 
 已覆盖 HttpOnly、hostOnly、不同 path、session/明确 expiry、Secure 和 SameSite 的原生写入读回，过期删除及首个 HTTP 导航等待播种；`.source.test` 仅验证父域 Cookie 的原生元数据，不代表真实父域网络导航。受控枚举结果还经生产 jar/实际 HTTP 验证。覆盖 DLL 缺失、旧 ABI/缺 ABI/当前 ABI 缺必需导出、无效 owner、profile busy、实例隔离、初始化取消、等待 host 锁时取消导航、重复关闭和重开。兼容 DLL 是小型静态测试源，产物在 `build/windows-source-browser/test-fixtures`，由测试专用参数生成，不进入应用资源。
 
-真实本地 HTTPS 和父域跨 host 导航已通过下述隔离 TLS 夹具验证；真实站点、网络策略/代理、返回提交 UI、中文输入、跨 DPI、焦点、弹窗及 pane/owned-window 比较仍未覆盖，缺 Runtime 的真实环境尚未测。此前只读检查的两张既有 localhost 开发证书均为 UntrustedRoot，未访问其私钥或修改信任；后续测试改用全新 build 目录临时证书，不改变生产 TLS 策略。
+真实本地 HTTPS 和父域跨 host 导航已通过下述隔离 TLS 夹具验证。真实站点、网络策略/代理和通用返回提交 UI 尚未接线；中文 Unicode 键入、本机 DPI/缩放、焦点、默认弹窗及宿主比较的分层证据统一见 roadmap §6，不扩大为实体 IME 或不同 DPI 显示器热迁移已验收；缺 Runtime 的真实环境尚未测。此前只读检查的两张既有 localhost 开发证书均为 UntrustedRoot，未访问其私钥或修改信任；后续测试改用全新 build 目录临时证书，不改变生产 TLS 策略。
 
-最小十次开关检查已通过，完整资源指标验收仍为 NOT_RUN；未冻结最终宿主形态，不勾选 SB-01。`WindowsSourceBrowserResourceNativeTest` 在测量前固定：2 次暖机；10 次测量；每次关闭后稳定 250ms，3 次间隔 50ms 的 JVM HANDLE 中位数；每次不超过基线+16，末次不超过基线+8，拒绝全程非递减且至少 8 次严格增长。每次本次 browser/捕获子进程须 5 秒内退出、当前 JVM 浏览器 HWND 数为 0、profile 锁可独占打开。不强制 GC、不自适应放宽阈值。这里只检查此 host 的所有权/句柄收尾，不代表内存、CPU/GPU、缓存、包体或完整 SB-16 基准。日志和累计证据见 roadmap §6。
+最小十次开关检查已通过，完整资源指标验收仍为 NOT_RUN；宿主冻结与 SB-01 完成状态以 roadmap 为准。`WindowsSourceBrowserResourceNativeTest` 在测量前固定：2 次暖机；10 次测量；每次关闭后稳定 250ms，3 次间隔 50ms 的 JVM HANDLE 中位数；每次不超过基线+16，末次不超过基线+8，拒绝全程非递减且至少 8 次严格增长。每次本次 browser/捕获子进程须 5 秒内退出、当前 JVM 浏览器 HWND 数为 0、profile 锁可独占打开。不强制 GC、不自适应放宽阈值。这里只检查此 host 的所有权/句柄收尾，不代表内存、CPU/GPU、缓存、包体或完整 SB-16 基准。日志和累计证据见 roadmap §6。
 
 ## 可见中性夹具（仅显式启动）
 
