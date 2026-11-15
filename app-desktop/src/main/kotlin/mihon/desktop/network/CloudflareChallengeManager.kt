@@ -82,7 +82,13 @@ class CloudflareChallengeManager(
     internal fun solverUserAgentForOutboundRequest(
         url: HttpUrl,
         cookieHeaders: List<String>,
-    ): String? {
+    ): String? = solverUserAgentSelectionForOutboundRequest(url, cookieHeaders)?.userAgent
+
+    internal fun solverUserAgentSelectionForOutboundRequest(
+        url: HttpUrl,
+        cookieHeaders: List<String>,
+        pruneInvalid: Boolean = true,
+    ): SolverUserAgentSelection? {
         val outboundCookies = parseOutboundCookies(cookieHeaders) ?: return null
         val host = url.host.lowercase()
         repeat(BINDING_LOOKUP_RETRIES) {
@@ -110,10 +116,21 @@ class CloudflareChallengeManager(
 
             if (solverUserAgents[host] !== binding) return@repeat
             if (invalidCredentials.isEmpty()) {
-                return binding.userAgent.takeIf { unmatchedClearances.isEmpty() }
+                return if (unmatchedClearances.isEmpty()) SolverUserAgentSelection(binding.userAgent, binding) else null
             }
 
-            val remainingCredentials = binding.credentials.filterNot(invalidCredentials::contains)
+            // A queued request can carry old Cookies after a new binding was installed. Its header
+            // is not evidence that the current authority lost that newer credential.
+            val authority = if (pruneInvalid) {
+                runCatching { authenticatedCookieLookup.loadForRequest(url) }.getOrNull()
+            } else {
+                null
+            }
+            val provenInvalid = invalidCredentials.filter { credential ->
+                credential.isExpired(nowMillis) || (authority != null && !credential.isBackedBy(authority, nowMillis))
+            }.toSet()
+            if (provenInvalid.isEmpty()) return null
+            val remainingCredentials = binding.credentials.filterNot(provenInvalid::contains)
             val updated = if (remainingCredentials.isEmpty()) {
                 solverUserAgents.remove(host, binding)
             } else {
@@ -123,6 +140,54 @@ class CloudflareChallengeManager(
             return null
         }
         return null
+    }
+
+    internal suspend fun bindBrowserCredential(
+        url: HttpUrl,
+        userAgent: String,
+        base: eu.kanade.tachiyomi.network.CookieSnapshot,
+        web: eu.kanade.tachiyomi.network.CookieSnapshot,
+        target: eu.kanade.tachiyomi.network.CookieSnapshot,
+        isCurrentTarget: () -> Boolean,
+    ): Boolean {
+        if (base.scope != web.scope || target.scope != base.scope ||
+            target.coverage !is eu.kanade.tachiyomi.network.CookieCoverage.FullDomains ||
+            userAgent.length > 2048 || runCatching { okhttp3.Headers.headersOf("User-Agent", userAgent) }.isFailure
+        ) {
+            return false
+        }
+        val host = url.host.lowercase()
+        val before = base.cookies.associateBy { it.key }
+        val authority = target.cookies.associateBy { it.key }
+        val changed = web.cookies.filter { cookie ->
+            cookie.name == CF_CLEARANCE_COOKIE_NAME && cookie.value.isNotBlank() &&
+                before[cookie.key]?.value != cookie.value &&
+                authority[cookie.key] == cookie && (
+                    host == cookie.canonicalDomain ||
+                        (!cookie.hostOnly && host.endsWith(".${cookie.canonicalDomain}"))
+                    )
+        }.map { it.asAuthenticatedCookie().toBoundCredential() }
+        val actual = target.cookies.map { it.asAuthenticatedCookie() }
+        return hostCommitLock(host).withLock {
+            if (!isCurrentTarget()) return@withLock false
+            val now = currentTimeMillis()
+            val existing = solverUserAgents[host]
+            val retained = existing?.credentials.orEmpty().filter { it.isBackedBy(actual, now) }
+            // One registry entry cannot represent two different UA identities for still-live paths.
+            // Keep the apply gate closed instead of relabelling the older, unrelated credential.
+            if (changed.isNotEmpty() && retained.isNotEmpty() && existing?.userAgent != userAgent) return@withLock false
+            val combined = (retained + changed.filterNot { it.isExpired(now) })
+                .associateBy { it.identity }.values.toList()
+            if (combined.isEmpty()) {
+                if (existing != null) solverUserAgents.remove(host, existing)
+            } else {
+                val agent = if (changed.isEmpty()) existing?.userAgent ?: return@withLock true else userAgent
+                if (existing == null || existing.userAgent != agent || existing.credentials != combined) {
+                    solverUserAgents[host] = SolverUserAgentBinding(agent, combined)
+                }
+            }
+            true
+        }
     }
 
     internal fun publish(request: SourceLoginRequest): CloudflareChallenge =
@@ -310,6 +375,10 @@ class CloudflareChallengeManager(
     }
 }
 
+internal class SolverUserAgentSelection(val userAgent: String, internal val identity: Any) {
+    override fun toString(): String = "SolverUserAgentSelection(<redacted>)"
+}
+
 private fun CloudflareChallenge.fail(reason: ChallengeRecoveryFailure): ChallengeRecoveryState {
     val failure = ChallengeRecoveryState.RecoverableFailure(reason)
     return transition(failure)
@@ -393,6 +462,17 @@ private fun AuthenticatedCookie.toBoundCredential() = BoundClearanceCredential(
     secure = secure,
     valueFingerprint = value.fingerprint(),
     expiresAt = expiresAt,
+)
+
+private fun eu.kanade.tachiyomi.network.SessionCookie.asAuthenticatedCookie() = AuthenticatedCookie(
+    name,
+    value,
+    canonicalDomain,
+    hostOnly,
+    path,
+    expiresAt,
+    secure,
+    httpOnly,
 )
 
 private fun AuthenticatedCookie.toIdentity() = ClearanceCookieIdentity(

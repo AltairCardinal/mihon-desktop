@@ -4,7 +4,7 @@
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
-`active-task: SB-03`（IN_PROGRESS；入口、Prepared 提交、原生网络上下文及基础返回链已实现并取得 focused 证据；两类请求策略故障封闭、网页历史与本机 Cookie 清除已有 focused 证据；完整清站、UA 绑定与可见闭环尚未收口）。
+`active-task: SB-03`（IN_PROGRESS；入口、Prepared 提交、原生网络上下文及基础返回链已实现并取得 focused 证据；两类请求策略故障封闭、网页历史与本机 Cookie 清除已有 focused 证据；初始目标 UA 身份与受支持 System/HTTPS 对照正在收口，完整清站、全 URL UA 等价与可见闭环仍未完成）。
 
 设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
 
@@ -460,3 +460,15 @@ python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261
 - 本轮19个受改Kotlin文件格式检查通过；另外DI7/Helper10合计17条旧HEAD基线，以rule/message/对应源行Counter核对新增0/消失0，不为此重排旧代码。首次Format不可自动修长行，原日志保留；只做机械排版后重复限定Check及受影响小范围，不重复106。末次纯文案将失败关闭标示改为“未完成”，避免在整体结果无法证明时声称从未改过Cookie；XML已只读解析核验，不改变资源ID/动作。`git diff --check`通过。架构/UI/HTTP/native由未实施目标部分者独审，必要修正已关闭；无额外审查代理。
 - 原命令保留各 `.gradle-coordinator/<key>.json`，唯一协调器offline/no-parallel/max-workers=2，所有本批应退出worker/launcher已按确切PID核销。未执行完整模块/仓库全量、Android新clear consumer、体验包或可见OS输入；Cookie清除的部分能力不作为SB-03退出或用户验收。
 - **SB-03 仍有必做项**：站点本地存储/IndexedDB/service worker及插件令牌的完整清站边界、完整请求期UA绑定、HTTPS/系统出口对照、可见作品→网页登录→返回闭环。Cookie清除或隐藏测试不替代这些要求；Mac/双端同步继续按后续任务执行，不更新公共能力承诺。
+
+### SB-03 — 初始目标 UA 身份与 System/HTTPS 对照（第三批，整项未完成）
+
+- 基线 `5830f590127c01ead9afd98351ef8d4025c93d7c`，沿用隔离 worktree 与两个实施代理，主代理整合及独审；系统快照/真实 CONNECT 与 credential 身份分别独立实施。超过8文件/400行的增量围绕同一浏览器网络上下文和返回门禁，未新增第二套 UA 表、会话主存、导航或控制服务。无新增 UI、公开功能承诺、体验包或推送。
+- 初始目标 UA 复用原 HTTP outbound matcher、调用方显式 Cookie 来源及唯一 solver 绑定表。只读 Jar port 与实际请求共用 Cookie 匹配/排序，不通过 HTTP 门禁或每50ms读取 JSON；上下文冻结 epoch 与 opaque binding 身份，失效后不可复活。相同 UA 的新绑定、到期、外部替换及清除均撤销旧上下文；未绑定的普通 Cookie 更新保留常规 SSO。非法 UA 返回不含原始值的 typed failure，源自定义 TLS/pinning 等不能假称原生等价。
+- 浏览器返回只对 W 相对 B 新增/改值且仍与当前 target 完全相等的非空 clearance 登记浏览器 UA；在 native 投影成功、原 HTTP gate 仍关闭时执行，复核 lease/revision/epoch 并使用既有 host 提交锁，再由原 transaction.finish 准入。opening recover/seed 缺 W 证据不重标旧材料；其它存活 credential 要求不同 UA 时保留 Pending。旧 outbound Cookie 不再能误删后来有效绑定，同 UA/材料的幂等重试保持绑定身份。
+- System 只接收 HKCU 手动与当前连接 IE 配置一致的静态显式 HTTP，或标准 JDK fallback 下可证明的 Direct；捕获 JVM 代理属性和系统变化，浏览器消费冻结 Direct/HttpProxy。禁用手动配置的残留值不阻止直连。PAC/自动检测/活动 bypass/分协议列表/SOCKS/IPv6及歧义形状仍明确拒绝；不更改系统配置。当前机器的歧义 loopback/bypass 不作为支持样本，实际 OS 等价保持 NOT_RUN。两项真实 HTTPS CONNECT 对照覆盖 Manual 和注入受支持 System 形状的 production selector/context/native/受管 HTTP，以及 document/asset/XHR/脚本 UA；信任只限固定本地证书的测试适配器，不改变生产 TLS 或系统信任。
+- 有效红：`sb03-user-agent-binding-red2-20261116-xml` 初始4项中2项失败，实际 outbound solver UA 与 context source UA 不同，绑定生命周期变化未撤销；`sb03-system-connect-red-20261116-xml` System仍给低层System而非固定HTTP。最终边界红 `sb03-identity-system-boundaries-red-20261116-xml` 精确17项、9失败、0错误/跳过，覆盖只读Pending被HTTP gate拒绝、非法UA/custom pinning、旧请求删除新绑定、装饰器丢失回调、浏览器返回后首个真实HTTP仍401，以及System配置身份/无效形状/禁用残留。最初 timeoutMillis 缺参的编译失败未执行测试，不作行为红。
+- 最终 `sb03-identity-system-final-green-20261116` 61秒 PASS，独立解析XML共43项、0失败/错误/跳过：Core2、UA7、Context5、CF精确10、Snapshot4、旧Selector10、NativeUA1、CONNECT2、原生提交2。NativeUA在实际引擎中确认文档/XHR/脚本UA、真实新Cookie回主存及返回后首个受管HTTP200。Gate测试新增assertThrows后尾表达式误推断非void，Jupiter未发现，未冒计通过；只修测试返回类型后单独补验，结果随下条记录。不将组合证据描述为最终全模块/全量重跑。
+- `sb03-identity-gate-and-format-20261116-xml` 已独立核对真实发现并执行 Gate1、0失败/错误/跳过；成功回调在 native 投影之后且真实 Store仍Blocked，拒绝回调返回Pending且HTTP读取仍拒绝。本批合计 **44个不同用例，零失败/错误/跳过**；原43项production代码未变，复用其结果，不为格式排版重复运行。两名实施者与主代理分工独审系统/JNA/Helper、返回装饰/credential锁和Jar只读证据，必要修正已关闭；格式结果另记下条。
+- 最终定向格式 key `sb03-identity-final-format-check-20261116`：11个无旧基线的受改Kotlin文件 ChangedCheck通过；13文件总Check仅剩Helper10/Selector9共19条旧HEAD基线，所以该组合命令exit1，不宣称总Check全绿。主代理从两份原始JSON独立按文件名/rule/message/对应源行Counter复算 actual19/head19/new0/removed0。CFManager原HEAD为零基线；机械格式只落本批新增段，两个fixture JSON仅做等字节字符串拼接。`git diff --check`通过。没有重复完整模块/全量、打包、系统配置修改或外部桌面操作。
+- **SB-03 继续未完成**：原生全局 UA 与受管 HTTP 按 host/path/Secure 选择的全 URL 等价、跨重启/跨域 credential 身份、站点本地存储/IndexedDB/service worker/插件令牌清除、可见作品→网页登录→返回闭环仍须完成。当前目标身份和注入路由对照不是整项退出或用户验收；SB-04–16保持原依赖和未勾选状态。

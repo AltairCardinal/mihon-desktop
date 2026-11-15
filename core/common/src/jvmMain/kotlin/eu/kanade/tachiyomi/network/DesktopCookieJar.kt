@@ -1165,22 +1165,21 @@ class DesktopCookieJar(
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        val now = System.currentTimeMillis()
         return synchronized(mutationLock) {
-            withReadGate(url) {
-                cookieStore.values
-                    .asSequence()
-                    .flatMap { it.values.asSequence() }
-                    .filter { it.expiresAt > now && it.matches(url) }
-                    .sortedWith(
-                        compareByDescending<Cookie> { it.path.length }
-                            .thenBy { it.name }
-                            .thenBy { it.domain }
-                            .thenBy { it.path },
-                    )
-                    .toList()
-            }
+            withReadGate(url) { cookiesForRequestLocked(url) }
         }
+    }
+
+    private fun cookiesForRequestLocked(url: HttpUrl): List<Cookie> {
+        val now = System.currentTimeMillis()
+        return cookieStore.values.asSequence().flatMap { it.values.asSequence() }
+            .filter { it.expiresAt > now && it.matches(url) }
+            .sortedWith(
+                compareByDescending<Cookie> {
+                    it.path.length
+                }.thenBy { it.name }.thenBy { it.domain }.thenBy { it.path },
+            )
+            .toList()
     }
 
     private fun <T> withReadGate(url: HttpUrl, action: () -> T): T {
@@ -1208,6 +1207,14 @@ class DesktopCookieJar(
     }
 
     fun get(url: HttpUrl): List<Cookie> = loadForRequest(url)
+
+    /** Local identity evidence only; never grants HTTP access or releases the apply gate. */
+    fun requestBindingSnapshot(url: HttpUrl): CookieRequestBindingSnapshot = synchronized(mutationLock) {
+        CookieRequestBindingSnapshot(
+            cookiesForRequestLocked(url),
+            snapshotLocked(CookieScope("request-binding", setOf(url.host))).epoch,
+        )
+    }
 
     fun remove(url: HttpUrl, cookieNames: List<String>) {
         synchronized(mutationLock) {
@@ -1608,6 +1615,10 @@ internal class CookieObservationReceipt internal constructor(internal val entrie
 
 internal data class CookieRequestCookies(val cookies: List<Cookie>, val clearStamp: String) {
     override fun toString(): String = "CookieRequestCookies(<redacted>)"
+}
+
+class CookieRequestBindingSnapshot(val cookies: List<Cookie>, val epoch: String) {
+    override fun toString(): String = "CookieRequestBindingSnapshot(<redacted>)"
 }
 
 sealed interface CookieCommitResult {

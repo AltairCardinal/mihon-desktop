@@ -73,7 +73,7 @@ class DesktopNetworkHelper(
     private val systemProxySelector: ProxySelector = desktopSystemProxySelector(),
     private val appPreferences: DesktopAppPreferences? = null,
     private val connectionTestTimeoutMillis: Long = 15_000,
-    challengeManager: CloudflareChallengeManager? = null,
+    private val challengeManager: CloudflareChallengeManager? = null,
     internal val extensionNetworkContext: DesktopExtensionNetworkContext = DesktopExtensionNetworkContext(),
     cookieJarOverride: DesktopCookieJar? = null,
 ) : AutoCloseable, DesktopExtensionCookiePort, DesktopNetworkMaintenancePort, DesktopNetworkRoutingPort {
@@ -181,6 +181,11 @@ class DesktopNetworkHelper(
         val expected = clientForSource(sourceId)
         if (actualClient.cookieJar !== expected.cookieJar || actualClient.proxy != expected.proxy ||
             actualClient.proxySelector !== expected.proxySelector || actualClient.dns !== expected.dns ||
+            actualClient.connectionSpecs != expected.connectionSpecs || actualClient.protocols != expected.protocols ||
+            actualClient.sslSocketFactory !== expected.sslSocketFactory ||
+            actualClient.hostnameVerifier !== expected.hostnameVerifier ||
+            actualClient.certificatePinner != expected.certificatePinner ||
+            actualClient.socketFactory !== expected.socketFactory ||
             actualClient.interceptors != expected.interceptors ||
             actualClient.networkInterceptors != expected.networkInterceptors
         ) {
@@ -207,16 +212,44 @@ class DesktopNetworkHelper(
         ) {
             return unsupported(mihon.desktop.network.SourceBrowserContextFailure.InvalidHeaders)
         }
-        val agent = headers["User-Agent"].takeUnless { it.isNullOrBlank() } ?: defaultUserAgentProvider()
-        if (agent.length > 2048) return unsupported(mihon.desktop.network.SourceBrowserContextFailure.InvalidHeaders)
+        fun baseAgent() = headers["User-Agent"].takeUnless { it.isNullOrBlank() } ?: defaultUserAgentProvider()
+        fun selection(snapshot: eu.kanade.tachiyomi.network.CookieRequestBindingSnapshot) =
+            if (headers.values("Cookie").isNotEmpty()) {
+                null
+            } else {
+                challengeManager?.solverUserAgentSelectionForOutboundRequest(
+                    target,
+                    snapshot.cookies.takeIf { it.isNotEmpty() }?.let { cookies ->
+                        listOf(cookies.joinToString("; ") { "${it.name}=${it.value}" })
+                    }.orEmpty(),
+                    pruneInvalid = false,
+                )
+            }
+        val bindingSnapshot = cookieJar.requestBindingSnapshot(target)
+        val bindingEpoch = bindingSnapshot.epoch
+        val binding = selection(bindingSnapshot)
+        val agent = binding?.userAgent ?: baseAgent()
+        if (agent.length > 2048 || runCatching { okhttp3.Headers.headersOf("User-Agent", agent) }.isFailure) {
+            return unsupported(mihon.desktop.network.SourceBrowserContextFailure.InvalidHeaders)
+        }
+        val revoked = java.util.concurrent.atomic.AtomicBoolean()
         val policy = browserPolicy(sourceId)
+        val systemSnapshot = if (policy.mode == GlobalNetworkMode.SYSTEM) {
+            (systemProxySelector as? WindowsSystemProxySelector)?.browserSnapshot()
+                ?: return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SystemProxyUnsupported)
+        } else {
+            null
+        }
         val route = when (policy.mode) {
             GlobalNetworkMode.DIRECT -> mihon.desktop.network.SourceBrowserRoute.Direct
             GlobalNetworkMode.SYSTEM -> {
-                if (systemProxySelector !is WindowsSystemProxySelector) {
-                    return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SystemProxyUnsupported)
+                val proxy = checkNotNull(systemSnapshot).proxy
+                if (proxy.type() == Proxy.Type.DIRECT) {
+                    mihon.desktop.network.SourceBrowserRoute.Direct
+                } else {
+                    val address = proxy.address() as InetSocketAddress
+                    mihon.desktop.network.SourceBrowserRoute.HttpProxy(address.hostString, address.port)
                 }
-                mihon.desktop.network.SourceBrowserRoute.System
             }
             GlobalNetworkMode.MANUAL -> {
                 val proxy = policy.proxy
@@ -233,7 +266,17 @@ class DesktopNetworkHelper(
                 headers.newBuilder().removeAll("User-Agent").build(),
                 setOf(headerOrigin.newBuilder().encodedPath("/").query(null).fragment(null).build()),
                 route,
-                isCurrent = { browserPolicy(sourceId) == policy },
+                isCurrent = {
+                    val valid = !revoked.get() && browserPolicy(sourceId) == policy &&
+                        systemSnapshot?.isCurrent() != false && runCatching {
+                            val now = cookieJar.requestBindingSnapshot(target)
+                            val selected = selection(now)
+                            now.epoch == bindingEpoch && selected?.identity === binding?.identity &&
+                                (selected?.userAgent ?: baseAgent()) == agent
+                        }.getOrDefault(false)
+                    if (!valid) revoked.set(true)
+                    valid
+                },
             ),
         )
     }
@@ -244,6 +287,18 @@ class DesktopNetworkHelper(
         val mode: GlobalNetworkMode,
         val proxy: DesktopProxyRuntimeConfig?,
     )
+
+    internal suspend fun bindBrowserUserAgent(
+        url: okhttp3.HttpUrl,
+        userAgent: String,
+        base: eu.kanade.tachiyomi.network.CookieSnapshot,
+        web: eu.kanade.tachiyomi.network.CookieSnapshot,
+        target: eu.kanade.tachiyomi.network.CookieSnapshot,
+        isCurrent: () -> Boolean,
+    ): Boolean = challengeManager?.bindBrowserCredential(url, userAgent, base, web, target) {
+        val current = cookieJar.snapshot(target.scope)
+        isCurrent() && current.revision == target.revision && current.epoch == target.epoch
+    } ?: true
 
     private fun browserPolicy(sourceId: Long): BrowserPolicy {
         val owner = sourceOwner(sourceId)

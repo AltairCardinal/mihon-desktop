@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import mihon.desktop.network.BrowserUserAgentProjectionPort
 import mihon.desktop.network.DesktopBrowserLoginTicket
 import mihon.desktop.network.DesktopPreparedBrowserCommit
 import mihon.desktop.network.SourceBrowserNetworkContext
@@ -87,12 +88,15 @@ class DesktopSourceBrowserController(
         val isCurrentSource: () -> Boolean,
         val sourceId: Long,
         val source: Source,
+        val target: HttpUrl,
     ) {
         val cancelled = AtomicBoolean()
         val imported = AtomicBoolean()
         val retrying = AtomicBoolean()
 
         @Volatile var base: CookieSnapshot? = null
+
+        @Volatile var webProof: CookieSnapshot? = null
 
         @Volatile var operation: DesktopPreparedBrowserCommit? = null
 
@@ -325,6 +329,7 @@ class DesktopSourceBrowserController(
             isCurrentSource,
             sourceId,
             source,
+            url,
         )
         if (!current.compareAndSet(null, owned)) return failure(DesktopSourceBrowserFailure.Busy)
         feedbackState.value = null
@@ -377,7 +382,23 @@ class DesktopSourceBrowserController(
     private suspend fun prepare(owned: Active, native: WindowsSourceBrowserHost) = withContext(Dispatchers.IO) {
         if (!sourceCurrent(owned) || owned.cancelled.get()) throw WorkFailure(DesktopSourceBrowserFailure.InvalidSource)
         owned.lease?.close()
-        val port = WindowsCookieProjectionPort(native)
+        val port =
+            BrowserUserAgentProjectionPort(WindowsCookieProjectionPort(native), onApplied = { target, leaseCurrent ->
+                val web = owned.webProof
+                val base = owned.base
+                if (web == null || base == null) {
+                    true
+                } else {
+                    helper.bindBrowserUserAgent(
+                        owned.target,
+                        owned.context.userAgent,
+                        base,
+                        web,
+                        target,
+                        leaseCurrent,
+                    )
+                }
+            })
         owned.lease = helper.sourceSessionApplier.bindProjection(port)
         when (helper.sourceSessionApplier.recover()) {
             is CookieApplyResult.Applied, CookieApplyResult.NothingPending -> Unit
@@ -430,6 +451,7 @@ class DesktopSourceBrowserController(
         if (owned.purpose == DesktopSourceBrowserPurpose.LoginRecovery && owned.ticket?.isActive != true) {
             throw failWork(DesktopSourceBrowserFailure.Cancelled)
         }
+        owned.webProof = captured.snapshot
         val operation = DesktopPreparedBrowserCommit { claim ->
             val result = helper.sourceSessionApplier.apply(base, captured.snapshot) {
                 sourceCurrent(owned) && !owned.cancelled.get() && claim()

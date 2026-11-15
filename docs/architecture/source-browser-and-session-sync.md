@@ -192,9 +192,19 @@ Mac 缺少当前任务机器或 binding 验证时状态为 NOT_RUN，不能通�
 
 #### SB-03 Windows 请求上下文的已实施边界
 
-ABI7 `sb_open_context` 只接受有界 UA、精确 origin/header 集与 Direct/System/HTTP proxy token，复制到所属 native owner；不接受任意 Chromium 参数。Desktop Helper 核对实际客户端的受管 CookieJar、代理/DNS/拦截器身份及全局/插件策略快照；无法证明等价的客户端、SOCKS/DoH 明确拒绝。首航前及 Host 实际 IO 准入再次核验上下文；策略变更结束旧尝试。Settings2 的 UA 在 Ready 前设置，敏感源头只给声明的 base origin，不能因前端 URL 不同而扩大授权范围。当前实际验证覆盖 HTTP 文档/子资源/XHR、跨 origin 和显式 HTTP proxy；HTTPS/系统出口对照与已有 FlareSolverr 请求期 UA 覆写仍待完成。
+ABI7 `sb_open_context` 只接受有界 UA、精确 origin/header 集与 Direct/System/HTTP proxy token，复制到所属 native owner；不接受任意 Chromium 参数。Desktop Helper 核对实际客户端的受管 CookieJar、代理/DNS/拦截器身份及全局/插件策略快照；无法证明等价的客户端、SOCKS/DoH 明确拒绝。首航前及 Host 实际 IO 准入再次核验上下文；策略变更结束旧尝试。Settings2 的 UA 在 Ready 前设置，敏感源头只给声明的 base origin，不能因前端 URL 不同而扩大授权范围。HTTP 文档/子资源/XHR、跨 origin 和显式 HTTP proxy 已有验证；HTTPS 与受支持 System 形状的固定 CONNECT 对照及其限制见下文。完整请求期 UA 等价仍按 SB-03 单独收口。
 
 请求头策略失败时先尝试安装本地 403；创建或安装失败则将同一真实 request 改为唯一固定的 `about:blank` 并精确读回。只有中和确认后才在仍有效的 request/controller 上结束 deferral，随后排队关闭 controller；没有中和证据的请求保持未完成，原 close 返回 CleanupPending 并保留 STA/profile 所有权，不能宣称重试一定恢复。关闭控制器本身不证明请求已取消。`policyFailed` 进入 Session 的明确网络上下文失败反馈；不向失效引擎投影，也不解除主 Jar Pending。测试只证明 SetHeader 与拒绝响应创建/安装这两组实际故障，GetDeferral 本身失败或任意 COM 整体失联不在该原子保证内。
+
+System 路由不再仅凭 selector 类型声称与 Chromium 等价。Windows adapter 同时捕获现有 selector 的 HKCU 手动配置、`WinHttpGetIEProxyConfigForCurrentUser` 的当前连接配置及相关 JVM 代理属性；只接受两端一致且无活动 bypass 的单一显式 `http://host:port`，或无自动检测/PAC、无活动代理且使用标准 JDK fallback 的明确直连。已禁用的 HKCU 旧值不构成活动代理；`java.net.useSystemProxies` 可以启用，但变化会使快照失效。PAC、自动检测、活动绕过、协议列表、SOCKS、IPv6 等未证明形状返回 SystemProxyUnsupported，不探测歧义端点、不解析代理主机名或修改系统设置。浏览器消费冻结的 Direct/HttpProxy token，配置变化撤销本次上下文，普通 HTTP selector 保持原行为。
+
+HTTPS CONNECT 的本地对照执行真实生产 Helper/selector/context 与原生引擎：测试代理只允许固定的两个本地 HTTPS 目标，测试 DLL 仅信任夹具证书，受管 HTTP 克隆也只调整该证书信任。它证明路由及文档/资源/XHR/脚本 UA，不把测试信任适配器当作生产支持任意源 TLS 配置；源自定义 socket、SSL、hostname verifier、pinning、connection specs 或协议与受管客户端不一致时明确拒绝。当前用户系统配置是否支持须另记实测，注入的配置对照不能冒充本机系统配置验收。
+
+浏览器初始目标的 UA 选择复用 `CloudflareChallengeManager` 原有 credential/outbound matcher 和唯一绑定表；显式 Cookie 的调用方来源仍使用原 UA，不凭 Jar 中存在 clearance 强行覆盖。Jar 的只读 request-binding 快照复用实际 Cookie.matches 和排序，仅提供本地值与 epoch 证据，不授予 HTTP 准入或解除 Pending。上下文同时冻结 opaque 绑定身份；相同 UA 字符串的新 credential、到期、替换或清除仍撤销旧上下文。无绑定的普通 Cookie 变化不应阻止常规 SSO。
+
+浏览器返回通过现有 native projection 的窄装饰器，在投影成功且原 apply 门禁仍关闭时登记新 credential 的 UA，再允许 transaction.finish。只接受 W 相对 B 真正改变、且仍完整匹配当前 target 的 clearance，opening recover/seed 没有 W 证据时不重标旧材料；登记复核 target revision/epoch 和 lease，并与原 solver 提交使用同一 host 锁。仍存的其它 credential 若要求不同 UA，返回 Unrepresentable 并保留 Pending，不重新标记无关材料。旧在途 outbound Cookie 不证明新 authority 已失效，不能据此删除新绑定；仅已证实缺失或过期的材料可清理。
+
+上述边界是初始目标与本次返回的请求身份，不是全 URL UA 等价。原生全局 Settings2 UA 尚不能表达受管 HTTP 按 host/path/Secure 选择的全部差异；凭据跨重启的 UA 身份、跨域变化及完整站点存储/插件令牌仍须按后续任务明确支持，不添加另一个 UA 表或秘密 sidecar 掩盖缺口。
 
 ## 7. 现有登录恢复接线
 
