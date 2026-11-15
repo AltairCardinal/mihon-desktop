@@ -68,4 +68,14 @@ python scripts/gradle-coordinator.py start --key sb01-visible-20261115-a -- .\gr
 
 后续可见夹具可显式加 `-PsourceBrowserVisibleDiagnostics=true`：仅此选项改用测试 DLL 创建同一 production host，**不安装 TLS handler、不自动修改可见性、不调用 CapturePreview、不激活或输入**。导航就绪后只打印一次 `SB01_VISIBLE_PRESENTATION_METADATA`，供操作者核对实际 visible=true 的状态；默认选项仍加载生产 DLL。可用 fresh id `sb01-cua-20261115-b`，其余启动和 POST `/close` 方法与上文相同。内部 PNG 与只读元数据均不能替代外部视觉、输入或跨 DPI 验收。
 
+## 焦点事件与 bridge 模块生命周期
+
+production HWND 获得 `WM_SETFOCUS` 后在所属 STA 将 PROGRAMMATIC 焦点请求交给实际 controller，宿主收到 Tab/Shift+Tab 时分别转入 NEXT/PREVIOUS。缺 controller 或已经 stopping 时不转发；普通按键、关闭请求及后续独立用户焦点事件不做全局去重，不在激活/每帧主动抢焦点。语义沿用 [Microsoft 的 MoveFocus API](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2controller) 与 [Win32 sample](https://github.com/MicrosoftEdge/WebView2Samples/blob/main/SampleApps/WebView2APISample/ControlComponent.cpp)。隐藏事件测试通过真实 windowProc、薄 COM 观察代理和实际 controller 委托确认缺接线红绿；本线程 Shift 状态在 probe 后恢复。这不证明可见 DOM/系统焦点或中文输入已验收，也不解释先前 geometry unavailable。直接校准 COM 引发另一窗口通知曾记录两次调用，隔离校准后真正 production 事件均一次，因此没有无证据增加实例去重门禁。
+
+窗口类按实际 bridge DLL 的 HINSTANCE 注册/创建。同模块多 host 复用类时，只有 ERROR_CLASS_ALREADY_EXISTS 且 GetClassInfoEx 返回的 HINSTANCE、原始 class WNDPROC 都匹配才接受；其它注册失败退出初始化，不借用 java.exe 或另一同名 DLL 的类。
+
+JNA 包装对象可被释放，而 WNDPROC 和分离 STA 尾部仍需要 DLL 代码。`sb_open` 在 profile 排他锁成功后、发布 registry/thread/callback 前，以本编译单元静态地址 FROM_ADDRESS 一次性 PIN 实际 bridge 模块到进程结束；每个模块的初始化是线程安全且仅一次。仅 ABI/runtime probe 或 profile busy 尚未进入该阶段时不 PIN；PIN 失败先释放锁并停止。进入初始化后，即使后续创建失败，该模块仍固定到进程结束。PIN 不延长 controller、COM、HWND、browser 进程或 profile 锁，原有 close 仍完整释放这些资源；它也不固定 Evergreen Runtime/browser。原生映像不能在进程内卸载或覆盖替换，更新需要新进程；显式关闭过的 JNA wrapper 不可复用，新 wrapper 只能重新访问同一已加载映像，不能热换代码。
+
+该边界由真实混合回归曾产生的 `mihon-source-browser.dll_unloaded`/0xc000041d 与隔离子 JVM 的错误类归属红测推动修复。`WindowsSourceBrowserModuleLifecycleNativeTest` 使用当前 JDK 的无控制台 javaw、测试专用 UTF-8 ClasspathFile/argfile，在独立进程精确检查 GCLP_HMODULE 和模块文件路径；释放自己公开创建的两种 JNA wrapper 后，用不增引用的 OS 查询确认映像仍在，再混合 reopen。它不反射生产私有字段、不让主测试 worker 承担致命回调，也不构建新的控制服务。17 项指定原生回归已覆盖焦点、混合模块、Cookie/HTTPS、资源、RuntimeMissing 及两种隐藏 AWT 宿主；完整模块/发布测试与可见交互不在这组结果中。
+
 后续可见诊断实际读到 window/controller 均可见（1/1），DPI144、rasterization1.5。纯可访问性输入尝试中，click 返回 coordinate input geometry is unavailable，单次 Tab 后焦点仍在外层窗口；没有键入文字或进行直接赋值替代，中文/焦点/缩放/Escape 仍未验收。实例已通过一次本地 POST 正常关停；不能据此归因于工具或宿主，原始记录见 roadmap §6。

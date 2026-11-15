@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicReference
 
 /** Explicit manual fixture in the existing native runner. Never selected by the normal native tag alone. */
 @Tag("native-window")
@@ -35,7 +36,26 @@ class WindowsSourceBrowserVisibleFixtureTest {
             ),
         )
         val close = CompletableDeferred<Unit>()
+        val metadataApi = AtomicReference<VisiblePresentationMetadataApi?>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/metadata") { exchange ->
+            val api = metadataApi.get()
+            if (exchange.requestMethod != "GET" || api == null) {
+                exchange.sendResponseHeaders(503, -1)
+                exchange.close()
+            } else {
+                val buffer = ByteArray(16 * 1024)
+                val length = api.sb_test_presentation_metadata(buffer, buffer.size)
+                if (length <= 0) {
+                    exchange.sendResponseHeaders(503, -1)
+                    exchange.close()
+                } else {
+                    exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                    exchange.sendResponseHeaders(200, length.toLong())
+                    exchange.responseBody.use { it.write(buffer, 0, length) }
+                }
+            }
+        }
         server.createContext("/close") { exchange ->
             if (exchange.requestMethod == "POST") {
                 exchange.sendResponseHeaders(200, -1)
@@ -53,9 +73,10 @@ class WindowsSourceBrowserVisibleFixtureTest {
                 <h1>SB-01 可见原生夹具</h1><p>仅本地中性输入，不涉及账号或登录。</p>
                 <label for="words">中文输入</label><input id="words" placeholder="请键入：你好，世界" autocomplete="off">
                 <button id="record">记录当前文字</button><output id="result">尚未记录</output>
+                <button id="popup">打开本地测试弹窗</button>
                 <p id="scale"></p><button id="close">返回应用并关闭夹具</button>
                 <p>可观察 Tab 焦点、中文输入和 Ctrl+加号/减号缩放。Escape 或窗口关闭也会触发宿主收尾。</p>
-                <script>document.querySelector('#record').onclick=()=>{document.querySelector('#result').textContent=document.querySelector('#words').value};document.querySelector('#close').onclick=()=>fetch('/close',{method:'POST'});function scale(){document.querySelector('#scale').textContent='devicePixelRatio='+devicePixelRatio+' / width='+innerWidth}window.onresize=scale;scale()</script>
+                <script>document.querySelector('#record').onclick=()=>{document.querySelector('#result').textContent=document.querySelector('#words').value};document.querySelector('#popup').onclick=()=>alert('SB01 本地测试弹窗');document.querySelector('#close').onclick=()=>fetch('/close',{method:'POST'});function scale(){document.querySelector('#scale').textContent='devicePixelRatio='+devicePixelRatio+' / width='+innerWidth}window.onresize=scale;scale()</script>
                 </html>
             """.trimIndent().toByteArray(Charsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
@@ -108,11 +129,13 @@ class WindowsSourceBrowserVisibleFixtureTest {
                         )}",
                     )
                     System.out.flush()
+                    metadataApi.set(api)
                 }
                 withTimeoutOrNull(180_000) {
                     while (!close.isCompleted && !host.state().returnRequested) delay(100)
                 }
             } finally {
+                metadataApi.set(null)
                 host.close()
             }
             println("SB01_VISIBLE_CLOSED pid=${ProcessHandle.current().pid()} profile=$profile")

@@ -5,6 +5,12 @@ static std::shared_ptr<Host> presentationHost() {
     return registry.size() == 1 ? registry.begin()->second : nullptr;
 }
 
+static std::string presentationObjectName(HANDLE object) {
+    wchar_t name[256]{}; DWORD size = 0;
+    if (!object || !GetUserObjectInformationW(object, UOI_NAME, name, sizeof(name), &size)) return {};
+    return utf8(name);
+}
+
 static int presentationReply(std::future<std::string>& result, unsigned char* output, int capacity) {
     if (result.wait_for(30s) != std::future_status::ready) return -3;
     const auto value = result.get();
@@ -30,6 +36,13 @@ extern "C" __declspec(dllexport) int sb_test_presentation_metadata(unsigned char
                     reply->set_value("!window"); return;
                 }
                 const DWORD thread = GetWindowThreadProcessId(host->window, &pid);
+                HDESK inputDesktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+                const DWORD inputDesktopError = inputDesktop ? 0 : GetLastError();
+                const auto inputDesktopName = presentationObjectName(inputDesktop);
+                if (inputDesktop) CloseDesktop(inputDesktop);
+                DWORD foregroundPid = 0, session = 0;
+                GetWindowThreadProcessId(GetForegroundWindow(), &foregroundPid);
+                ProcessIdToSessionId(GetCurrentProcessId(), &session);
                 DWORD affinity = 0;
                 const BOOL affinityKnown = GetWindowDisplayAffinity(host->window, &affinity);
                 ComPtr<ICoreWebView2Controller3> controller3;
@@ -48,6 +61,11 @@ extern "C" __declspec(dllexport) int sb_test_presentation_metadata(unsigned char
                     ",\"hwnd\":" + number(hwnd) + ",\"parentMatches\":" + number(parent == host->window) +
                     ",\"owner\":" + number(reinterpret_cast<UINT_PTR>(GetWindow(host->window, GW_OWNER))) +
                     ",\"pid\":" + number(pid) + ",\"thread\":" + number(thread) +
+                    ",\"session\":" + number(session) + ",\"foregroundPid\":" + number(foregroundPid) +
+                    ",\"threadFocus\":" + number(reinterpret_cast<UINT_PTR>(GetFocus())) +
+                    ",\"windowStation\":" + quote(presentationObjectName(GetProcessWindowStation())) +
+                    ",\"threadDesktop\":" + quote(presentationObjectName(GetThreadDesktop(thread))) +
+                    ",\"inputDesktop\":" + quote(inputDesktopName) + ",\"inputDesktopError\":" + number(inputDesktopError) +
                     ",\"clientWidth\":" + number(client.right - client.left) +
                     ",\"clientHeight\":" + number(client.bottom - client.top) +
                     ",\"windowWidth\":" + number(window.right - window.left) +

@@ -314,6 +314,7 @@ val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser"
     outputs.file(sourceBrowserTestFixtures.map { it.file("abi1.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("missing-abi.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("abi2-incomplete.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("runtime-missing/mihon-source-browser.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("browser/mihon-source-browser.dll") })
     outputs.file(sourceBrowserTestFixtures.map { it.file("tls-fixture.p12") })
     // Only the opt-in native fixture uses this short-lived, isolated certificate.
@@ -403,6 +404,12 @@ tasks.register<Test>("nativeWindowTest") {
     }
     testClassesDirs = jvmTestTask.get().testClassesDirs
     classpath = jvmTestTask.get().classpath
+    doFirst {
+        val runtimeClasspath = layout.buildDirectory.file("tmp/source-browser-test-runtime-classpath.txt").get().asFile
+        runtimeClasspath.parentFile.mkdirs()
+        runtimeClasspath.writeText(classpath.asPath, Charsets.UTF_8)
+        systemProperty("mihon.sourceBrowser.testRuntimeClasspathFile", runtimeClasspath.absolutePath)
+    }
     systemProperty("java.awt.headless", "false")
     if (providers.gradleProperty("includeSourceBrowserVisibleFixture").orNull == "true") {
         testLogging.showStandardStreams = true

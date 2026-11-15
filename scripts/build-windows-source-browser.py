@@ -92,11 +92,14 @@ def main() -> None:
         fixture_source = source.parent / "test/abi_fixture.cpp"
         fixture_hashes = {}
         for name, defines in (("abi1", []), ("missing-abi", ["/DMISSING_ABI"]),
-                              ("abi2-incomplete", ["/DCURRENT_ABI"])):
+                              ("abi2-incomplete", ["/DCURRENT_ABI"]),
+                              ("runtime-missing/mihon-source-browser", ["/DMISSING_RUNTIME"])):
             target = fixtures / f"{name}.dll"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            object_name = name.replace("/", "-")
             run([compiler, "/nologo", "/LD", "/MT", "/O2", "/Brepro", *defines,
-                 "/Fo" + str(build / f"{name}.obj"), fixture_source, "/link", "/MACHINE:X64", "/INCREMENTAL:NO",
-                 "/OUT:" + str(target), "/IMPLIB:" + str(build / f"{name}.lib")], build, env)
+                 "/Fo" + str(build / f"{object_name}.obj"), fixture_source, "/link", "/MACHINE:X64", "/INCREMENTAL:NO",
+                 "/OUT:" + str(target), "/IMPLIB:" + str(build / f"{object_name}.lib")], build, env)
             fixture_hashes[name] = digest(target)
         browser_fixture = source.parent / "test/browser_fixture.cpp"
         browser_output = fixtures / "browser/mihon-source-browser.dll"
@@ -121,6 +124,8 @@ def main() -> None:
         manifest["testFixtures"] = {"sourceSha256": digest(fixture_source), "dllSha256": fixture_hashes}
         manifest["testFixtures"]["browserSourceSha256"] = digest(browser_fixture)
         manifest["testFixtures"]["presentationSourceSha256"] = digest(source.parent / "test/presentation_fixture.cpp")
+        manifest["testFixtures"]["hostShapeSourceSha256"] = digest(source.parent / "test/host_shape_fixture.cpp")
+        manifest["testFixtures"]["focusSourceSha256"] = digest(source.parent / "test/focus_fixture.cpp")
     output.with_suffix(".build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(extracted / "LICENSE.txt", output.parent / "WebView2-LICENSE.txt")
     print(f"Source browser DLL: {output}", flush=True)

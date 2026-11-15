@@ -22,6 +22,7 @@ using Reply = std::shared_ptr<std::promise<std::string>>;
 struct Host {
     std::atomic<DWORD> threadId{0};
     HWND window = nullptr;
+    HMODULE module = nullptr;
     HANDLE profileLock = INVALID_HANDLE_VALUE;
     HANDLE browserProcess = nullptr;
     bool shutdownVerified = true;
@@ -47,6 +48,19 @@ static std::mutex registryMutex;
 static std::map<unsigned long long, std::shared_ptr<Host>> registry;
 static std::atomic<unsigned long long> nextId{1};
 static constexpr UINT dispatchMessage = WM_APP + 71;
+static int bridgeModuleAnchor;
+
+// Window classes and detached STA epilogues outlive an individual JNA wrapper.
+// Pin only this small bridge, once per actual module, before publishing native callbacks.
+static HMODULE pinBridgeModule() {
+    static HMODULE module = [] {
+        HMODULE actual = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&bridgeModuleAnchor), &actual)) return static_cast<HMODULE>(nullptr);
+        return actual;
+    }();
+    return module;
+}
 
 static std::string utf8(const wchar_t* value) {
     if (!value) return {};
@@ -94,6 +108,17 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     if (host && message == WM_SIZE && host->controller) {
         RECT bounds; GetClientRect(hwnd, &bounds); host->controller->put_Bounds(bounds); return 0;
     }
+    if (host && host->controller && !host->stopping) {
+        if (message == WM_SETFOCUS) {
+            host->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            return 0;
+        }
+        if (message == WM_KEYDOWN && w == VK_TAB) {
+            host->controller->MoveFocus((GetKeyState(VK_SHIFT) & 0x8000)
+                ? COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS : COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT);
+            return 0;
+        }
+    }
     if (host && message == WM_CLOSE) { host->returnRequested = true; return 0; }
     return DefWindowProcW(hwnd, message, w, l);
 }
@@ -104,9 +129,17 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
     host->threadId = GetCurrentThreadId();
     MSG message; PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE); started->set_value();
     try { if (SUCCEEDED(initialized)) {
-        WNDCLASSW klass{}; klass.lpfnWndProc = windowProc; klass.hInstance = GetModuleHandleW(nullptr);
+        WNDCLASSEXW klass{}; klass.cbSize = sizeof(klass); klass.lpfnWndProc = windowProc; klass.hInstance = host->module;
         klass.lpszClassName = L"MihonSourceBrowserV1"; klass.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        RegisterClassW(&klass);
+        if (!RegisterClassExW(&klass)) {
+            const DWORD registrationError = GetLastError();
+            WNDCLASSEXW existing{}; existing.cbSize = sizeof(existing);
+            if (registrationError != ERROR_CLASS_ALREADY_EXISTS ||
+                !GetClassInfoExW(host->module, klass.lpszClassName, &existing) ||
+                existing.hInstance != host->module || existing.lpfnWndProc != windowProc) {
+                throw std::runtime_error("Native window class registration failed");
+            }
+        }
         host->window = CreateWindowExW(0, klass.lpszClassName, L"Mihon — 图源网页", WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT, CW_USEDEFAULT, 960, 720, owner, nullptr, klass.hInstance, host.get());
         if (host->window) {
@@ -228,6 +261,8 @@ extern "C" __declspec(dllexport) unsigned long long sb_open(const wchar_t* profi
         host->profileLock = CreateFileW((std::wstring(profile) + L"\\.mihon-browser.lock").c_str(),
             GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (host->profileLock == INVALID_HANDLE_VALUE) return 0;
+        host->module = pinBridgeModule();
+        if (!host->module) { CloseHandle(host->profileLock); return 0; }
         auto started = std::make_shared<std::promise<void>>(); auto ready = started->get_future();
         const auto id = nextId.fetch_add(1);
         { std::lock_guard<std::mutex> lock(registryMutex); registry[id] = host; }
