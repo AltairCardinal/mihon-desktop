@@ -36,4 +36,18 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 HTTPS、真实父域网络导航、真实站点、网络策略/代理、返回提交 UI、中文输入、DPI、焦点、弹窗及 pane/owned-window 比较仍未覆盖；缺 Runtime 的真实环境尚未测。本机两张既有 localhost 开发证书在禁用下载/吊销网络的只读系统链检查中均为 UntrustedRoot，因此未访问私钥、导出证书或启动 HTTPS，也未改全局信任或生产 TLS 策略。Secure 元数据及生产 jar 的 URL 匹配测试不能替代真实 HTTPS 发送验收。
 
-十次开关与完整资源指标验收为 NOT_RUN，未冻结最终宿主形态，不勾选 SB-01。后续资源测试须在开始前固定同机噪声/阈值，不能根据实测放宽。日志和累计证据见 roadmap §6。
+最小十次开关检查已通过，完整资源指标验收仍为 NOT_RUN；未冻结最终宿主形态，不勾选 SB-01。`WindowsSourceBrowserResourceNativeTest` 在测量前固定：2 次暖机；10 次测量；每次关闭后稳定 250ms，3 次间隔 50ms 的 JVM HANDLE 中位数；每次不超过基线+16，末次不超过基线+8，拒绝全程非递减且至少 8 次严格增长。每次本次 browser/捕获子进程须 5 秒内退出、当前 JVM 浏览器 HWND 数为 0、profile 锁可独占打开。不强制 GC、不自适应放宽阈值。这里只检查此 host 的所有权/句柄收尾，不代表内存、CPU/GPU、缓存、包体或完整 SB-16 基准。日志和累计证据见 roadmap §6。
+
+## 可见中性夹具（仅显式启动）
+
+`WindowsSourceBrowserVisibleFixtureTest` 复用同一 JUnit native runner 和一个本地 HttpServer，不是独立控制服务。默认被 tag 排除；以下命令只供原生操作者准备好后启动，**不因编译或资源测试自动启动**：
+
+```powershell
+python scripts/gradle-coordinator.py start --key sb01-visible-20261115-a -- .\gradlew.bat :app-desktop:nativeWindowTest --tests mihon.desktop.network.WindowsSourceBrowserVisibleFixtureTest -PincludeSourceBrowserNative=true -PincludeSourceBrowserVisibleFixture=true -PsourceBrowserFixtureId=sb01-cua-20261115-a --offline --no-parallel --max-workers=2 --console=plain
+```
+
+每次须换全新的 id，固定在 `app-desktop/build/source-browser-visible/<id>/Mihon/source-browser/webview2`；已有 profile 会拒绝启动。窗口标题固定 `Mihon — 图源网页`，页面标题为 `SB-01 中性输入夹具`，只含中文输入、记录按钮、缩放元数据和返回按钮，不接触账号。开始时日志立即输出 `SB01_VISIBLE_READY`，包含实际 test JVM PID、实际 java 路径、profile、动态 HTTP 端口/页面 URL、固定窗口标题和本次 `/close` URL；之后输出实际 browser PID。操作者结合这些元数据选择当前 CUA 返回的窗口对象，不能猜句柄或沿用旧 PID/端口。
+
+可靠非 UI 关停：对本次日志中的 `close=` URL 发一次 `POST`（只绑定 127.0.0.1），例如 `Invoke-WebRequest -Method Post -Uri '<本次close URL>' -NoProxy`。同一个夹具主流程随后调用实际 `host.close()`，等待其 HWND/浏览器/profile 收尾，再停止 HttpServer 并输出 `SB01_VISIBLE_CLOSED`。页面返回按钮、Escape、WM_CLOSE 也走该收尾；中性交互等待最多 180 秒，原生调用/关闭仍遵循 bridge 的超时与 cleanup-pending 失败契约，不强杀任何同名进程。测试完成只表示夹具生命周期结果，中文、缩放、焦点等人工观察须独立记录，不能凭 JUnit PASS 声称验收通过。
+
+2026-11-15 首次可见尝试已核对实际进程/profile，CUA 可访问性树有内容，但两次截图均为空白；未派发输入，交互保持未验收。一次本地 POST 正常关停且本实例进程退出。不能由此断定捕获工具或产品哪方故障；续验前保留此缺口，不凭夹具 JUnit PASS 宣称中文/焦点/缩放通过。详见 roadmap §6。

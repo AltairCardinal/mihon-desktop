@@ -383,11 +383,26 @@ tasks.register<Test>("nativeWindowTest") {
             sourceBrowserAppResources.get().dir("windows").asFile.absolutePath,
         )
         systemProperty("mihon.sourceBrowser.testFixtures.dir", sourceBrowserTestFixtures.get().asFile.absolutePath)
+        systemProperty(
+            "mihon.sourceBrowser.fixture.root",
+            layout.buildDirectory.dir("source-browser-visible").get().asFile.absolutePath,
+        )
+        providers.gradleProperty("sourceBrowserFixtureId").orNull?.let {
+            systemProperty("mihon.sourceBrowser.fixture.id", it)
+        }
     }
     testClassesDirs = jvmTestTask.get().testClassesDirs
     classpath = jvmTestTask.get().classpath
     systemProperty("java.awt.headless", "false")
-    useJUnitPlatform { includeTags("native-window") }
+    if (providers.gradleProperty("includeSourceBrowserVisibleFixture").orNull == "true") {
+        testLogging.showStandardStreams = true
+    }
+    useJUnitPlatform {
+        includeTags("native-window")
+        if (providers.gradleProperty("includeSourceBrowserVisibleFixture").orNull != "true") {
+            excludeTags("source-browser-visible-fixture")
+        }
+    }
 }
 
 tasks.register<Test>("parityGovernanceCheck") {

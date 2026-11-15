@@ -260,3 +260,21 @@ Android app的具体变体按当前指南/任务实际配置选择；native测�
   `BUILD SUCCESSFUL in 21s`；XML 为 native 7 项、既有 adapter 6 项，0 失败/错误/跳过。包括原 4 项 native/6 项 adapter 的相关回归；未运行完整模块/全量或正式构建。原始日志在 `.gradle-coordinator/`，XML 在原测试结果目录。项目 ktlint 1.8.0 仅覆盖本批三个 Kotlin/Gradle 文件，格式及最后只读核验结果在本批完成回执记录。
 - HTTPS 只读评估：仓库目标 test 资源没有现成证书夹具；本机 CurrentUser/My 的两张有效期内 CN=localhost 开发证书，在 `DisableCertificateDownloads=true`、`RevocationMode=NoCheck` 的系统离线链验证中均返回 `UntrustedRoot`。未加载私钥、导出 PFX、启动 HTTPS、安装信任或加入生产 TLS 忽略开关。HTTPS 保持 **NOT_RUN**；`.source.test` 父域只验证元数据，真实父域网络导航也保持 **NOT_RUN**。需另选既有可信证书或安全隔离信任方案，不能降低验收。
 - 主代理已独立核验本批 native/JNA/构建与取消接线、有效红测及最终 XML/格式日志，首轮问题已关闭；本条证据随实现提交保存，可用本节 Git blame 定位。SB-01 仍 active 且不勾选，HTTPS、宿主比较/中文/DPI/焦点、十次资源等缺口不推进给 SB-02。
+
+### SB-01 — 十次资源检查与可见夹具准备
+
+- 基线 `15f752ef27bf4b34e42832dc3b2eeff7b9e0c433`。只增加 native 测试、显式可见夹具的 runner 参数及维护说明，不改 production host。最小资源验证执行真实 production host；不把它扩大为完整 SB-16 基准。
+- **执行前固定门槛**：同一隔离 profile，2 次暖机后 10 次测量；每次关闭后稳定 250ms，取 3 个间隔 50ms 的 JVM HANDLE 样本中位数，暖机后同法确定基线。每次须不超过基线+16、末次不超过基线+8；拒绝 10 样本全部非递减且至少 8 次严格增长。每次本次 browser/捕获子进程须在 5 秒内全部退出，当前 JVM 浏览器 HWND 数为 0，profile 锁可独占打开；无强制 GC、无自适应阈值。该门槛已在测试前交主代理确认，没有测后放宽。
+- 实际结果：`WindowsSourceBrowserResourceNativeTest` 暖机后基线 **857**，10 次 HANDLE 中位数为 **[851, 851, 847, 847, 847, 847, 847, 847, 847, 847]**。每次捕获实际 browser 及子进程共 6 个，关闭后全部退出，HWND=0、profile lock=released。测试首次运行通过，未发现本批需修复的 production 缺陷；下降样本仅作观察，不推断因果。
+- focused 命令（key `sb01-resource-20261115`）：
+
+  ```powershell
+  python scripts/gradle-coordinator.py run --key sb01-resource-20261115 -- .\gradlew.bat :app-desktop:nativeWindowTest --tests mihon.desktop.network.WindowsSourceBrowserResourceNativeTest --tests mihon.desktop.network.WindowsSourceBrowserNativeTest -PincludeSourceBrowserNative=true --offline --no-parallel --max-workers=2 --console=plain
+  ```
+
+  `BUILD SUCCESSFUL in 32s`；资源测试 1 项及既有 native 7 项均 0 失败/错误/跳过。原始样本在 `app-desktop/build/test-results/nativeWindowTest/TEST-mihon.desktop.network.WindowsSourceBrowserResourceNativeTest.xml`。后续仅格式和可见日志参数调整；最终 `sb01-resource-precompile-20261115` 定向格式+`jvmTestClasses` 9 秒通过，没有启动 GUI。既有生产/adapter 未改变，不重复完整模块或无关测试。
+- 可见准备：`WindowsSourceBrowserVisibleFixtureTest` 默认按独立 tag 排除，复用 JUnit native runner 及单个 127.0.0.1 HttpServer；中性中文输入、记录按钮、缩放元数据和返回按钮，不涉及账号。仅显式双 opt-in 才启动；固定新鲜 id/profile，启动前即时输出实际 JVM PID/java 路径、profile、动态端口、窗口标题、页面和关停 URL，操作者须结合 CUA 当前窗口对象绑定。POST 同一夹具的 `/close`、Escape、WM_CLOSE 或 180 秒交互等待结束都经本次实际 `host.close()` 收尾，随后停止服务器；不按进程名杀进程。
+- 本阶段 **未启动可见夹具或 CUA**，中文/缩放/焦点/返回实际观察由主代理本轮末尾另记。夹具 JUnit PASS 只能说明宿主生命周期，超时也不代表交互验收成功。精确启动/关停说明见 [native README](../../app-desktop/native/windows-source-browser/README.md#可见中性夹具仅显式启动)。完整内存/CPU/GPU/缓存/包体基准、HTTPS、pane 比较等仍未完成，SB-01 不勾选。
+
+- 主代理独立核验资源测试、runner、XML 与定向格式/预编译证据后，在本轮末尾执行可见尝试：key `sb01-visible-20261115-a`、fresh profile `sb01-cua-20261115-a`，实际 test JVM PID 58640、browser PID 23480，独立 127.0.0.1:59823。使用无窗口 helper 包装 foreground coordinator，并为 Python 创建的控制台子进程显式设置 CREATE_NO_WINDOW；未隐藏用户终端。CUA 返回唯一匹配 Java 路径/标题的窗口，可访问性树包含本地中性字段、按钮与 devicePixelRatio=1.5；但连续两次实际截图均为稳定空白，未确认是捕获限制还是候选呈现问题，不作因果判断。没有派发点击、键盘或文字输入，中文/焦点/缩放/Escape 均未验收。
+- 已停止 CUA 后续输入/截图，以本次 `/close` 一次 POST 返回 200 正常关停，协调器 exitCode=0，test JVM/browser 精确 PID 均已退出。夹具通过仅说明生命周期收尾，不表示交互通过。未修改系统显示/安全设置，未重复重建或扩大验证。该证据随本批资源/夹具提交保存；SB-01 保持 IN_PROGRESS，后续须先解决可见观察缺口及 HTTPS 等未完成条件，再推进下游。
