@@ -288,9 +288,14 @@ class DesktopCookieJarSessionTest {
             val file = root.resolve("cookies.json").toFile()
             val jar = DesktopCookieJar(file)
             val scope = CookieScope("http", setOf(url.host))
-            OkHttpClient.Builder().cookieJar(jar).build().newCall(Request.Builder().url(url).build()).execute().close()
+            val observation = DesktopCookieHttpObservation(jar)
+            OkHttpClient.Builder().cookieJar(observation.cookieJar)
+                .addInterceptor(observation.bindingInterceptor)
+                .addNetworkInterceptor(observation.networkInterceptor)
+                .build().newCall(Request.Builder().url(url).build()).execute().close()
             val before = jar.snapshot(scope)
             assertEquals(SessionCookieSameSite.STRICT, before.cookies.single().sameSite)
+            assertEquals(CookiePartitionKnowledge.UNPARTITIONED, before.cookies.single().partitionKnowledge)
             val lax = before.cookies.map { it.copy(sameSite = SessionCookieSameSite.LAX) }
             assertInstanceOf(CookieCommitResult.Committed::class.java, jar.compareAndSet(scope, proposal(before, lax)))
             assertEquals("Lax", jar.get(url).single().sameSite)
@@ -320,6 +325,7 @@ class DesktopCookieJarSessionTest {
                         SessionCookie(
                             "sid", "browser", "example.com", false, "/account", null, false, true,
                             SessionCookieSameSite.UNSPECIFIED,
+                            partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
                         )
                     assertInstanceOf(
                         CookieCommitResult.Committed::class.java,

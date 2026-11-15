@@ -1,6 +1,7 @@
 package mihon.desktop.platform
 
 import tachiyomi.core.common.feedback.DiagnosticNetworkInterceptor
+import eu.kanade.tachiyomi.network.DesktopCookieHttpObservation
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
@@ -88,6 +89,7 @@ class DesktopNetworkHelper(
     val cookieJar = DesktopCookieJar(
         storageFile = cookieStorageFile,
     )
+    private val cookieObservation = DesktopCookieHttpObservation(cookieJar)
 
     val sourceSessionApplier = mihon.desktop.network.DesktopSourceSessionApplier(
         cookieJar,
@@ -103,7 +105,7 @@ class DesktopNetworkHelper(
 
     /** Base client without DoH — used to bootstrap DnsOverHttps. */
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
-        .cookieJar(cookieJar)
+        .cookieJar(cookieObservation.cookieJar)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(2, TimeUnit.MINUTES)
@@ -113,10 +115,12 @@ class DesktopNetworkHelper(
                 maxSize = 5L * 1024 * 1024, // 5 MiB
             ),
         )
+        .addInterceptor(cookieObservation.bindingInterceptor)
+        .addNetworkInterceptor(cookieObservation.networkInterceptor)
         .addInterceptor(UncaughtExceptionInterceptor())
         .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
         .addInterceptor(DiagnosticNetworkInterceptor())
-        .eventListenerFactory { routeMonitor.listener(GlobalScope) }
+        .eventListenerFactory { routeMonitor.listener(GlobalScope, cookieObservation) }
         .apply {
             when (globalMode) {
                 GlobalNetworkMode.SYSTEM -> proxySelector(systemProxySelector)
@@ -181,7 +185,7 @@ class DesktopNetworkHelper(
                 .connectionPool(connectionPool)
                 .addInterceptor(PluginPolicyRefreshInterceptor(policy, connectionPool))
                 .addNetworkInterceptor(PluginDomainObservationInterceptor(packageName, preferences))
-                .eventListenerFactory { routeMonitor.listener(packageName) }
+                .eventListenerFactory { routeMonitor.listener(packageName, cookieObservation) }
                 .build()
         }
     }
@@ -480,7 +484,11 @@ private class DesktopRouteMonitor {
     private val mutableObservations = MutableStateFlow<List<DesktopRouteObservation>>(emptyList())
     val observations: StateFlow<List<DesktopRouteObservation>> = mutableObservations.asStateFlow()
 
-    fun listener(scope: String): EventListener = object : EventListener() {
+    fun listener(scope: String, cookies: DesktopCookieHttpObservation): EventListener = object : EventListener() {
+        override fun cacheHit(call: Call, response: okhttp3.Response) {
+            cookies.cacheHit(call, response)
+        }
+
         override fun connectionAcquired(call: Call, connection: Connection) {
             val route = connection.route()
             val observation = DesktopRouteObservation(

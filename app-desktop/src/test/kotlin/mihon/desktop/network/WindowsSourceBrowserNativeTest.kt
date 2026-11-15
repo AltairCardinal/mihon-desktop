@@ -135,6 +135,7 @@ class WindowsSourceBrowserNativeTest {
                     false,
                     true,
                     1,
+                    partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
                 )
                 val invalid = WindowsSourceBrowserHost.Cookie(
                     "invalid name",
@@ -145,6 +146,7 @@ class WindowsSourceBrowserNativeTest {
                     false,
                     false,
                     1,
+                    partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
                 )
                 val invalidResult = runCatching { host.navigate(url, listOf(seeded, invalid)) }
                 assertInstanceOf(IllegalArgumentException::class.java, invalidResult.exceptionOrNull())
@@ -162,6 +164,7 @@ class WindowsSourceBrowserNativeTest {
                     true,
                     true,
                     1,
+                    partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
                 )
                 val rejectedResult = runCatching { host.navigate(url, listOf(seeded, rejected)) }
                 assertInstanceOf(IllegalStateException::class.java, rejectedResult.exceptionOrNull())
@@ -182,6 +185,7 @@ class WindowsSourceBrowserNativeTest {
                             true,
                             true,
                             0,
+                            partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
                         ),
                         WindowsSourceBrowserHost.Cookie(
                             "strict",
@@ -192,6 +196,7 @@ class WindowsSourceBrowserNativeTest {
                             true,
                             false,
                             2,
+                            partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
                         ),
                         WindowsSourceBrowserHost.Cookie(
                             "expired",
@@ -202,6 +207,7 @@ class WindowsSourceBrowserNativeTest {
                             false,
                             false,
                             1,
+                            partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
                         ),
                     ),
                 )
@@ -263,7 +269,7 @@ class WindowsSourceBrowserNativeTest {
     @Test
     fun `old ABI and missing ABI exports fail before runtime or profile access`(@TempDir root: Path) = runBlocking {
         val fixtures = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")))
-        for (name in listOf("abi1", "abi2", "abi3", "abi4", "missing-abi", "abi5-incomplete")) {
+        for (name in listOf("abi1", "abi2", "abi3", "abi4", "abi5", "missing-abi", "abi6-incomplete")) {
             val resources = root.resolve(name).toFile().apply { mkdirs() }
             Files.copy(fixtures.resolve("$name.dll").toPath(), resources.resolve("mihon-source-browser.dll").toPath())
             val result = WindowsSourceBrowserHost.open(

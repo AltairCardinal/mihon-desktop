@@ -219,8 +219,16 @@ class SourceSessionMergeContract {
         val changed = merge(listOf(base), listOf(domainCookie), listOf(base)) as CookieMergeResult.Merged
         assertEquals(listOf(domainCookie), changed.cookies)
         assertEquals(base.key, domainCookie.key)
-        val first = base.copy(partitionKey = "https://one.example", sameSite = SessionCookieSameSite.NONE)
-        val second = base.copy(partitionKey = "https://two.example", sameSite = SessionCookieSameSite.UNSPECIFIED)
+        val first = base.copy(
+            partitionKey = "https://one.example",
+            sameSite = SessionCookieSameSite.NONE,
+            partitionKnowledge = CookiePartitionKnowledge.PARTITIONED,
+        )
+        val second = base.copy(
+            partitionKey = "https://two.example",
+            sameSite = SessionCookieSameSite.UNSPECIFIED,
+            partitionKnowledge = CookiePartitionKnowledge.PARTITIONED,
+        )
         val partitioned = SourceSessionMerge.reconcile(
             snapshot(emptyList()),
             snapshot(listOf(first, second)),
@@ -306,5 +314,16 @@ class SourceSessionMergeContract {
         domain: String = "reader.example.com",
         hostOnly: Boolean = true,
         path: String = "/",
-    ) = SessionCookie(name, value, domain, hostOnly, path, 50_000, true, true, SessionCookieSameSite.LAX)
+    ) = SessionCookie(
+        name,
+        value,
+        domain,
+        hostOnly,
+        path,
+        50_000,
+        true,
+        true,
+        SessionCookieSameSite.LAX,
+        partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
+    )
 }

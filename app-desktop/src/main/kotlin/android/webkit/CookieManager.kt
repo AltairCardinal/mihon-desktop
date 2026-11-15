@@ -1,6 +1,7 @@
 package android.webkit
 
 import eu.kanade.tachiyomi.network.CookieMutationOrigin
+import eu.kanade.tachiyomi.network.DesktopCookieHttpObservation
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.RawCookieResult
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -22,7 +23,14 @@ class CookieManager private constructor(private val jar: DesktopCookieJar? = nul
         val owner = jar
         if (owner != null) {
             val target = normalizedUrl(url).toHttpUrlOrNull() ?: return
-            when (owner.receiveSetCookie(target, listOf(value), CookieMutationOrigin.NativeAbi)) {
+            when (
+                owner.receiveSetCookie(
+                    target,
+                    listOf(value),
+                    CookieMutationOrigin.NativeAbi,
+                    attributesKnown = !DesktopCookieHttpObservation.hasActiveHttpScope(),
+                )
+            ) {
                 is RawCookieResult.Applied -> Unit
                 RawCookieResult.Invalid -> Unit
                 RawCookieResult.NeedsAdapter -> throw UnsupportedOperationException(

@@ -2,12 +2,16 @@ package mihon.desktop.network
 
 import android.webkit.CookieManager
 import com.sun.net.httpserver.HttpServer
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import kotlinx.coroutines.runBlocking
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.extension.ExtensionClassLoader
 import mihon.desktop.platform.DesktopNetworkHelper
 import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -108,6 +112,11 @@ class DesktopCookieManagerSessionBridgeTest {
                         ),
                     )
                     assertEquals(200, code(client, Request.Builder().url("$url/protected").build()))
+                    val cookie = Injekt.get<DesktopNetworkHelper>().cookieJar.snapshot(
+                        CookieScope("extension", setOf(url.toHttpUrl().host)),
+                    ).cookies.single()
+                    assertEquals(CookiePartitionKnowledge.UNKNOWN, cookie.partitionKnowledge)
+                    assertEquals(SessionCookieSameSite.UNKNOWN, cookie.sameSite)
                 }
             } finally {
                 context.closeAndJoin()

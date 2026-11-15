@@ -41,6 +41,7 @@ class DesktopCookieApplyStoreTest {
                 false,
                 true,
                 SessionCookieSameSite.STRICT,
+                partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
             )
         val web = base.copy(cookies = base.cookies.map { it.copy(value = "persistent-after") } + session)
         val prepared =
@@ -94,6 +95,7 @@ class DesktopCookieApplyStoreTest {
                 false,
                 true,
                 SessionCookieSameSite.STRICT,
+                partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
             )
         val web = base.copy(cookies = base.cookies.map { it.copy(value = "durable-after") } + session)
         val prepared =
@@ -192,6 +194,7 @@ class DesktopCookieApplyStoreTest {
                     false,
                     true,
                     SessionCookieSameSite.STRICT,
+                    partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
                 )
             val web = base.copy(cookies = base.cookies.map { it.copy(value = "after") } + session)
             val prepared =
@@ -331,7 +334,11 @@ class DesktopCookieApplyStoreTest {
         val base = jar.snapshot(CookieScope("scope-1", setOf(url.host)))
         val web = base.copy(
             cookies = base.cookies.map {
-                it.copy(value = "browser", sameSite = SessionCookieSameSite.STRICT)
+                it.copy(
+                    value = "browser",
+                    sameSite = SessionCookieSameSite.STRICT,
+                    partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
+                )
             },
         )
         val result = jar.prepare("op-drift", "projection-1", base, web)
@@ -370,6 +377,7 @@ class DesktopCookieApplyStoreTest {
                 false,
                 true,
                 SessionCookieSameSite.UNSPECIFIED,
+                partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
             )
         val prepared =
             assertInstanceOf(

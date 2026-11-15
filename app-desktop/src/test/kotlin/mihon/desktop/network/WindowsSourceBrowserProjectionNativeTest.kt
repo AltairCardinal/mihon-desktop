@@ -2,6 +2,7 @@ package mihon.desktop.network
 
 import com.sun.net.httpserver.HttpServer
 import eu.kanade.tachiyomi.network.CookieCoverage
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieProjectionResult
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.CookieSnapshot
@@ -56,7 +57,19 @@ class WindowsSourceBrowserProjectionNativeTest {
                 val url = "http://127.0.0.1:${server.address.port}/".toHttpUrl()
                 host.navigate(
                     url,
-                    listOf(WindowsSourceBrowserHost.Cookie("sid", "before", url.host, "/", null, false, true, 1)),
+                    listOf(
+                        WindowsSourceBrowserHost.Cookie(
+                            "sid",
+                            "before",
+                            url.host,
+                            "/",
+                            null,
+                            false,
+                            true,
+                            1,
+                            partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
+                        ),
+                    ),
                 )
                 withTimeout(20_000) { while (host.state().navigations == 0) delay(25) }
                 val scope = CookieScope("lease", setOf(url.host))
@@ -66,7 +79,18 @@ class WindowsSourceBrowserProjectionNativeTest {
                     "lease",
                     System.currentTimeMillis(),
                     listOf(
-                        SessionCookie("sid", "late", url.host, true, "/", null, false, true, SessionCookieSameSite.LAX),
+                        SessionCookie(
+                            "sid",
+                            "late",
+                            url.host,
+                            true,
+                            "/",
+                            null,
+                            false,
+                            true,
+                            SessionCookieSameSite.LAX,
+                            partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
+                        ),
                     ),
                     CookieCoverage.FullDomains(scope.allowedHosts),
                 )
@@ -100,6 +124,14 @@ class WindowsSourceBrowserProjectionNativeTest {
                     host.cookies().single().value,
                     "A retired queue entry must not overwrite the next owner's native group",
                 )
+                var admissions = 0
+                val expiresAfterEnumeration = WindowsCookieProjectionPort(host).withLease { ++admissions == 1 }
+                assertEquals(
+                    CookieProjectionResult.RetryableFailure,
+                    expiresAfterEnumeration.replaceScope("before-write", target),
+                )
+                assertEquals(2, admissions)
+                assertEquals("before", host.cookies().single().value)
                 val next = target.copy(cookies = target.cookies.map { it.copy(value = "current") })
                 assertEquals(
                     CookieProjectionResult.Applied,
@@ -138,7 +170,17 @@ class WindowsSourceBrowserProjectionNativeTest {
                 val url = "http://127.0.0.1:${server.address.port}/".toHttpUrl()
                 val scope = CookieScope("local-native", setOf(url.host))
                 fun cookie(name: String, value: String, path: String = "/", domain: String = url.host) =
-                    WindowsSourceBrowserHost.Cookie(name, value, domain, path, null, false, true, 1)
+                    WindowsSourceBrowserHost.Cookie(
+                        name,
+                        value,
+                        domain,
+                        path,
+                        null,
+                        false,
+                        true,
+                        1,
+                        partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
+                    )
                 val other = cookie("other", "keep", domain = "elsewhere.invalid")
                 val parentOnly = cookie("host-parent", "keep-parent", domain = "example.com")
                 val sharedParent = cookie("shared-parent", "remove-shared", domain = ".example.com")
@@ -185,6 +227,7 @@ class WindowsSourceBrowserProjectionNativeTest {
                         false,
                         true,
                         SessionCookieSameSite.UNKNOWN,
+                        partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
                     )
                 val unsupported =
                     CookieSnapshot(
@@ -200,7 +243,14 @@ class WindowsSourceBrowserProjectionNativeTest {
                     CookieProjectionResult.Unrepresentable,
                     port.replaceScope(
                         "unspecified",
-                        unsupported.copy(cookies = listOf(unknown.copy(sameSite = SessionCookieSameSite.UNSPECIFIED))),
+                        unsupported.copy(
+                            cookies = listOf(
+                                unknown.copy(
+                                    sameSite = SessionCookieSameSite.UNSPECIFIED,
+                                    partitionKnowledge = CookiePartitionKnowledge.UNKNOWN,
+                                ),
+                            ),
+                        ),
                     ),
                 )
                 assertEquals(
@@ -213,6 +263,7 @@ class WindowsSourceBrowserProjectionNativeTest {
                                     sameSite = SessionCookieSameSite.NONE,
                                     secure = true,
                                     partitionKey = "https://top.example",
+                                    partitionKnowledge = CookiePartitionKnowledge.PARTITIONED,
                                 ),
                             ),
                         ),

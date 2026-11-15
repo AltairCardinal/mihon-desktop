@@ -1,10 +1,10 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**SB-01 Windows 宿主可行性与形态冻结已完成；SB-02 实施中，整体 roadmap 尚未完成**。
+日期：2026-11-15。状态：**SB-01、SB-02 已完成；下一项 SB-03 Desktop 入口与原请求恢复，整体 roadmap 尚未完成**。
 
 类型：独立执行计划，不自动替换其他 roadmap 的 active child。
 
-`active-task: SB-02`（IN_PROGRESS；Desktop journal、原生恢复及 HTTP 屏障基础已验证；完整属性能力与清除代际长期有界策略尚未收口）。
+`active-task: SB-03`（PENDING；消费已验证的共享 Cookie 事务与 Windows 完整属性 port；Desktop 页面入口与原请求恢复尚未实现）。
 
 设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
 
@@ -48,7 +48,7 @@
 
 ### SB-02 — 共享 Cookie delta、完整性与本地事务
 
-- [ ] **SB-02**（约 2–3 人日；前置 SB-01）。责任：domain/core 共享契约、DesktopCookieJar 与 committer 接线、现有 CookieManager ABI 的受管桥；不做跨端传输。
+- [x] **SB-02**（约 2–3 人日；前置 SB-01）。责任：domain/core 共享契约、DesktopCookieJar 与 committer 接线、现有 CookieManager ABI 的受管桥；不做跨端传输。
   - 先写 full/partial snapshot、same-name不同path、parent/hostOnly、Secure/HttpOnly/expiry、partition unsupported、空快照、明确删除的 production 红测。
   - 实现设计 §5 的 B/W/C reconcile 和 CAS revision。真实 HTTP 在浏览器开放期间 Set-Cookie；仅浏览器改动部分合并，双方同改进入冲突。不得改旧 complete-session 接口为部分替换。
   - 统一受支持的 ABI CookieManager 与生产 port，测试真实扩展自建 jar 通过此ABI读写并在宿主HTTP中体现。任意私有自建 jar 保留能力边界。
@@ -415,3 +415,17 @@ python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261
 - 真实链路：DI 返回 Helper 的同一 applier → native 浏览器 Cookie 与并发 HTTP C 合并 → 主 Jar 与 native 均保留最新值，原 Request 401→200。关闭真实 native host 强制投影失败 → HTTP 零请求 → 关闭并重建同 profile DI → 新 native port 从 durable 完整组恢复 → HTTP 200；session canary 不落主文件、不在重启后复活。另实际 Host monitor 排队后撤销 lease，旧批次零写入，当前 owner 仍可投影；本批均隐藏窗口，不冒充键盘/页面体验验收。
 - native ABI 升至 5/x64（50064），operation 4 仅有界精确 Cookie identity 删除；ABI4 fixture 具有完整导出但旧版本，真实触达版本谓词，ABI5 缺导出仍拒绝。实际 DLL 265,728 bytes，SHA256 `a744c8b8b744a1f5760323a242880238d5e896d274c768617d4a8d1068878bda`，SDK/MSVC/Windows SDK 未变；来源清单与代码/构建摘要保持同目录可复核。DLL 是忽略目录内测试产物，不是用户体验包。
 - **SB-02 继续未完成**：普通 native 枚举的完整分区知识、UNKNOWN/UNSPECIFIED 的无损采集/投影以及清除代际元数据长期有界策略尚待收口；当前 port 对不能表示的属性明确 Unrepresentable 并保门禁。纯内存 Jar 不承诺耐久 native apply。Android 实际系统 authority/屏障由依赖本基础的 SB-04 对接，不能建立第二套普通 Cookie Jar；浏览器入口/原请求 UI 恢复仍属 SB-03，跨端仍属 SB-08 以后。本批代码和证据同提交，hash 可由本节 Git blame 定位。
+
+
+### SB-02 — 完整属性知识、真实采集与有界清除收口
+
+- 基线 `0a044419bb3abcabb04293cde20f632dfb095eb5`，沿用同一隔离 worktree/分支、两个既有代理。本批围绕同一 Cookie 完整性边界覆盖共享 DTO、Jar 持久化/回滚、HTTP/ABI 消费及 Windows 原生 port，超过 8 文件/400 行但不引入未接线服务。主代理实施 HTTP 接线并独审 Jar；未实施者独审原生属性、共享规则与最终 HTTP/ABI 接线，已关闭 Max-Age 重解析漂移、拒绝响应关闭和溢出后分区禁入分支问题。
+- 新增独立 `partitionKnowledge`，不把空 partitionKey 猜成未分区。旧存储默认 UNKNOWN；裸 Cookie 回调保留可证明的 SameSite，分区仍未知。浏览器新增/改变的未知材料拒绝导入，保留旧未知项不代表可以无损投影。JVM/Android 共享知识 3 项先真实红后绿，既有合并 17 项分别保护两个目标。
+- Windows ABI 6 仅开放固定 Cookie CDP 操作。随机保留域 nonce 探测省略 SameSite、Strict、分区 schema 与精确清理；成功才声明完整知识，不钉死 Evergreen 版本。完整 `captureCookies(base)` 保留基线身份与明确全域/全 path coverage；遇到分区/opaque/未知 schema 整组 NeedsAdapter。UNSPECIFIED 无损往返，UNKNOWN 不猜测；native replace 在探测/枚举后、首次用户写入前再次复核 lease。实际测试 Runtime 仍为 `157.0.4341.46`，不声称所有 Runtime 均支持。
+- 真实 Desktop HTTP 保持 Bridge 一次值写，首位 network observer/缓存回调只提供有界原始头证据。最终应用响应按对应 exchange 回核后，opaque mutation token 仅 CAS 升级元数据；后来的同值写入、跨实例 authority 重载与不确定回滚都使旧确认失效。未变的同进程 B/W/C 项保留凭据；确认写盘失败恢复属性及 token，不重写旧值。原始 Partitioned 响应整批拒绝且关闭响应；缺链、非受管 Jar、跨线程、尾部或预算不足保持未知。兼容 ABI 在 HTTP 内不能把 Cookie.toString 当完整原头，实际扩展自建 Jar 的认证仍可经相同主 Jar 生效。
+- OkHttp 5.3.2 缺公开 Call.client，窄适配只对精确 RealCall 调用其公开 getClient 核验实际客户端布局；没有私有字段/setAccessible。失败或升级不匹配只降知识，维护边界见设计 §5。真实缓存夹具分别证明：304 合并时消费 fresh/Strict；随后强制缓存实际返回旧缓存头时消费 old/UNSPECIFIED，知识不能借用上一网络响应。每阶段 revision 恰为一次值写和一次属性确认，不额外写值；不将观察到的旧缓存头归因为本次实现，也不修改缓存策略。
+- 域清除代际上限 4096；超限提升全局单调屏障并清空域表，允许保守失效无关旧快照，但不删除无关 Cookie，也不淘汰后复活旧代际。旧超限/非规范键读取时提升至已知最大屏障；序号耗尽在任何删除前失败。清除 3 项验证大批输入、长期边界、重启及旧 epoch 拒绝。
+- 有效红证据：`sb02-http-cookie-knowledge-red-20261115-xml` 的 redirect 知识断言；`sb02-cookie-observation-http-red-20261115-xml` 的 Jar 4 项及真实 304/缓存前置；`sb02-observation-external-red-http-green-20261115-xml` 的跨实例同值重载旧票误确认（expected 0 / actual 1）。最初分区响应测试因缓存临时文件未关闭而清理失败，未冒充属性红，已修关闭后实测绿。最初 cache-only fresh 期望与实际缓存头不符，保留原 XML，按真实逐阶段响应修正夹具断言。
+- 最终组合证据共 **143 个不同平台/用例组合，零失败/错误/跳过**：共享 JVM 20（`sb02-native-attributes-knowledge-green-seed-red-20261115-xml` 中仅共享类）/Android 20（`sb02-cookie-knowledge-android-final-20261115-xml`）；native 属性5+投影2+既有native7+Runtime1（`sb02-native-attributes-final-20261115-xml`，15）；`sb02-http-jar-final-20261115-xml` 中 Jar21/Persistence8/Observation6/Clear3 和 app HTTP4/ABI4/Helper17/Wiring2 全绿；Store10/Session11 的旧作者控制快照缺新增知识，已仅明确其未分区声明，真实 HTTP SameSite 用例改消费 production observation，不给裸回调伪造知识，最终与实际原生提交/重启2项一起在 `sb02-session-capture-final-20261115-xml` 补验全绿。未受修改影响的已通过范围复用，未执行完整模块或仓库全量。
+- 格式证据：`sb02-batch3-changed-check-final-20261115` 的 21 个 Kotlin 文件检查成功；22 文件总检查 `sb02-batch3-format-check-20261115` 仅剩 Helper 在 HEAD 已存在的 10 项基线（import 排序、旧声明间距/长条件/空行及 3 个 const 命名），新增接线无新违规，不为此重排旧实现。`git diff --check` 通过。末轮只做排版，复用上述行为绿，不重复扩大验证；未打包、推送、分配版本或更新公共功能承诺。
+- **SB-02 退出审计**：共享 delta/CAS、真实 B/W/C 并发 HTTP、扩展 ABI 同主存、Prepared/receipt/native pending/修复门禁、取消与重启恢复、完整未分区属性及未知/分区失败边界、有界清除和风险独审均有上述及前两批证据。实际提交集成改为 production `captureCookies(base)`，移除受控手工映射和强制 Lax。Android 的实际 WebView authority/异步应用及 Mac port 仍分别属 SB-04/05；本项没有新页面入口、用户验收、跨端同步或发布声明。格式与提交结果随本条同批保存，hash 可用 Git blame 定位；唯一 active 转 SB-03。

@@ -7,6 +7,9 @@ import okhttp3.HttpUrl
 enum class SessionCookieSameSite { UNKNOWN, UNSPECIFIED, NONE, LAX, STRICT }
 
 @Serializable
+enum class CookiePartitionKnowledge { UNKNOWN, UNPARTITIONED, PARTITIONED }
+
+@Serializable
 data class SessionCookie(
     val name: String,
     val value: String,
@@ -18,6 +21,7 @@ data class SessionCookie(
     val httpOnly: Boolean,
     val sameSite: SessionCookieSameSite,
     val partitionKey: String? = null,
+    val partitionKnowledge: CookiePartitionKnowledge = CookiePartitionKnowledge.UNKNOWN,
 ) {
     val key: CookieKey get() = CookieKey(name, canonicalDomain, path, partitionKey)
     override fun toString(): String = "SessionCookie(<redacted>)"

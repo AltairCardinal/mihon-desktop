@@ -59,7 +59,8 @@ class DesktopCookieJar(
     private val mutationLock = Any()
     private val incarnation = UUID.randomUUID().toString()
 
-    private val sameSites = mutableMapOf<CookieIdentity, SessionCookieSameSite>()
+    private val cookieAttributes = mutableMapOf<CookieIdentity, CookieAttributes>()
+    private val mutationTokens = mutableMapOf<CookieIdentity, Any>()
     private var revision = 0L
     private var clearSequence = 0L
     private var globalClearGeneration = 0L
@@ -78,7 +79,7 @@ class DesktopCookieJar(
     private data class PreparedApply(val record: CookieApplyRecord, val merged: CookieMergeResult.Merged)
     private data class Authority(
         val store: PersistedCookieStore,
-        val restored: List<Triple<String, Cookie, SessionCookieSameSite>>,
+        val restored: List<Triple<String, Cookie, CookieAttributes>>,
     )
 
     override fun prepare(
@@ -211,7 +212,7 @@ class DesktopCookieJar(
                 }
                 val owned = preparedApply?.takeIf { it.record.operationId == active.operationId }
                 val diskScope = authority.restored.filter { it.second.inScope(active.scope) }
-                    .map { it.second.toSessionCookie().copy(sameSite = it.third) }.toSet()
+                    .map { it.second.toSessionCookie().withAttributes(it.third) }.toSet()
                 val liveScope = snapshotLocked(active.scope).cookies.filter { it.expiresAt != null }.toSet()
                 val initialCommitProof =
                     rollbackUncertain && owned != null && receipt != null &&
@@ -231,7 +232,13 @@ class DesktopCookieJar(
                     val newSessions = if (initialCommitProof) {
                         owned!!.merged.cookies.filter {
                             it.expiresAt == null
-                        }.map { Triple(it.canonicalDomain, it.toOkHttpCookie(), it.sameSite) }
+                        }.map {
+                            Triple(
+                                it.canonicalDomain,
+                                it.toOkHttpCookie(),
+                                CookieAttributes(it.sameSite, it.partitionKnowledge),
+                            )
+                        }
                     } else {
                         emptyList()
                     }
@@ -279,7 +286,7 @@ class DesktopCookieJar(
                     return@locked false
                 }
                 val durableCookies = authority.restored.filter { it.second.inScope(record.scope) }
-                    .map { it.second.toSessionCookie().copy(sameSite = it.third) }.toSet()
+                    .map { it.second.toSessionCookie().withAttributes(it.third) }.toSet()
                 if (durableCookies != target.cookies.filter { it.expiresAt != null }.toSet()) return@locked false
                 if (receipt?.pending == true) {
                     applyReceipt =
@@ -344,10 +351,23 @@ class DesktopCookieJar(
     )
 
     private fun replaceScope(scope: CookieScope, cookies: List<SessionCookie>) {
-        cookieStore.values.forEach { stored -> stored.values.removeAll { it.inScope(scope) } }
+        val desiredKeys = cookies.mapTo(hashSetOf()) { CookieIdentity.from(it.toOkHttpCookie()) }
+        cookieStore.values.forEach { stored ->
+            stored.entries.removeIf { it.value.inScope(scope) && it.key !in desiredKeys }
+        }
         cookieStore.entries.removeIf { it.value.isEmpty() }
         retainAttributes()
-        cookies.forEach { putCookie(it.canonicalDomain, it.toOkHttpCookie(), it.sameSite) }
+        cookies.forEach { cookie ->
+            val identity = CookieIdentity.from(cookie.toOkHttpCookie())
+            val previous = cookieStore.values.firstNotNullOfOrNull { it[identity] }
+            if (previous?.toSessionCookie() != cookie) {
+                putCookie(
+                    cookie.canonicalDomain,
+                    cookie.toOkHttpCookie(),
+                    CookieAttributes(cookie.sameSite, cookie.partitionKnowledge),
+                )
+            }
+        }
     }
 
     private fun sessionEntries() = cookieStore.flatMap { (bucket, cookies) ->
@@ -355,7 +375,8 @@ class DesktopCookieJar(
             Triple(
                 bucket,
                 it,
-                sameSites[CookieIdentity.from(it)] ?: SessionCookieSameSite.UNKNOWN,
+                cookieAttributes[CookieIdentity.from(it)]
+                    ?: CookieAttributes(SessionCookieSameSite.UNKNOWN, CookiePartitionKnowledge.UNKNOWN),
             )
         }
     }
@@ -567,10 +588,7 @@ class DesktopCookieJar(
             }
             try {
                 transaction(origin, current.scope, proposed.cookies.map { it.toOkHttpCookie() }) {
-                    cookieStore.values.forEach { cookies -> cookies.values.removeAll { it.inScope(current.scope) } }
-                    cookieStore.entries.removeIf { it.value.isEmpty() }
-                    retainAttributes()
-                    proposed.cookies.forEach { putCookie(it.canonicalDomain, it.toOkHttpCookie(), it.sameSite) }
+                    replaceScope(current.scope, proposed.cookies)
                 }
                 CookieCommitResult.Committed(snapshotLocked(frozenScope))
             } catch (_: Exception) {
@@ -584,6 +602,7 @@ class DesktopCookieJar(
         url: HttpUrl,
         headers: List<String>,
         origin: CookieMutationOrigin = CookieMutationOrigin.Http,
+        attributesKnown: Boolean = true,
     ): RawCookieResult {
         if (headers.isEmpty()) return RawCookieResult.Applied(0)
         if (headers.size > CookieLimits().maxCookies ||
@@ -614,7 +633,12 @@ class DesktopCookieJar(
             val current = snapshotLocked(scope)
             val imported = parsed.map { (cookie, sameSite) ->
                 cookie.toSessionCookie().copy(
-                    sameSite = sameSite,
+                    sameSite = if (attributesKnown) sameSite else SessionCookieSameSite.UNKNOWN,
+                    partitionKnowledge = if (attributesKnown) {
+                        CookiePartitionKnowledge.UNPARTITIONED
+                    } else {
+                        CookiePartitionKnowledge.UNKNOWN
+                    },
                     expiresAt = cookie.expiresAt.takeIf {
                         cookie.persistent
                     }?.coerceAtLeast(0),
@@ -639,7 +663,22 @@ class DesktopCookieJar(
                     parsed.map {
                         it.first
                     },
-                ) { parsed.forEach { (cookie, sameSite) -> putCookie(url.host, cookie, sameSite) } }
+                ) {
+                    parsed.forEach { (cookie, sameSite) ->
+                        putCookie(
+                            url.host,
+                            cookie,
+                            CookieAttributes(
+                                if (attributesKnown) sameSite else SessionCookieSameSite.UNKNOWN,
+                                if (attributesKnown) {
+                                    CookiePartitionKnowledge.UNPARTITIONED
+                                } else {
+                                    CookiePartitionKnowledge.UNKNOWN
+                                },
+                            ),
+                        )
+                    }
+                }
                 RawCookieResult.Applied(parsed.size)
             } catch (_: Exception) {
                 RawCookieResult.PersistenceFailure
@@ -653,7 +692,14 @@ class DesktopCookieJar(
 
     private fun Cookie.toSessionCookie() = SessionCookie(
         name, value, domain, hostOnly, path, expiresAt.takeIf { persistent }, secure, httpOnly,
-        sameSites[CookieIdentity.from(this)] ?: SessionCookieSameSite.UNKNOWN,
+        cookieAttributes[CookieIdentity.from(this)]?.sameSite ?: SessionCookieSameSite.UNKNOWN,
+        partitionKnowledge =
+        cookieAttributes[CookieIdentity.from(this)]?.partitionKnowledge ?: CookiePartitionKnowledge.UNKNOWN,
+    )
+
+    private fun SessionCookie.withAttributes(attributes: CookieAttributes) = copy(
+        sameSite = attributes.sameSite,
+        partitionKnowledge = attributes.partitionKnowledge,
     )
 
     private fun SessionCookie.toOkHttpCookie(): Cookie = Cookie.Builder().name(name).value(value)
@@ -672,7 +718,9 @@ class DesktopCookieJar(
     }
 
     private fun retainAttributes() {
-        sameSites.keys.retainAll(cookieStore.values.flatMap { it.keys }.toSet())
+        val keys = cookieStore.values.flatMap { it.keys }.toSet()
+        cookieAttributes.keys.retainAll(keys)
+        mutationTokens.keys.retainAll(keys)
     }
 
     private fun transaction(
@@ -697,7 +745,8 @@ class DesktopCookieJar(
                 throw IOException("Cookie session recovery is required")
             }
             val previousStore = snapshotCookieStore()
-            val previousAttributes = sameSites.toMap()
+            val previousAttributes = cookieAttributes.toMap()
+            val previousTokens = mutationTokens.toMap()
             val previousRevision = revision
             val previousOrigin = lastOrigin
             val previousReceipt = applyReceipt
@@ -744,8 +793,10 @@ class DesktopCookieJar(
                 applyStatus.value = CookieApplyStatus.Ready
             } catch (_: Exception) {
                 restoreCookieStore(previousStore)
-                sameSites.clear()
-                sameSites.putAll(previousAttributes)
+                cookieAttributes.clear()
+                cookieAttributes.putAll(previousAttributes)
+                mutationTokens.clear()
+                mutationTokens.putAll(previousTokens)
                 revision = previousRevision
                 lastOrigin = previousOrigin
                 applyReceipt = previousReceipt
@@ -794,7 +845,8 @@ class DesktopCookieJar(
         action: () -> Unit,
     ) {
         val previousStore = snapshotCookieStore()
-        val previousAttributes = sameSites.toMap()
+        val previousAttributes = cookieAttributes.toMap()
+        val previousTokens = mutationTokens.toMap()
         val previousRevision = revision
         val previousOrigin = lastOrigin
         val previousReceipt = applyReceipt
@@ -824,8 +876,10 @@ class DesktopCookieJar(
             persistToDiskOrThrow()
         } catch (error: Exception) {
             restoreCookieStore(previousStore)
-            sameSites.clear()
-            sameSites.putAll(previousAttributes)
+            cookieAttributes.clear()
+            cookieAttributes.putAll(previousAttributes)
+            mutationTokens.clear()
+            mutationTokens.putAll(previousTokens)
             revision = previousRevision
             lastOrigin = previousOrigin
             applyReceipt = previousReceipt
@@ -890,6 +944,64 @@ class DesktopCookieJar(
                         cookies.forEach { putCookie(url.host, it) }
                     }
                 }
+            }
+        }
+    }
+
+    /** The same single value write as the ordinary callback, with opaque identities for later metadata confirmation. */
+    internal fun saveForObservation(
+        url: HttpUrl,
+        cookies: List<Cookie>,
+    ): CookieObservationReceipt = synchronized(mutationLock) {
+        val frozen = cookies.toList()
+        saveFromResponse(url, frozen)
+        CookieObservationReceipt(
+            frozen.associate { cookie ->
+                CookieKey(cookie.name, cookie.domain, cookie.path) to
+                    checkNotNull(mutationTokens[CookieIdentity.from(cookie)])
+            },
+        )
+    }
+
+    /** Confirms attributes only while each exact value mutation is still current; it never writes Cookie values. */
+    internal fun confirmObserved(receipt: CookieObservationReceipt, attrs: Map<CookieKey, CookieAttributes>): Int {
+        val frozen = attrs.toMap()
+        return synchronized(mutationLock) {
+            val incoming = receipt.entries.mapNotNull { (key, token) ->
+                val identity = CookieIdentity(key.name, key.canonicalDomain, key.path)
+                val attributes = frozen[key] ?: return@mapNotNull null
+                if (attributes.sameSite == SessionCookieSameSite.UNKNOWN ||
+                    attributes.partitionKnowledge != CookiePartitionKnowledge.UNPARTITIONED ||
+                    mutationTokens[identity] !== token || attributes == cookieAttributes[identity]
+                ) {
+                    null
+                } else {
+                    cookieStore.values.firstNotNullOfOrNull { it[identity] }
+                }
+            }
+            if (incoming.isEmpty()) return@synchronized 0
+            writeAccess(incoming, incoming.mapTo(linkedSetOf()) { it.domain }) {
+                val changes = receipt.entries.mapNotNull { (key, token) ->
+                    val identity = CookieIdentity(key.name, key.canonicalDomain, key.path)
+                    val attributes = frozen[key] ?: return@mapNotNull null
+                    if (attributes.sameSite == SessionCookieSameSite.UNKNOWN ||
+                        attributes.partitionKnowledge != CookiePartitionKnowledge.UNPARTITIONED ||
+                        mutationTokens[identity] !== token || cookieAttributes[identity] == attributes ||
+                        cookieStore.values.none { (it[identity]?.expiresAt ?: 0) > System.currentTimeMillis() }
+                    ) {
+                        return@mapNotNull null
+                    }
+                    identity to attributes
+                }
+                if (changes.isNotEmpty()) {
+                    mutateCookies(CookieMutationOrigin.Http) {
+                        changes.forEach { (identity, attributes) ->
+                            cookieAttributes[identity] = attributes
+                            mutationTokens[identity] = Any()
+                        }
+                    }
+                }
+                changes.size
             }
         }
     }
@@ -976,9 +1088,12 @@ class DesktopCookieJar(
         synchronized(mutationLock) {
             writeAccess {
                 mutateCookies(CookieMutationOrigin.Clear) {
+                    val generation = nextClearGeneration()
                     cookieStore.clear()
-                    sameSites.clear()
-                    globalClearGeneration = ++clearSequence
+                    cookieAttributes.clear()
+                    mutationTokens.clear()
+                    globalClearGeneration = generation
+                    domainClearGenerations.clear()
                 }
             }
         }
@@ -987,12 +1102,13 @@ class DesktopCookieJar(
     /** Removes all cookies for the supplied hosts and their subdomains. */
     fun clearDomains(domains: Set<String>): Int {
         return synchronized(mutationLock) {
-            val normalized = domains.map { it.lowercase().trimStart('.') }.filter { it.isNotBlank() }.toSet()
+            val normalized = domains.mapNotNull(SourceSessionMerge::canonicalCookieDomain).toSet()
             writeAccess(targetHosts = normalized) {
                 val affected = linkedSetOf<String>()
                 val clearedCookieDomains = linkedSetOf<String>()
                 if (normalized.isNotEmpty()) {
                     mutateCookies(CookieMutationOrigin.Clear) {
+                        val generation = nextClearGeneration()
                         for ((bucket, cookies) in cookieStore.entries.toList()) {
                             val wholeBucket = normalized.any { domain ->
                                 bucket.equals(domain, true) ||
@@ -1012,13 +1128,29 @@ class DesktopCookieJar(
                                 if (cookies.isEmpty()) cookieStore.remove(bucket)
                             }
                         }
-                        val generation = ++clearSequence
-                        (normalized + clearedCookieDomains).forEach { domainClearGenerations[it] = generation }
+                        recordDomainClear(normalized + clearedCookieDomains, generation)
                         retainAttributes()
                     }
                 }
                 affected.size
             }
+        }
+    }
+
+    private fun nextClearGeneration(): Long {
+        if (clearSequence == Long.MAX_VALUE) throw IOException("Cookie clear generation exhausted")
+        return ++clearSequence
+    }
+
+    private fun recordDomainClear(domains: Set<String>, generation: Long) {
+        if (domains.size > MAX_DOMAIN_CLEAR_GENERATIONS ||
+            domainClearGenerations.size + domains.count { it !in domainClearGenerations } > MAX_DOMAIN_CLEAR_GENERATIONS
+        ) {
+            // A global fence invalidates every older scope before forgetting any per-domain fence.
+            globalClearGeneration = generation
+            domainClearGenerations.clear()
+        } else {
+            domains.forEach { domainClearGenerations[it] = generation }
         }
     }
 
@@ -1035,12 +1167,20 @@ class DesktopCookieJar(
         }
     }
 
-    private fun putCookie(bucket: String, cookie: Cookie, sameSite: SessionCookieSameSite = cookie.sessionSameSite()) {
+    private fun putCookie(
+        bucket: String,
+        cookie: Cookie,
+        attributes: CookieAttributes = CookieAttributes(
+            cookie.sessionSameSite(),
+            CookiePartitionKnowledge.UNKNOWN,
+        ),
+    ) {
         val identity = CookieIdentity.from(cookie)
         cookieStore.values.forEach { it.remove(identity) }
         cookieStore.entries.removeIf { it.value.isEmpty() }
         cookieStore.getOrPut(bucket) { linkedMapOf() }[identity] = cookie
-        sameSites[identity] = sameSite
+        cookieAttributes[identity] = attributes
+        mutationTokens[identity] = Any()
     }
 
     private fun removeCookiesDeliverableToHost(targetHost: String) {
@@ -1075,7 +1215,8 @@ class DesktopCookieJar(
         } catch (_: Exception) {
             // Corrupt or unreadable file — start fresh
             cookieStore.clear()
-            sameSites.clear()
+            cookieAttributes.clear()
+            mutationTokens.clear()
             domainClearGenerations.clear()
             revision = 0
             clearSequence = 0
@@ -1119,28 +1260,45 @@ class DesktopCookieJar(
         }
         val now = System.currentTimeMillis()
         val restored = store.cookies.flatMap { (domain, cookies) ->
-            cookies.filter { it.expiresAt > now }.map { Triple(domain, it.toCookie(), it.sameSite) }
+            cookies.filter {
+                it.expiresAt > now
+            }.map { Triple(domain, it.toCookie(), CookieAttributes(it.sameSite, it.partitionKnowledge)) }
         }
         return Authority(store, restored)
     }
 
     private fun publishAuthority(
         authority: Authority,
-        sessions: List<Triple<String, Cookie, SessionCookieSameSite>> = emptyList(),
+        sessions: List<Triple<String, Cookie, CookieAttributes>> = emptyList(),
     ) {
+        if (!rollbackUncertain && authority.store == persistedState() &&
+            sessions.toSet() == sessionEntries().toSet()
+        ) {
+            return
+        }
         cookieStore.clear()
-        sameSites.clear()
+        cookieAttributes.clear()
+        mutationTokens.clear()
         domainClearGenerations.clear()
         val store = authority.store
         revision = store.revision
         clearSequence = store.clearSequence
         globalClearGeneration =
             store.globalClearGeneration
-        domainClearGenerations.putAll(store.domainClearGenerations)
+        if (store.domainClearGenerations.size > MAX_DOMAIN_CLEAR_GENERATIONS ||
+            store.domainClearGenerations.keys.any { SourceSessionMerge.canonicalCookieDomain(it) != it }
+        ) {
+            // Loading old metadata does not write the authority or reset its monotonic sequence.
+            globalClearGeneration = maxOf(globalClearGeneration, store.domainClearGenerations.values.maxOrNull() ?: 0)
+        } else {
+            domainClearGenerations.putAll(store.domainClearGenerations)
+        }
         lastOrigin = store.lastOrigin
         applyReceipt =
             store.applyReceipt
-        (authority.restored + sessions).forEach { (domain, cookie, sameSite) -> putCookie(domain, cookie, sameSite) }
+        (authority.restored + sessions).forEach { (domain, cookie, attributes) ->
+            putCookie(domain, cookie, attributes)
+        }
     }
 
     private fun persistToDisk() {
@@ -1175,7 +1333,13 @@ class DesktopCookieJar(
         val toSave = cookieStore.entries.associate { (domain, cookies) ->
             domain to cookies.values
                 .filter { it.persistent && it.expiresAt > now }
-                .map { PersistedCookie.from(it, sameSites[CookieIdentity.from(it)] ?: SessionCookieSameSite.UNKNOWN) }
+                .map {
+                    PersistedCookie.from(
+                        it,
+                        cookieAttributes[CookieIdentity.from(it)]
+                            ?: CookieAttributes(SessionCookieSameSite.UNKNOWN, CookiePartitionKnowledge.UNKNOWN),
+                    )
+                }
         }.filterValues { it.isNotEmpty() }
         return PersistedCookieStore(
             2,
@@ -1225,6 +1389,7 @@ class DesktopCookieJar(
     }
 
     companion object {
+        private const val MAX_DOMAIN_CLEAR_GENERATIONS = 4096
         private val json = Json { ignoreUnknownKeys = true }
     }
 }
@@ -1237,6 +1402,15 @@ sealed interface RawCookieResult {
     data object NeedsAdapter : RawCookieResult
     data object Invalid : RawCookieResult
     data object PersistenceFailure : RawCookieResult
+}
+
+internal data class CookieAttributes(
+    val sameSite: SessionCookieSameSite,
+    val partitionKnowledge: CookiePartitionKnowledge,
+)
+
+internal class CookieObservationReceipt internal constructor(internal val entries: Map<CookieKey, Any>) {
+    override fun toString(): String = "CookieObservationReceipt(<redacted>)"
 }
 
 sealed interface CookieCommitResult {
@@ -1277,6 +1451,7 @@ private data class PersistedCookie(
     val httpOnly: Boolean,
     val hostOnly: Boolean = false,
     val sameSite: SessionCookieSameSite = SessionCookieSameSite.UNKNOWN,
+    val partitionKnowledge: CookiePartitionKnowledge = CookiePartitionKnowledge.UNKNOWN,
 ) {
     override fun toString(): String = "PersistedCookie(<redacted>)"
 
@@ -1292,7 +1467,7 @@ private data class PersistedCookie(
         .build()
 
     companion object {
-        fun from(cookie: Cookie, sameSite: SessionCookieSameSite) = PersistedCookie(
+        fun from(cookie: Cookie, attributes: CookieAttributes) = PersistedCookie(
             name = cookie.name,
             value = cookie.value,
             domain = cookie.domain,
@@ -1301,7 +1476,8 @@ private data class PersistedCookie(
             secure = cookie.secure,
             httpOnly = cookie.httpOnly,
             hostOnly = cookie.hostOnly,
-            sameSite = sameSite,
+            sameSite = attributes.sameSite,
+            partitionKnowledge = attributes.partitionKnowledge,
         )
     }
 }

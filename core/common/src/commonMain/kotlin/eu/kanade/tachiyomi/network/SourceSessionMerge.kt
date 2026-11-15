@@ -144,6 +144,14 @@ object SourceSessionMerge {
                 return CookieRejection.BudgetExceeded
             }
             if (cookie.partitionKey != null && !capabilities.partitioned) return CookieRejection.NeedsAdapter
+            if ((cookie.partitionKnowledge == CookiePartitionKnowledge.UNPARTITIONED && cookie.partitionKey != null) ||
+                (cookie.partitionKnowledge == CookiePartitionKnowledge.PARTITIONED && cookie.partitionKey == null)
+            ) {
+                return CookieRejection.InvalidCookie
+            }
+            if (cookie.partitionKey != null && cookie.partitionKnowledge != CookiePartitionKnowledge.PARTITIONED) {
+                return CookieRejection.NeedsAdapter
+            }
             if (!capabilities.sameSite &&
                 cookie.sameSite !in setOf(SessionCookieSameSite.UNKNOWN, SessionCookieSameSite.UNSPECIFIED)
             ) {
@@ -198,7 +206,14 @@ object SourceSessionMerge {
         validate(current, capabilities, limits)?.let { return it }
         validate(proposed, capabilities, limits)?.let { return it }
         val before = normalized(current.cookies).associateBy { it.key }
-        if (normalized(proposed.cookies).any { it.sameSite == SessionCookieSameSite.UNKNOWN && before[it.key] != it }) {
+        if (normalized(proposed.cookies).any {
+                (
+                    it.sameSite == SessionCookieSameSite.UNKNOWN ||
+                        it.partitionKnowledge == CookiePartitionKnowledge.UNKNOWN
+                    ) &&
+                    before[it.key] != it
+            }
+        ) {
             return CookieRejection.NeedsAdapter
         }
         return null
@@ -250,9 +265,17 @@ object SourceSessionMerge {
     private fun SessionCookie.isExpired(nowMillis: Long): Boolean = expiresAt != null && expiresAt <= nowMillis
 
     private fun differsOnlyInAttributeKnowledge(before: SessionCookie, after: SessionCookie): Boolean =
-        before.sameSite != after.sameSite &&
-            (before.sameSite == SessionCookieSameSite.UNKNOWN || after.sameSite == SessionCookieSameSite.UNKNOWN) &&
-            before.copy(sameSite = after.sameSite) == after
+        before != after &&
+            (
+                before.sameSite == after.sameSite || before.sameSite == SessionCookieSameSite.UNKNOWN ||
+                    after.sameSite == SessionCookieSameSite.UNKNOWN
+                ) &&
+            (
+                before.partitionKnowledge == after.partitionKnowledge ||
+                    before.partitionKnowledge == CookiePartitionKnowledge.UNKNOWN ||
+                    after.partitionKnowledge == CookiePartitionKnowledge.UNKNOWN
+                ) &&
+            before.copy(sameSite = after.sameSite, partitionKnowledge = after.partitionKnowledge) == after
 
     private fun rejected(reason: CookieRejection): CookieMergeResult = CookieMergeResult.Rejected(reason)
 }

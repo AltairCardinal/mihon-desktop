@@ -1,5 +1,6 @@
 package mihon.desktop.network
 
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieProjectionPort
 import eu.kanade.tachiyomi.network.CookieProjectionResult
 import eu.kanade.tachiyomi.network.CookieSnapshot
@@ -24,8 +25,8 @@ class WindowsCookieProjectionPort(
     ): CookieProjectionPort = WindowsCookieProjectionPort(host, isCurrent)
     override suspend fun replaceScope(operationId: String, target: CookieSnapshot): CookieProjectionResult {
         if (SourceSessionMerge.validate(target) != null || target.cookies.any {
-                it.partitionKey != null ||
-                    it.sameSite in setOf(SessionCookieSameSite.UNKNOWN, SessionCookieSameSite.UNSPECIFIED)
+                it.partitionKey != null || it.partitionKnowledge != CookiePartitionKnowledge.UNPARTITIONED ||
+                    it.sameSite == SessionCookieSameSite.UNKNOWN
             }
         ) {
             return CookieProjectionResult.Unrepresentable
@@ -41,16 +42,20 @@ class WindowsCookieProjectionPort(
                 cookie.secure,
                 cookie.httpOnly,
                 when (cookie.sameSite) {
+                    SessionCookieSameSite.UNSPECIFIED -> -1
                     SessionCookieSameSite.NONE -> 0
                     SessionCookieSameSite.LAX -> 1
                     SessionCookieSameSite.STRICT -> 2
                     else -> return CookieProjectionResult.Unrepresentable
                 },
+                WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
             )
         }
         return try {
             host.replaceCookies(target.scope, cookies, isCurrent)
             CookieProjectionResult.Applied
+        } catch (_: WindowsSourceBrowserHost.CookieAttributesUnavailableException) {
+            CookieProjectionResult.Unrepresentable
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

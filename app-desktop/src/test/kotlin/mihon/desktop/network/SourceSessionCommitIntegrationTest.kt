@@ -2,6 +2,7 @@ package mihon.desktop.network
 
 import com.sun.net.httpserver.HttpServer
 import eu.kanade.tachiyomi.network.CookieApplyResult
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.network.SessionCookieSameSite
@@ -83,6 +84,7 @@ class SourceSessionCommitIntegrationTest {
                         false,
                         true,
                         SessionCookieSameSite.LAX,
+                        partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
                     )
                 val web = base.copy(cookies = base.cookies.map { it.copy(value = "browser-persisted") } + ephemeral)
                 val host = assertInstanceOf(
@@ -103,6 +105,7 @@ class SourceSessionCommitIntegrationTest {
                                 false,
                                 true,
                                 1,
+                                partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
                             ),
                             WindowsSourceBrowserHost.Cookie(
                                 "ephemeral",
@@ -113,6 +116,7 @@ class SourceSessionCommitIntegrationTest {
                                 false,
                                 true,
                                 1,
+                                partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
                             ),
                         ),
                     )
@@ -218,28 +222,25 @@ class SourceSessionCommitIntegrationTest {
                     host.navigate(
                         url.resolve("/login")!!,
                         listOf(
-                            WindowsSourceBrowserHost.Cookie("sid", "browser-new", url.host, "/", null, false, true, 1),
+                            WindowsSourceBrowserHost.Cookie(
+                                "sid",
+                                "browser-new",
+                                url.host,
+                                "/",
+                                null,
+                                false,
+                                true,
+                                1,
+                                partitionState = WindowsSourceBrowserHost.CookiePartitionState.Unpartitioned,
+                            ),
                         ),
                     )
                     withTimeout(20_000) { while (host.state().navigations == 0) delay(25) }
                     assertEquals(200, code(client, url.resolve("/refresh")!!.toString()))
-                    // Only this fixture owns the complete unpartitioned group;
-                    // general native export is a later capability gate.
-                    val web = base.copy(
-                        cookies = host.cookies().map {
-                            SessionCookie(
-                                it.name,
-                                it.value,
-                                it.domain,
-                                it.hostOnly,
-                                it.path,
-                                it.expiresAt,
-                                it.secure,
-                                it.httpOnly,
-                                SessionCookieSameSite.LAX,
-                            )
-                        },
-                    )
+                    val web = assertInstanceOf(
+                        WindowsSourceBrowserHost.CookieCaptureResult.Complete::class.java,
+                        host.captureCookies(base),
+                    ).snapshot
                     applier.bindProjection(WindowsCookieProjectionPort(host)).use {
                         val result = applier.apply(base, web)
                         assertEquals(

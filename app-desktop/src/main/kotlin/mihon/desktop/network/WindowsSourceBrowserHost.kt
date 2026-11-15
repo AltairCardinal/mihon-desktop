@@ -7,11 +7,13 @@ import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.WString
 import eu.kanade.tachiyomi.network.CookieCoverage
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.CookieSnapshot
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.network.SourceSessionMerge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,16 +22,24 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import mihon.desktop.platform.DesktopPlatformPaths
 import okhttp3.HttpUrl
 import java.io.File
+import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 
@@ -101,6 +111,18 @@ class WindowsSourceBrowserHost private constructor(
         val focusExitDirection: Int,
     )
 
+    private var cookieProtocolSupported: Boolean? = null
+
+    class CookieAttributesUnavailableException internal constructor() :
+        IllegalStateException("Browser Cookie attributes unavailable")
+
+    enum class CookiePartitionState { Unknown, Unpartitioned, Partitioned, Opaque }
+
+    sealed interface CookieCaptureResult {
+        data class Complete(val snapshot: CookieSnapshot) : CookieCaptureResult
+        data object NeedsAdapter : CookieCaptureResult
+    }
+
     class Cookie(
         val name: String,
         val value: String,
@@ -110,6 +132,8 @@ class WindowsSourceBrowserHost private constructor(
         val secure: Boolean,
         val httpOnly: Boolean,
         val sameSite: Int,
+        val partitionState: CookiePartitionState = CookiePartitionState.Unknown,
+        val partitionKey: String? = null,
     ) {
         val hostOnly: Boolean get() = !domain.startsWith('.')
         override fun toString(): String = "NativeBrowserCookie(value=<redacted>)"
@@ -120,6 +144,9 @@ class WindowsSourceBrowserHost private constructor(
         val cookies = initialCookies.toList()
         require(cookies.size <= 4096) { "Cookie count exceeds native limit" }
         cookies.forEach { cookie ->
+            require(cookie.partitionState == CookiePartitionState.Unpartitioned && cookie.partitionKey == null) {
+                "Unsupported browser Cookie partition knowledge"
+            }
             require(
                 cookie.name.isNotEmpty() && cookie.name.length <= 1024 &&
                     cookie.name.all {
@@ -141,7 +168,7 @@ class WindowsSourceBrowserHost private constructor(
                     cookie.path.none { it.code < 32 || it.code == 127 },
             ) { "Invalid cookie path" }
             require(cookie.expiresAt == null || cookie.expiresAt >= 0) { "Invalid cookie expiry" }
-            require(cookie.sameSite in 0..2) { "Invalid SameSite" }
+            require(cookie.sameSite in -1..2) { "Invalid SameSite" }
             // Validate all HTTP-consumable fields before the batch's first native mutation.
             okhttp3.Cookie.Builder().name(cookie.name).value(cookie.value)
                 .domain(cookie.domain.trimStart('.')).path(cookie.path).build()
@@ -163,16 +190,15 @@ class WindowsSourceBrowserHost private constructor(
     }
 
     private fun writeAndConfirmCookies(cookies: List<Cookie>, context: CoroutineContext) {
-        cookies.forEach { cookie ->
+        if (cookies.isNotEmpty()) {
             context.ensureActive()
-            val result = api.sb_cookie(
-                handle, WString(cookie.name), WString(cookie.value), WString(cookie.domain), WString(cookie.path),
-                cookie.expiresAt?.div(
-                    1000.0,
-                ) ?: -1.0,
-                if (cookie.secure) 1 else 0, if (cookie.httpOnly) 1 else 0, cookie.sameSite,
+            if (!ensureCookieCapabilities()) throw CookieAttributesUnavailableException()
+            mutateCookies(
+                6,
+                buildJsonObject {
+                    put("cookies", buildJsonArray { cookies.forEach { add(cookieParameters(it)) } })
+                },
             )
-            check(result == 0) { "Browser cookie write failed (code=$result); navigation was not started" }
         }
         if (cookies.isNotEmpty()) {
             context.ensureActive()
@@ -182,7 +208,7 @@ class WindowsSourceBrowserHost private constructor(
                 val actual = snapshot.singleOrNull {
                     it.name == expected.name &&
                         it.domain.trimStart('.').equals(expected.domain.trimStart('.'), ignoreCase = true) &&
-                        it.path == expected.path
+                        it.path == expected.path && it.partitionState == CookiePartitionState.Unpartitioned
                 }
                 val confirmed = if (expected.expiresAt != null && expected.expiresAt <= now) {
                     actual == null
@@ -219,6 +245,44 @@ class WindowsSourceBrowserHost private constructor(
     /** Enumerates this isolated profile, including HttpOnly and cookies outside the current URL's path. */
     suspend fun cookies(): List<Cookie> = withContext(Dispatchers.IO) { readCookies() }
 
+    /** Returns full scope coverage only when native attribute knowledge is complete. */
+    suspend fun captureCookies(base: CookieSnapshot): CookieCaptureResult = withContext(Dispatchers.IO) {
+        val frozen = base.copy(
+            scope = base.scope.copy(allowedHosts = base.scope.allowedHosts.toSet()),
+            cookies = base.cookies.toList(),
+        )
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            context.ensureActive()
+            try {
+                require(SourceSessionMerge.validate(frozen) == null)
+                val hosts = frozen.scope.allowedHosts.map {
+                    checkNotNull(SourceSessionMerge.canonicalCookieDomain(it))
+                }.toSet()
+                val observed = readCookies().filter { it.inScope(hosts) }
+                if (observed.any { it.partitionState != CookiePartitionState.Unpartitioned }) {
+                    return@synchronized CookieCaptureResult.NeedsAdapter
+                }
+                val captured = frozen.copy(
+                    capturedAtMillis = System.currentTimeMillis(),
+                    cookies = observed.map { it.sessionCookie() },
+                    coverage = CookieCoverage.FullDomains(
+                        hosts + frozen.cookies.map { it.canonicalDomain } + observed.map { it.domain.trimStart('.') },
+                    ),
+                )
+                if (SourceSessionMerge.validate(captured) == null) {
+                    CookieCaptureResult.Complete(captured)
+                } else {
+                    CookieCaptureResult.NeedsAdapter
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                CookieCaptureResult.NeedsAdapter
+            }
+        }
+    }
+
     /** Replaces only this local Cookie scope; the caller owns the durable apply barrier. */
     suspend fun replaceCookies(
         scope: CookieScope,
@@ -237,11 +301,13 @@ class WindowsSourceBrowserHost private constructor(
                     cookie.name, cookie.value, cookie.domain, cookie.hostOnly, cookie.path, cookie.expiresAt,
                     cookie.secure, cookie.httpOnly,
                     when (cookie.sameSite) {
+                        -1 -> SessionCookieSameSite.UNSPECIFIED
                         0 -> SessionCookieSameSite.NONE
                         1 -> SessionCookieSameSite.LAX
                         2 -> SessionCookieSameSite.STRICT
                         else -> throw IllegalArgumentException("Unsupported browser Cookie attributes")
                     },
+                    partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
                 )
             },
             CookieCoverage.FullDomains(frozenScope.allowedHosts + desired.map { it.domain }),
@@ -253,7 +319,13 @@ class WindowsSourceBrowserHost private constructor(
             context.ensureActive()
             check(handle != 0L) { "Browser is closed" }
             check(isCurrent()) { "Browser Cookie projection lease expired" }
+            if (desired.any { it.partitionState != CookiePartitionState.Unpartitioned || it.partitionKey != null }) {
+                throw CookieAttributesUnavailableException()
+            }
             val existing = readCookies().filter { it.inScope(hosts) }
+            if (existing.any { it.partitionState != CookiePartitionState.Unpartitioned }) {
+                throw CookieAttributesUnavailableException()
+            }
             existing.forEach { cookie ->
                 // The delimiter protocol carries only a bounded exact identity, never Cookie values.
                 require(
@@ -266,6 +338,8 @@ class WindowsSourceBrowserHost private constructor(
                     },
                 )
             }
+            // Attribute probing and enumeration can wait for COM; recheck before the first user mutation.
+            check(isCurrent()) { "Browser Cookie projection lease expired" }
             existing.forEach { cookie ->
                 context.ensureActive()
                 call(4, "${cookie.name}\n${cookie.domain}\n${cookie.path}")
@@ -288,18 +362,229 @@ class WindowsSourceBrowserHost private constructor(
 
     private fun Cookie.projectionKey() = Triple(name, SourceSessionMerge.canonicalCookieDomain(domain), path)
 
-    private fun readCookies(): List<Cookie> = Json.parseToJsonElement(call(2)).jsonArray.map { entry ->
-        val cookie = entry.jsonObject
-        Cookie(
-            cookie.getValue("name").jsonPrimitive.content,
-            cookie.getValue("value").jsonPrimitive.content,
-            cookie.getValue("domain").jsonPrimitive.content,
-            cookie.getValue("path").jsonPrimitive.content,
-            cookie.getValue("expiresAt").takeUnless { it == JsonNull }?.jsonPrimitive?.long,
-            cookie.getValue("secure").jsonPrimitive.boolean,
-            cookie.getValue("httpOnly").jsonPrimitive.boolean,
-            cookie.getValue("sameSite").jsonPrimitive.int,
+    @Synchronized
+    private fun readCookies(): List<Cookie> {
+        if (!ensureCookieCapabilities()) throw CookieAttributesUnavailableException()
+        return readProtocolCookies()
+    }
+
+    private fun Cookie.sessionCookie() = SessionCookie(
+        name, value, domain.trimStart('.'), hostOnly, path, expiresAt, secure, httpOnly,
+        when (sameSite) {
+            -1 -> SessionCookieSameSite.UNSPECIFIED
+            0 -> SessionCookieSameSite.NONE
+            1 -> SessionCookieSameSite.LAX
+            2 -> SessionCookieSameSite.STRICT
+            else -> throw CookieAttributesUnavailableException()
+        },
+        partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
+    )
+
+    private fun cookieParameters(cookie: Cookie): JsonObject = buildJsonObject {
+        require(cookie.sameSite in -1..2)
+        put("name", cookie.name)
+        put("value", cookie.value)
+        put(
+            "url",
+            HttpUrl.Builder().scheme(
+                if (cookie.secure) "https" else "http",
+            ).host(cookie.domain.trimStart('.')).build().toString(),
         )
+        if (!cookie.hostOnly) put("domain", cookie.domain)
+        put("path", cookie.path)
+        put("secure", cookie.secure)
+        put("httpOnly", cookie.httpOnly)
+        when (cookie.sameSite) {
+            0 -> put("sameSite", "None")
+            1 -> put("sameSite", "Lax")
+            2 -> put("sameSite", "Strict")
+        }
+        cookie.expiresAt?.let { put("expires", it / 1000.0) }
+    }
+
+    private fun mutateCookies(operation: Int, parameters: JsonObject) {
+        check(Json.parseToJsonElement(call(operation, parameters.toString())).jsonObject.isEmpty())
+    }
+
+    /** Probe random session identities on the reserved .invalid domain, without navigation or user identity changes. */
+    private fun ensureCookieCapabilities(): Boolean {
+        cookieProtocolSupported?.let { return it }
+        val domain = "mihon-cookie-probe.invalid"
+        val prefix = "mihon_probe_" + UUID.randomUUID().toString().replace("-", "")
+        val names = listOf(prefix + "_u", prefix + "_s", prefix + "_p")
+        val key = buildJsonObject {
+            put("topLevelSite", "https://$domain")
+            put("hasCrossSiteAncestor", false)
+        }
+        var attempted = false
+        var supported = false
+        var cleaned = false
+        try {
+            check(readProtocolCookies().none { it.domain.trimStart('.') == domain && it.name in names })
+            val entries = names.mapIndexed { index, name ->
+                val attributes = cookieParameters(
+                    Cookie(
+                        name,
+                        "capability",
+                        domain,
+                        "/",
+                        null,
+                        true,
+                        true,
+                        if (index ==
+                            1
+                        ) {
+                            2
+                        } else {
+                            -1
+                        },
+                    ),
+                )
+                JsonObject(
+                    attributes +
+                        if (index ==
+                            2
+                        ) {
+                            mapOf(
+                                "sameSite" to kotlinx.serialization.json.JsonPrimitive("None"),
+                                "partitionKey" to key,
+                            )
+                        } else {
+                            emptyMap()
+                        },
+                )
+            }
+            attempted = true
+            mutateCookies(6, buildJsonObject { put("cookies", JsonArray(entries)) })
+            val observed = readProtocolCookies().filter { it.domain.trimStart('.') == domain && it.name in names }
+            check(
+                observed.size == 3 && observed.all {
+                    it.expiresAt == null && it.hostOnly && it.secure && it.httpOnly
+                },
+            )
+            check(
+                observed.single { it.name == names[0] }.let {
+                    it.sameSite == -1 &&
+                        it.partitionState == CookiePartitionState.Unpartitioned
+                },
+            )
+            check(
+                observed.single { it.name == names[1] }.let {
+                    it.sameSite == 2 &&
+                        it.partitionState == CookiePartitionState.Unpartitioned
+                },
+            )
+            check(
+                observed.single { it.name == names[2] }.let {
+                    it.sameSite == 0 &&
+                        it.partitionState == CookiePartitionState.Partitioned &&
+                        it.partitionKey?.let { value -> Json.parseToJsonElement(value) } == key
+                },
+            )
+            supported = true
+        } catch (_: Exception) {
+            supported = false
+        } finally {
+            cleaned = !attempted || runCatching {
+                var deleted = true
+                names.forEach { name ->
+                    if (runCatching {
+                            mutateCookies(
+                                7,
+                                buildJsonObject {
+                                    put("name", name)
+                                    put("domain", domain)
+                                    put("path", "/")
+                                },
+                            )
+                        }.isFailure
+                    ) {
+                        deleted = false
+                    }
+                }
+                if (runCatching {
+                        mutateCookies(
+                            7,
+                            buildJsonObject {
+                                put("name", names[2])
+                                put("domain", domain)
+                                put("path", "/")
+                                put("partitionKey", key)
+                            },
+                        )
+                    }.isFailure
+                ) {
+                    deleted = false
+                }
+                val absent = readProtocolCookies().none { it.domain.trimStart('.') == domain && it.name in names }
+                deleted && absent
+            }.getOrDefault(false)
+        }
+        return (supported && cleaned).also { cookieProtocolSupported = it }
+    }
+
+    private fun readProtocolCookies(): List<Cookie> {
+        val root = Json.parseToJsonElement(call(5)).jsonObject
+        require(root.keys == setOf("cookies"))
+        val entries = root.getValue("cookies").jsonArray
+        require(entries.size <= 4096)
+        return entries.map { entry ->
+            val cookie = entry.jsonObject
+            require(
+                cookie.keys.all {
+                    it in
+                        setOf(
+                            "name",
+                            "value",
+                            "domain",
+                            "path",
+                            "expires",
+                            "size",
+                            "httpOnly",
+                            "secure",
+                            "session",
+                            "sameSite",
+                            "priority",
+                            "sourceScheme",
+                            "sourcePort",
+                            "partitionKey",
+                            "partitionKeyOpaque",
+                        )
+                },
+            )
+            val sameSite = when (cookie["sameSite"]?.jsonPrimitive?.content) {
+                null -> -1
+                "None" -> 0
+                "Lax" -> 1
+                "Strict" -> 2
+                else -> throw CookieAttributesUnavailableException()
+            }
+            val key = cookie["partitionKey"]?.jsonObject?.also {
+                require(it.keys == setOf("topLevelSite", "hasCrossSiteAncestor"))
+                require(it.getValue("topLevelSite").jsonPrimitive.isString)
+                require(it.getValue("topLevelSite").jsonPrimitive.content.length in 1..2048)
+                it.getValue("hasCrossSiteAncestor").jsonPrimitive.boolean
+            }
+            val opaque = cookie["partitionKeyOpaque"]?.jsonPrimitive?.boolean ?: false
+            val session = cookie.getValue("session").jsonPrimitive.boolean
+            val expiry = cookie.getValue("expires").jsonPrimitive.double
+            require(expiry.isFinite())
+            if (!session) require(expiry >= 0 && expiry <= 253402300799.999)
+            fun text(name: String): String = cookie.getValue(name).jsonPrimitive.also { require(it.isString) }.content
+            Cookie(
+                text("name"), text("value"), text("domain"), text("path"),
+                if (session) null else (expiry * 1000).toLong(),
+                cookie.getValue("secure").jsonPrimitive.boolean,
+                cookie.getValue("httpOnly").jsonPrimitive.boolean,
+                sameSite,
+                when {
+                    opaque -> CookiePartitionState.Opaque
+                    key != null -> CookiePartitionState.Partitioned
+                    else -> CookiePartitionState.Unpartitioned
+                },
+                key?.toString(),
+            )
+        }
     }
 
     /** Failed shutdown retains the handle for a retry; callbacks never borrow JVM buffers. */
@@ -390,7 +675,7 @@ class WindowsSourceBrowserHost private constructor(
                             "sb_focus_with_intent",
                             "sb_close",
                         ).forEach(native::getFunction)
-                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 50064
+                        native.getFunction("sb_abi").invokeInt(emptyArray()) == 60064
                     } catch (_: LinkageError) {
                         false
                     }

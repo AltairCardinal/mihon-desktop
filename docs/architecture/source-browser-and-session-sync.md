@@ -27,15 +27,15 @@
 | [SourceLoginSession](../../domain/src/commonMain/kotlin/tachiyomi/domain/source/service/SourceLoginSession.kt) | 已有 BrowserLoginAdapter、会话域校验、取消/超时及有限原子提交；不是完整浏览器上下文协议 |
 | [DesktopBrowserLoginAdapter](../../app-desktop/src/main/kotlin/mihon/desktop/network/DesktopBrowserLoginAdapter.kt) | opaque ticket 单次完成；默认启动系统浏览器；committer 接生产 CookieJar |
 | [DesktopSourceLoginController](../../app-desktop/src/main/kotlin/mihon/desktop/ui/browse/DesktopSourceLoginDialog.kt) / [查询 coordinator](../../app-desktop/src/main/kotlin/mihon/desktop/ui/browse/DesktopSourceQueryCoordinators.kt) | 手工 Cookie 导入后重试；`retryAfterLogin` 检查 request 和 recovery action，保留其代际保护 |
-| [DesktopCookieJar](../../core/common/src/jvmMain/kotlin/eu/kanade/tachiyomi/network/DesktopCookieJar.kt) | name/domain/path 身份、属性匹配、写盘和回滚；旧 complete-session 提交会替换目标 host 可发送的 Cookie，不能作为任意网页增量 API |
+| [DesktopCookieJar](../../core/common/src/jvmMain/kotlin/eu/kanade/tachiyomi/network/DesktopCookieJar.kt) | name/domain/path 身份、属性知识、revision/epoch、B/W/C 与 journal 恢复；旧 complete-session 仍替换目标 host 可发送的 Cookie，网页增量必须走新事务 |
 | [DesktopNetworkHelper](../../app-desktop/src/main/kotlin/mihon/desktop/platform/DesktopNetworkHelper.kt) | 受管插件客户端派生自共享基础客户端；代理/DoH/插件路由不会自动进入浏览器 |
 | [AndroidCookieJar](../../core/common/src/androidMain/kotlin/eu/kanade/tachiyomi/network/AndroidCookieJar.kt) / [WebViewActivity](../../app/src/main/java/eu/kanade/tachiyomi/ui/webview/WebViewActivity.kt) | Android 已与系统 CookieManager 接线；`getCookie()` 只有 name/value，尚非完整属性导出 |
-| [Desktop CookieManager ABI](../../app-desktop/src/main/kotlin/android/webkit/CookieManager.kt) / [WebView ABI](../../app-desktop/src/main/kotlin/android/webkit/WebViewCompat.kt) | 前者是独立内存 map；后者明确没有网页引擎。新增用户浏览器不等于消除所有扩展 ABI 缺口 |
+| [Desktop CookieManager ABI](../../app-desktop/src/main/kotlin/android/webkit/CookieManager.kt) / [WebView ABI](../../app-desktop/src/main/kotlin/android/webkit/WebViewCompat.kt) | 前者在 runtime 内绑定同一生产 Jar，无 owner 时才保留独立内存；后者明确没有网页引擎。新增用户浏览器不等于消除所有扩展 ABI 缺口 |
 | [PreferenceScreen 转换](../../source-api/src/jvmMain/kotlin/eu/kanade/tachiyomi/source/PreferenceScreen.kt) / [设置 adapter](../../app-desktop/src/main/kotlin/mihon/desktop/ui/extension/DesktopAndroidPreferenceAdapter.kt) / [设置 UI](../../app-desktop/src/main/kotlin/mihon/desktop/ui/extension/SourcePreferencesScreen.kt) | 当前仅复制若干描述字段与输入校验；普通 action 和 change listener 缺失；命名空间须按真实扩展核对 |
 | [SyncProtocol](../../domain/src/commonMain/kotlin/mihon/domain/sync/SyncProtocol.kt) | 现有类别仅 FAVORITE/FOLLOW/READING；不混入认证事件破坏旧客户端解析 |
 | [SyncSpaceCrypto](../../data/src/commonMain/kotlin/mihon/data/sync/crypto/SyncSpaceCrypto.kt) / [Git transport](../../data/src/commonMain/kotlin/mihon/data/sync/transport/GitHubGitDatabaseClient.kt) | 已有 Password/None、加密、Git 非强推与冲突重试；常规写树基于现有 tree，未知命名空间仍须混版本行为测试保护 |
 
-先前研究的 56 项测试是已有 Cookie/会话实现的历史基线，不是新功能测试结果；详见[研究报告](../research/2026-11-15-desktop-source-login-feasibility.md)。本文所有新增接口名、表名、测试类名都是拟定名称。
+先前研究的 56 项测试是已有 Cookie/会话实现的历史基线，不是新功能测试结果；详见[研究报告](../research/2026-11-15-desktop-source-login-feasibility.md)。已实现接口与测试以 roadmap 证据及实际代码为准；未实施阶段的新增接口名、表名、测试类名仍为拟定名称。
 
 ## 3. 分层与依赖（PROJECT_POLICY）
 
@@ -82,7 +82,7 @@ profile 从真实 `DesktopPlatformPaths`/Android 实例隔离配置派生；常�
 
 ### 5.1 数据契约
 
-`SessionCookie` 至少保存 name/value/domain/hostOnly/path/expiresAt（空代表 session）/secure/httpOnly/sameSite/partitionKey（有则保留）；`CookieKey` 为 name+规范化 domain+path+partitionKey，hostOnly 为属性且必须保真。未知属性能力不能伪造：不能表示的分区 Cookie 不导出，缺失关键属性的记录标记 NeedsAdapter。
+`SessionCookie` 至少保存 name/value/domain/hostOnly/path/expiresAt（空代表 session）/secure/httpOnly/sameSite/partitionKey（有则保留）/partitionKnowledge；`CookieKey` 为 name+规范化 domain+path+partitionKey，hostOnly 为属性且必须保真。未知属性能力不能伪造：不能表示的分区 Cookie 不导出，缺失关键属性的记录标记 NeedsAdapter。
 
 `CookieSnapshot` 包含 scope、revision、读取时间和 `coverage`：EnumeratedDomains 或明确的 URL/path 范围。URL 查询结果绝不能声明覆盖整域。`CookieDelta` 区分 Upsert/ExplicitDelete/Expired/Unknown；空集合本身不证明退出登录。值和账号不得出现在 toString、崩溃附件、Test Mode/HTTP API、SQL 参数诊断或同步进度中。
 
@@ -109,7 +109,7 @@ Android本地WebView保留上游系统CookieManager即时生效语义，不能�
 
 Desktop Jar 的 v2 JSON envelope 将持久 Cookie、SameSite 知识、revision、清除代际和最后 mutation origin 一次替换；读取旧 domain-map 格式，session Cookie 继续只驻内存。旧完整集合接口不改变语义。HTTP、手工操作、清除、旧完整提交和新 CAS 共用 revision 链；epoch 包含本次 Jar incarnation 与相关域清除代际，因此旧进程快照及清除前快照不可重新应用，无关域清除只推进 revision。CAS 在短本地锁中复验 revision/epoch，并复用共享导入校验；不在锁内等网络或 COM。
 
-清除源 Cookie 保留既有 host/子域存储桶清理，同时按 Cookie 实际域删除可交付该站点的共享父域记录，避免 CAS 改变桶后漏删。计数仍为受影响桶数，不改为 Cookie 个数；实际被删父域也推进同一清除代际，相关 sibling scope 的旧快照同时失效。已有普通写入仍沿用尽力持久化语义，不能把所有操作描述为持久事务；清除代际元数据的长期有界策略仍须在 SB-02 后续恢复工作中落实，不能靠淘汰旧代际让旧快照复活。
+清除源 Cookie 保留既有 host/子域存储桶清理，同时按 Cookie 实际域删除可交付该站点的共享父域记录，避免 CAS 改变桶后漏删。计数仍为受影响桶数，不改为 Cookie 个数；实际被删父域也推进同一清除代际，相关 sibling scope 的旧快照同时失效。已有普通写入仍沿用尽力持久化语义，不能把所有操作描述为持久事务；域清除代际最多保存 4096 项，超限将当前清除序号提升为全局屏障并清空域表；这可能保守地失效无关旧快照，但不删除无关 Cookie，也不通过淘汰复活旧快照。全局清除同样清空域表；序号耗尽在删除前失败。旧超限元数据读取时提升屏障，不能丢掉既有最大代际。
 
 Desktop runtime 初始化时把 Android 兼容 ABI `CookieManager` 绑定到生产 HTTP 的同一 Jar；扩展自建 CookieJar 只有经过此 ABI 才参加。每个绑定实例固定原 profile，关闭后拒绝新的调用，缓存的旧实例不能改写替换 profile；已准入的有限操作可在旧 Jar 完成。无 runtime 的兼容实例仅保留独立内存，不向后来绑定的生产 profile 自动迁移。
 
@@ -121,7 +121,13 @@ Desktop apply 恢复采用独立、有限大小的 Prepared marker 与主 Jar �
 
 每个 `DesktopNetworkHelper` 只创建一个 `DesktopSourceSessionApplier`，DI 返回同一对象。仅登记已经打开的同 profile projection port，正常启动和读取 ID 不初始化引擎。每次登记的 lease 独立可撤销；原生实际执行准入和返回后的 resolver identity 均复核，关闭后未 claim 的旧任务零写入。当前 Windows port 精确替换/核验 scope，失败可能留下部分原生组，不能据逐项成功宣称原生原子事务；重试与重启恢复均在屏障内完成。
 
-完整属性能力仍未收口：OkHttp 5.3.2 的非空 SameSite 已知值保留，null 仍为 UNKNOWN。raw ABI 能区分 UNSPECIFIED 与 UNKNOWN，并拒 Partitioned；标准 Cookie 对象不携带 Partitioned 知识。当前 WebView2 Cookie API 的 None/Lax/Strict 不能无损表示 UNKNOWN/UNSPECIFIED/分区，projection 明确返回 Unrepresentable 并保持门禁，不能改成猜测值或静默跳过。通用采集/播种、清除代际长期有界策略及各平台接线仍按 SB-02/后续平台任务收口，不能把受控完整夹具当任意站点可迁移；Android 的实际 authority/应用协议由 SB-04 对接，不建立第二套普通 Cookie Jar。v2 envelope 本身不等于完整 journal，新增 marker/receipt 不增加明文 SQL 或 Cookie 秘密副本。
+属性知识与值分开保存：SameSite UNKNOWN 与显式 UNSPECIFIED 不等价；partitionKnowledge 的 UNKNOWN/UNPARTITIONED/PARTITIONED 也不由空 partitionKey 猜测。旧 JSON 缺字段时保持 UNKNOWN；浏览器新增或修改记录必须有完整知识，未改旧记录可以保留。裸 OkHttp Cookie 回调保留可证明的非空 SameSite，但不能证明未分区。raw ABI 可证明原始属性；HTTP 调用内兼容 ABI 可能收到 Cookie.toString()，故保持未知，不能由重建字符串补出分区知识。
+
+受管 Desktop HTTP 用首位 network interceptor 观察最终原始头，cacheHit 观察真实缓存或 304 合并头；Bridge 的 wrapper 仍只写一次 Cookie 值。每次写入签发不持久化的 opaque token，返回到 application interceptor 后按对应 exchange 次序、URL、状态与原始头确认来源，再仅对仍持同 token 的记录升级元数据。并发后来写入不能被旧响应覆盖。每 Call 最多 32 个 exchange、64 KiB 属性头，溢出或改写链路保持未知；Call tag 持有上下文，finally 清除载荷，不建立全局 Call 表或线程池。受管原始响应包含不支持的 Partitioned 时整批拒绝，不先保存普通成员。
+
+OkHttp 5.3.2 缺公开 Call.client，本 adapter 仅对精确 RealCall 类使用公开 getClient getter 核验实际 CookieJar 与首位 network interceptor 身份，不访问私有字段或 setAccessible。更新依赖、替换实现、重排首位拦截器或自建 Jar 后无法核验时，原 HTTP Cookie 行为继续但属性知识不提升。此兼容点需随 OkHttp 升级复验真实 redirect/cache/304 与降级测试，不能把 EventListener 的早期 responseHeadersEnd 当最终头。
+
+Windows ABI 6 仅通过固定 Storage.getCookies/Network.setCookies/Network.deleteCookies 操作补足 WebView2 Cookie API 缺失的 UNSPECIFIED 与 partition 元数据，不暴露任意 CDP。每 host 用保留 .invalid 域的随机 nonce 会话 Cookie 探测 schema、属性往返及精确删除，清理读回成功才启用；不依赖 runtime 主版本猜测。完整采集保留 base revision/epoch 与明确 FullDomains，遇到分区、opaque 或未知 schema 整组 NeedsAdapter；投影遇到未知知识返回 Unrepresentable 并保留门禁。各平台 production 接线仍按后续任务收口；Android authority/应用协议由 SB-04 对接，不建立第二套普通 Cookie Jar。v2 envelope 与 marker/receipt 不增加明文 SQL 或 Cookie 秘密副本。
 
 ### 5.3 清除、取消与返回
 

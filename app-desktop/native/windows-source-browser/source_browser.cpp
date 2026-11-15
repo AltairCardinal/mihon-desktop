@@ -336,7 +336,7 @@ static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
     if (!PostThreadMessageW(host->threadId, dispatchMessage, 0, 0)) { host->queue.pop_back(); return false; }
     return true;
 }
-extern "C" __declspec(dllexport) int sb_abi() noexcept { return 50064; }
+extern "C" __declspec(dllexport) int sb_abi() noexcept { return 60064; }
 extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* target) noexcept {
     try {
         auto host = findHost(id); if (!host) return -1;
@@ -466,6 +466,30 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                 }
                 if (!host->cookies) { reply->set_value("!unavailable"); return; }
                 if (operation == 1) { checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return; }
+                // Only these fixed Cookie methods are exposed. The asynchronous callback owns
+                // its result and Host; no JVM buffer or arbitrary DevTools method crosses the ABI.
+                if (operation == 5 || operation == 6 || operation == 7) {
+                    if ((operation == 5 && !text.empty()) || text.size() > 4 * 1024 * 1024)
+                        throw std::runtime_error("Cookie protocol limit");
+                    const wchar_t* method = operation == 5 ? L"Storage.getCookies" :
+                        operation == 6 ? L"Network.setCookies" : L"Network.deleteCookies";
+                    const auto parameters = operation == 5 ? std::wstring(L"{}") : text;
+                    ++host->pending;
+                    const HRESULT hr = host->web->CallDevToolsProtocolMethod(method, parameters.c_str(),
+                        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                        [host, reply](HRESULT result, LPCWSTR json) -> HRESULT {
+                            try {
+                                checked(result);
+                                auto value = utf8(json);
+                                if (value.empty() || value.size() > 4 * 1024 * 1024)
+                                    throw std::runtime_error("Cookie protocol limit");
+                                reply->set_value(std::move(value));
+                            } catch (...) { reply->set_value("!cookie-protocol"); }
+                            host->finishPending(); return S_OK;
+                        }).Get());
+                    if (FAILED(hr)) { host->finishPending(); reply->set_value("!cookie-protocol"); }
+                    return;
+                }
                 if (operation == 4) {
                     if (text.size() > 5377) throw std::runtime_error("Cookie identity limit");
                     const auto first = text.find(L'\n');
