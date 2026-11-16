@@ -1,8 +1,8 @@
 # 图源浏览器与登录态同步：剩余实现计划
 
-日期：2026-11-16。状态：RS-01 已收口，继续 RS-02。
+日期：2026-11-16。状态：RS-01、RS-02 已收口，继续 RS-03。
 
-`active-task: RS-02`
+`active-task: RS-03`
 
 本计划接替[原 SB roadmap](2026-11-15-source-browser-and-session-sync.md)的执行安排；原文保留任务来源与历史证据。[实现设计](../architecture/source-browser-and-session-sync.md)继续定义产品行为、会话模型和安全边界。
 
@@ -18,9 +18,9 @@
 
 | 部分 | 当前可复用成果 | 剩余产品结果 |
 |---|---|---|
-| Windows 引擎（原 SB-01） | 已完成 WebView2、应用拥有的 ComposeWindow + SwingPanel Canvas、原生 Cookie、键盘交接和生命周期；形态已冻结 | 在完整应用的作品/图源入口走完用户路径，汇总最终资源数据 |
+| Windows 引擎（原 SB-01） | 已完成 WebView2、应用拥有的 ComposeWindow + SwingPanel Canvas、原生 Cookie、键盘交接和生命周期；形态已冻结 | 完整应用登录/返回/清除闭环已通过；实体IME与最终资源比较集中到RS-09 |
 | Cookie 基础（原 SB-02） | 已完成共享属性模型、B/W/C 合并、Jar/兼容 CookieManager 接线、耐久提交及恢复；多个后续提交补了清除代际 | Android 平台完整属性读写及跨端导入/导出 |
-| Desktop 网页链（原 SB-03） | 已有作品/图源入口、原请求恢复、历史导航、Cookie 清除、headers/UA/代理上下文与故障封闭证据；后续修正见 `6bfb480558`、`56b062848f` | 确认当前支持范围并完成一次可见的完整应用体验；补实际存在的差异 |
+| Desktop 网页链（原 SB-03） | 已有作品/图源入口、原请求恢复、历史导航、Cookie 清除、headers/UA/代理上下文与故障封闭证据；后续修正见 `6bfb480558`、`56b062848f` | RS-02已记录支持范围并通过隔离完整应用可见闭环；真实站点扩展与最终体验分别留给RS-07/09 |
 | 插件登录（原 SB-06/07） | 原设置回调、真实存储节点及权威值已修复；花火、再漫画、東立、禁漫、哔咔等已有固定产物回归，累计29个行为用例的组合证据；RS-01另收好设置页重进/取消/失败重试草稿 | Android 采用真实运行时验证代表性行为 |
 | 登录态策略（原 SB-08） | RS-01 已收好默认开启偏好、scope/材料策略、revision与lease、真实runtime阶段及定向验证 | 当前生产默认端口仍为 Unsupported；真正的加密会话传输属于 RS-04/05 |
 | 跨端交换及界面（原 SB-09–15） | 实现设计与普通书架同步基础可复用 | 会话加密存储、Git交换、因果/撤销、双端应用、总/每源开关、站点adapter |
@@ -57,7 +57,7 @@ RS-08 macOS 在 RS-02 的统一浏览器接口稳定后可以独立推进，最�
 
 ### RS-02 — 完成 Windows 应用内网页登录的用户闭环
 
-- [ ] **结果**：用户从作品详情或图源页打开内置网页，登录后返回，原受限请求可用；普通浏览返回不自动刷新其他业务。
+- [x] **结果**：用户从作品详情或图源页打开内置网页，登录后返回，原受限请求可用；普通浏览返回不自动刷新其他业务。
 - **输入**：现有 `DesktopSourceBrowserEntryRuntime`、`DesktopSourceBrowserController`、`WindowsSourceBrowserSession`、页面入口和 Cookie 事务；原 SB-03。
 - **工作**：将当前 supported/unsupported 网络上下文与 UA 行为核对到实际调用方，补齐确有差异的源请求和网页行为；用隔离完整应用验证登录、返回、清除、错误反馈、焦点。已有历史/清除/请求封闭实现直接复用。
 - **验证**：现有 `SourceBrowserEntryWiringTest`、`SourceBrowserUserAgentBindingTest`、`SourceBrowserNetworkContextTest` 中受影响用例，加一条真实窗口→登录→应用受管HTTP恢复路径。改查询或离页后旧恢复不执行；清除此站后旧窗口/响应不恢复旧Cookie。
@@ -165,3 +165,11 @@ RS-01 的首条定向入口是现有 `mihon.data.sync.SourceSessionExchangeRunti
 - 首个较长登录尝试出现既有“登录超时”；随后新短尝试一次表单提交后立即返回成功，未改超时参数。最终logins=3包含超时尝试中的两次显式提交，不将其解释为自动重复认证。分阶段真实计数见 `.gradle-coordinator/rs02-package-visible-states-20261116.jsonl`。
 - **仍有PRODUCT_FAIL，RS-02保持未完成**：在已登录的普通Browse窗口点击“清除此站Cookie”，工具栏变暗进入模态状态，但网页内容区域没有可见确认文字/按钮；补充两次观察仍相同，工具也未枚举到单独确认窗口。未点击不可见的确认位置，取消/确认清除均未验收；具体显示/合成原因待失败测试定位，不能把场景级确认测试通过当成重型Canvas窗口可见证明。真实站点、跨端传输及此前列出的UA/storage边界仍保留。
 - 已停止后续输入，`/test/shutdown` 返回202，精确PID37680正常退出。原始结果 `.gradle-coordinator/rs02-package-visible-result-20261116.json`；最终 unauthorized=1、authorized=1、logins=3、pages=7、两个UA布尔值true。按Windows桌面归还规则收口；本批打包修复、测试及证据同提交，未推送。下一轮从可见清除确认层及逻辑还焦继续RS-02。
+
+### RS-02 — 原生画布上的确认可见性与还焦（2026-11-16）
+
+- 基线 `fe9212b019`。真实WGC红测 `rs02-clear-compositor-red-20261116`（以及等待合成稳定后的red）证实：确认语义节点存在，实际中心仍是原生测试页红像素。仅隐藏Canvas的试验只让该区域变黑，文字像素断言仍失败，不计作修复完成。最终在保留外层页面布局和同一SwingPanel/Canvas节点的前提下，确认模态期间临时把Interop节点尺寸降为0、隐藏peer并撤销旧focus intent，取消恢复；没有移除组件、重建引擎、增加窗口、改隐私所有权或全局renderer开关。
+- `rs02-clear-compositor-green2-20261116` 与 `rs02-clear-real-entry-focus-20261116` 通过，主代理独立检查代码并实际读取确认PNG，文字/按钮完整可见。最终 `rs02-clear-focused-final-20261116` **10项0失败/错误/跳过**（32秒）：真实WGC/图源入口还焦1、owner/完整登录2、ClearControls4、CookieClearHttp3；3文件定向ktlint及diff检查通过。真实SourceBrowse/globe前置Focus成功，普通Return无额外catalog请求且原入口Focused；取消恢复同session、Canvas对象、HWND与viewport，no-store页不重载，HTTP保持200；确认后HTTP401且入口仍Focused。没有新增生产focus逻辑。
+- 像素证据在 `app-desktop/build/reports/source-browser-clear-compositor/1794833484376/`（before/confirmation/after-cancel PNG），使用项目既有WGC helper，仅本次owned窗口、屏幕外不抢焦点。维护边界及准备入口见设计§5.4和Test Guide；未运行完整模块/全量。
+- 新预览 `20261116T125337Z-aef1c931` build/sourceIntegrity/productionRuntime PASS，基线加dirty互操作修复，源码摘要 `dc3a23337123360d2645c3e7e5581d4126924c042ae8a57d9d12d57308a044f8`。实际EXE为 `app-desktop/artifacts/preview/windows/20261116T125337Z-aef1c931/Mihon-Desktop-0.11.24.10.fe9212b-unpacked/Mihon Desktop.exe`。无正式版本分配，CDS既有fallback；原已登录profile的Cookie文件在headless health/prepare/state/shutdown前后hash相同，未认证或改Cookie，退出0。只读候选/显示/输入桌面预检通过，原生交互仍待最后单独验证。
+- 本轮可见原生验收 **PASS，RS-02收口**：从正常图源入口打开普通网页，清除确认文字和按钮实际可见；取消后页面恢复，返回没有自动查询，显式查询仍为200（authorized从1增至2，pages保持1）。再次打开网页并确认清除，正常返回主窗且没有自动查询；显式查询显示“需要登录（HTTP 401）”。最终 unauthorized=1、authorized=2、logins=0、pages=2，两项UA布尔值true。逻辑入口Focused由上述真实原生测试断言，可见操作另证主窗活动返回。证据为 `.gradle-coordinator/rs02-modal-visible-states-20261116.jsonl` 与 `rs02-modal-visible-result-20261116.json`；正常shutdown后精确PID31964已退出。实现、测试和维护文档同批提交，未推送；下一项RS-03。RS-02完成不扩展此前记录的URL/UA/storage支持范围，也不代表真实跨端传输或最终RS-09验收完成。

@@ -1,8 +1,11 @@
 package mihon.desktop.platform.browser
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.unit.dp
 import com.sun.jna.Native
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -540,6 +543,14 @@ class WindowsSourceBrowserSession private constructor(
         add(BrowserCanvasPeer(this@WindowsSourceBrowserSession))
     }
 
+    /** Retain the native page/peer while a Compose modal occupies its visual region. Runs on EDT. */
+    internal fun obscurePanel(panel: JPanel, obscured: Boolean) {
+        val canvas = panel.components.filterIsInstance<BrowserCanvasPeer>().single()
+        if (obscured) revokeFocusIntent(canvas)
+        panel.isOpaque = !obscured
+        canvas.isVisible = !obscured
+    }
+
     companion object {
         fun create(
             paths: DesktopPlatformPaths,
@@ -562,8 +573,20 @@ class WindowsSourceBrowserSession private constructor(
 }
 
 @Composable
-fun SourceBrowserCanvas(session: WindowsSourceBrowserSession, modifier: Modifier = Modifier) {
-    SwingPanel(factory = session::createPanel, modifier = modifier)
+fun SourceBrowserCanvas(
+    session: WindowsSourceBrowserSession,
+    modifier: Modifier = Modifier,
+    obscured: Boolean = false,
+) {
+    // Swing interop also clips Compose layers in its bounds. Keep the same mounted peer, but
+    // reserve its layout with Box while the modal temporarily owns that visual region.
+    Box(modifier) {
+        SwingPanel(
+            factory = session::createPanel,
+            modifier = if (obscured) Modifier.size(0.dp) else Modifier.matchParentSize(),
+            update = { session.obscurePanel(it, obscured) },
+        )
+    }
 }
 
 internal suspend fun <T> browserEdt(action: () -> T): T = suspendCancellableCoroutine { continuation ->

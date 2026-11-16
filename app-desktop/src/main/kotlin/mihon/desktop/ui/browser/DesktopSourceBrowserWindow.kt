@@ -97,8 +97,8 @@ internal fun SourceBrowserWindowBody(
     controller: DesktopSourceBrowserController?,
     onClearAttemptChanged: (Boolean) -> Unit = {},
     bindShortcuts: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean) -> Unit = {},
-    page: @Composable ColumnScope.() -> Unit = {
-        SourceBrowserCanvas(session, Modifier.fillMaxWidth().weight(1f))
+    page: @Composable ColumnScope.(Boolean) -> Unit = { obscured ->
+        SourceBrowserCanvas(session, Modifier.fillMaxWidth().weight(1f), obscured = obscured)
     },
 ) {
     val state by session.state.collectAsState()
@@ -270,7 +270,7 @@ internal fun SourceBrowserWindowBody(
                         Text(MR.strings.desktop_source_browser_clear_cookies_close_failed.localized())
                     }
                 }
-                if (state.phase != WindowsSourceBrowserSession.Phase.Closed) page()
+                if (state.phase != WindowsSourceBrowserSession.Phase.Closed) page(confirmation != null)
             }
         }
         confirmation?.let { fixed ->

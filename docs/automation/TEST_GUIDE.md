@@ -159,6 +159,8 @@ RS-02 的完整应用验收复用同一个 Test Mode HTTP server、正常图源�
 
 `GET /test/source-browser/state` 仅返回准备状态、固定请求计数及 UA 是否匹配；不得增加 Cookie/token 原值输出或任意 URL、凭据、文件路径输入。站点路径固定在 `/test/source-browser/site/`，表单只创建 HttpOnly 持久测试 Cookie。它不验证公开站点账号或跨设备会话传输。沿用候选只读预检、窗口身份核对及下文 Computer Use 集中执行/关停规则；关停使用该实例既有 `/test/shutdown`，核对精确进程退出。
 
+清除确认的合成回归为 `SourceBrowserClearPresentationNativeTest`。执行前显式用 `scripts/build-reader-compositor.ps1` 准备既有WGC helper，再经协调器运行该类的 `:app-desktop:nativeWindowTest -PincludeSourceBrowserNative=true`。它只捕获本次拥有的屏幕外窗口，不发送全局输入；检查确认文字/按钮的真实像素、取消后同Canvas/HWND和页面恢复、实际清除后的HTTP401、普通返回零额外查询及原入口逻辑焦点。它不以单独语义树或源代码扫描代替可见性，不向普通应用启动加入隐式工具构建；此入口也不构成运行全部native测试的授权。
+
 ### 候选与设备只读预检
 
 `acceptance-preflight.py` 只检查给定候选、设备或会话，不启动应用、不安装、不发送输入：

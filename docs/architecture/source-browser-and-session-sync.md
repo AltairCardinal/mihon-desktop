@@ -154,6 +154,8 @@ Desktop 普通 Browse 与 LoginRecovery 共用每 profile 单实例 `DesktopSour
 
 “清除此站 Cookie”只承诺本机 Cookie 范围，不等同全部网页登录态撤销。确认对象固定原实例/Session、Source、动作代次及快照 revision/epoch；准备确认不删除数据。展示目标与子域、共享父域和真实登记关联源，关联标签不反向扩大删除范围。返回后重新 Ready 也推进动作代次，旧确认不能借此继续执行；返回、取消和清除用原 Active 的短预留竞争，锁内不等待 COM。
 
+Windows 的重量级 Canvas 和 SwingPanel 互操作占位会遮挡同窗口的 Compose 确认层。确认模态期间由外层 Box 保留页面布局，只将仍挂载的互操作节点尺寸降为零、隐藏同一 Canvas peer，并撤销旧原生焦点意图；不能移除组件、关闭引擎或全局切换渲染器。取消后恢复原尺寸、Canvas/HWND 和同一已加载页面，不重载、不修改 Cookie。`SourceBrowserClearPresentationNativeTest` 以真实 owned-window WGC 像素验证确认文字/按钮可见，并覆盖取消保活、确认后 HTTP401，以及真实图源入口返回的逻辑焦点和零额外查询；场景语义树不能单独替代这条原生合成验证。app-lock、窗口隐私及原清除事务继续沿用原所有权。
+
 显式 `CookieApplyStore.prepareClear` / `CookieApplyTransaction.clear` 复用同一 journal、工作流 mutex、投影门禁与补偿，不能用空普通导入代替清除。清除目标 host/子域及可交付该站点的共享父域记录；不因父域共享而删除 sibling 的 hostOnly Cookie。主存删除、epoch 推进、operation receipt 同次耐久提交；native 观察到的相关子域只作为有界投影域元数据，不当作属性完整快照。公共后缀等无效元数据为普通拒绝，不把有效主存升成 Repair。
 
 Controller 先关闭旧网页 Session，实际等待 browser 进程和 profile 锁释放；随后开同 profile 的隐藏、无导航 Host 绑定投影。旧网页的 JS/在途请求不作为“停止加载即静止”来推断。成功仅指 `Applied(committed=true)` 且 native 清理完成；旧组补偿 `Applied(false)`、StorageFailure 或 NothingPending 不证明清除成功。原 pending 只按 operationId 重试投影/关闭，不重新清除后来登录。已知未提交、旧组可用且无清理残留时提供“关闭（未完成）”；其他失败保留 owner 与门禁。清除不执行旧查询重试。
