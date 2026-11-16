@@ -762,7 +762,8 @@ private fun registerDesktopExtension(
             preferences = appPreferences,
             additionalSourceRegistrations = {
                 mihon.desktop.test.http.ReaderTestModeSourceBridge.registrations() +
-                    mihon.desktop.test.http.HistoryCatalogTestSourceBridge.registrations()
+                    mihon.desktop.test.http.HistoryCatalogTestSourceBridge.registrations() +
+                    mihon.desktop.test.http.SourceBrowserTestFixtureBridge.registrations()
             },
         )
     } else {
@@ -772,7 +773,8 @@ private fun registerDesktopExtension(
             builtinSources = builtInSources,
             additionalSourceRegistrations = {
                 mihon.desktop.test.http.ReaderTestModeSourceBridge.registrations() +
-                    mihon.desktop.test.http.HistoryCatalogTestSourceBridge.registrations()
+                    mihon.desktop.test.http.HistoryCatalogTestSourceBridge.registrations() +
+                    mihon.desktop.test.http.SourceBrowserTestFixtureBridge.registrations()
             },
         )
     }
@@ -927,9 +929,11 @@ internal fun initDomainLayer(handler: DatabaseHandler) {
     val upsertHistory = UpsertHistory(historyRepository)
     Injekt.addSingleton(networkToLocalManga)
     Injekt.addSingleton(updateChapter)
-    Injekt.addSingleton(SetChapterReadStatus(Injekt.get<GetChaptersByMangaId>(), updateChapter) { chapters ->
-        Injekt.get<mihon.desktop.download.DesktopReadDownloadDeletion>().prepareManualRead(chapters)
-    })
+    Injekt.addSingleton(
+        SetChapterReadStatus(Injekt.get<GetChaptersByMangaId>(), updateChapter) { chapters ->
+            Injekt.get<mihon.desktop.download.DesktopReadDownloadDeletion>().prepareManualRead(chapters)
+        },
+    )
     Injekt.addSingleton(updateManga)
     Injekt.addSingleton(SetMangaChapterFlags(mangaRepository))
     Injekt.addSingleton(upsertHistory)
@@ -1308,8 +1312,13 @@ internal suspend fun initUILayer(
         )
         Injekt.addSingleton(sharedDownloadPreferences)
         val readDownloadDeletion = mihon.desktop.download.DesktopReadDownloadDeletion(
-            sharedDownloadPreferences, mangaRepository, chapterRepository, Injekt.get(), downloadManager,
-            Injekt.get(), Injekt.get(),
+            sharedDownloadPreferences,
+            mangaRepository,
+            chapterRepository,
+            Injekt.get(),
+            downloadManager,
+            Injekt.get(),
+            Injekt.get(),
         )
         Injekt.addSingleton(readDownloadDeletion)
         Injekt.addSingleton(filterChaptersForDownload)

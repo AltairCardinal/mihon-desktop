@@ -151,6 +151,14 @@ app-desktop/artifacts/windows/Mihon-Desktop-0.STAGE.FEATURE.BUILD.GIT_HASH-windo
 `app-desktop/artifacts/preview/windows/<id>/`，macOS `.app` 与 manifest 位于
 `app-desktop/artifacts/preview/macos/<id>/`。使用 `preview-manifest.json` 和构建日志记录的真实候选路径；Windows 完成报告仍应链接该轮输出的 `Final unpacked EXE:`，并确认文件存在。manifest 的 `productionRuntime=PASS` 仅表示 Windows 既有扩展运行时检查，`nativeInteraction=NOT_RUN` 仍需外部原生验收；macOS 预览只表示应用包构建完成，`productionRuntime` 与 `nativeInteraction` 都保持 `NOT_RUN`，须另行执行 LaunchServices/原生验收。体验构建不能代替完整发布矩阵。
 
+### Windows 图源本地登录夹具
+
+RS-02 的完整应用验收复用同一个 Test Mode HTTP server、正常图源页和 production 浏览器入口。仅显式 `--test-mode --test-profile=<全新绝对目录>` 的隔离实例拥有夹具；`SourceBrowserTestFixture` 核对启动 profile、marker 和数据库目录。普通实例不能注册或使用这条测试会话，TestMode 停止时撤销源注册。
+
+启动本轮已核对的预览 EXE 后，向该实例的 loopback HTTP 端口 `POST /test/source-browser/prepare`，显式注册 `RS02 Local Session` 图源（ID `9876543211`）。正常图源请求初次返回401；从实际图源页触发内置登录，在本地页面点击 `Establish test session` 提交固定虚构会话，再点击宿主工具栏返回应用。必须观察原请求恢复、作品列表出现，再用普通浏览入口打开并返回，确认没有自动刷新原列表。导航/准备 API 只负责定位和测试数据，不能代替这组真实入口、网页和返回操作。
+
+`GET /test/source-browser/state` 仅返回准备状态、固定请求计数及 UA 是否匹配；不得增加 Cookie/token 原值输出或任意 URL、凭据、文件路径输入。站点路径固定在 `/test/source-browser/site/`，表单只创建 HttpOnly 持久测试 Cookie。它不验证公开站点账号或跨设备会话传输。沿用候选只读预检、窗口身份核对及下文 Computer Use 集中执行/关停规则；关停使用该实例既有 `/test/shutdown`，核对精确进程退出。
+
 ### 候选与设备只读预检
 
 `acceptance-preflight.py` 只检查给定候选、设备或会话，不启动应用、不安装、不发送输入：

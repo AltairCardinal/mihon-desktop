@@ -21,7 +21,7 @@
 | Windows 引擎（原 SB-01） | 已完成 WebView2、应用拥有的 ComposeWindow + SwingPanel Canvas、原生 Cookie、键盘交接和生命周期；形态已冻结 | 在完整应用的作品/图源入口走完用户路径，汇总最终资源数据 |
 | Cookie 基础（原 SB-02） | 已完成共享属性模型、B/W/C 合并、Jar/兼容 CookieManager 接线、耐久提交及恢复；多个后续提交补了清除代际 | Android 平台完整属性读写及跨端导入/导出 |
 | Desktop 网页链（原 SB-03） | 已有作品/图源入口、原请求恢复、历史导航、Cookie 清除、headers/UA/代理上下文与故障封闭证据；后续修正见 `6bfb480558`、`56b062848f` | 确认当前支持范围并完成一次可见的完整应用体验；补实际存在的差异 |
-| 插件登录（原 SB-06/07） | 原设置回调、真实存储节点及权威值已修复；花火、再漫画、東立、禁漫、哔咔等已有固定产物回归，累计29个行为用例的组合证据；已提交至 `dc5fd98de7` | 收好设置页重进/取消/失败重试草稿；Android 采用真实运行时验证代表性行为 |
+| 插件登录（原 SB-06/07） | 原设置回调、真实存储节点及权威值已修复；花火、再漫画、東立、禁漫、哔咔等已有固定产物回归，累计29个行为用例的组合证据；RS-01另收好设置页重进/取消/失败重试草稿 | Android 采用真实运行时验证代表性行为 |
 | 登录态策略（原 SB-08） | RS-01 已收好默认开启偏好、scope/材料策略、revision与lease、真实runtime阶段及定向验证 | 当前生产默认端口仍为 Unsupported；真正的加密会话传输属于 RS-04/05 |
 | 跨端交换及界面（原 SB-09–15） | 实现设计与普通书架同步基础可复用 | 会话加密存储、Git交换、因果/撤销、双端应用、总/每源开关、站点adapter |
 | macOS（原 SB-05） | 共用业务设计可用，尚无本功能原生实现证据 | WKWebView平台adapter及相同用户路径 |
@@ -136,3 +136,12 @@ RS-01 的首条定向入口是现有 `mihon.data.sync.SourceSessionExchangeRunti
 - 最终组合证据由主代理核对7份XML，共 **52个平台/用例组合，0失败/错误/跳过**：runtime11（`rs01-final-runtime-format-20261116` 最后补验，40秒）、JVM策略13+偏好9、Android共享策略13、真实插件UI3（`rs01-focused-final-20261116`，1分58秒）。Core Desktop耐久提交1、Android耐久提交2在该组合命令中复用未变输入的 Gradle 缓存结果，XML时间为09:49Z；其余41项之外的runtime最终11项按最后补验替换，未声称最终代码重新执行全部52项。UI覆盖再漫画设置重进/取消保持权威值，以及当前/历史哔咔错误凭据后再次请求恢复。
 - 19个本批Kotlin文件定向ktlint格式与检查通过，`git diff --check`通过。主代理未实施目标部分，独立审查策略、耐久写入和挂起失效边界，相关红绿修正已关闭。改动超过初始文件/行数估算，仍内聚于已有草稿的共享准入、两端耐久偏好和设置页回归，没有新增协议、远端会话文件或站点adapter。
 - 本节与实现、测试同批提交，提交可由本节 Git blame 定位。未执行完整模块/全量、正式构建、体验打包或桌面输入；无推送。生产端口仍为 Unsupported，**不表示已实现跨端会话传输或用户验收**。下一项 RS-02。
+
+### RS-02 — 完整应用本地登录夹具与 Windows 体验（2026-11-16）
+
+- 基线 `f63b50d7c1`；沿用原入口、Controller、WindowsSession、Jar和恢复链，没有修改已正确的浏览器/UA/代理核心。新增的TestMode夹具在独立profile内显式prepare后注册本地HttpSource，固定401→网页表单→HttpOnly持久Cookie→受管HTTP200；仅暴露计数及UA匹配状态，普通profile拒绝使用，停止时撤销注册。维护入口见 `docs/automation/TEST_GUIDE.md` 的“Windows 图源本地登录夹具”。
+- `rs02-fixture-red-20261116` 两项真实HTTP路由缺失404失败后最小接入；`rs02-fixture-green-20261116` 两项通过。`rs02-focused-20261116` 六类 **24项0失败/错误/跳过**（39秒）：Fixture2、EntryWiring2、UserAgentBinding7、NetworkContext5、RecoveryIntegration5、CookieClearHttp3。`rs02-native-ua-20261116` 隐藏的真实ComposeWindow/WebView2/受管HTTP两项通过（28秒）。6个Kotlin文件定向ktlint format/lint与diff检查通过，主代理独立审查了profile/路由/DI/关闭边界。
+- 日常开发预览 `20261116T114813Z-9a469956` 构建及production扩展运行时检查PASS，未分配正式版本；EXE位于 `app-desktop/artifacts/preview/windows/20261116T114813Z-9a469956/Mihon-Desktop-0.11.24.10.f63b50d-unpacked/Mihon Desktop.exe`。manifest标明基线加dirty输入，production源码摘要 `528c575e1e5abf866222b10e5dadde6c71fb4716b8fb74a843c766ac8b433924`，包括新增fixture与routes；不是主干包。CDS工具不可用时脚本沿用既有fallback，不影响预览构建通过，只缺启动优化。只读预检候选、显示路径容量和普通输入桌面通过；native-tool/实际交互在该预检仍为NOT_RUN，不能据此宣称已验收。
+- 可见完整应用体验 **PRODUCT_FAIL，RS-02保持未完成**：本轮独立profile经真实guard prepare200后，通过正常图源列表点击 `RS02 Local Session`，真实请求得到401；点击页面“登录”后出现错误对话框 `DesktopUiDependencies is not provided`，没有进入网页。最终计数 unauthorized=1、authorized=0、logins=0、pages=0、httpUaMatches=true。因此网页登录、返回后200、普通Browse零刷新及焦点返回均未验收，不能用前述26项定向通过替代。原始记录 `.gradle-coordinator/rs02-visible-result-20261116.json`，应用crash report在同目录 `rs02-visible.stderr.log`；错误是已观察现象，具体缺失接线位置尚待失败测试定位。
+- 已停止后续原生输入，以实际候选的 `/test/shutdown` 返回202正常关停，精确PID27416已退出；没有遗留本批应用/辅助进程。按Windows桌面归还规则结束本轮，下一轮从这个完整应用CompositionLocal/窗口接线故障继续TDD，复用本批夹具和仍有效的证据；不重复完整模块/全量。本批夹具、定向测试及失败记录同提交，提交可由Git blame定位，未推送。
+- 正式传输、Android、Mac、完整站点storage清理及全URL/跨重启UA身份继续保留各自边界。当前Direct与明确支持的System/HTTP代理形状沿用已有实现；SOCKS/DoH/不等价源客户端失败封闭，不静默直连。此预览是可复现故障的开发候选，不是已完成RS-02的体验交付。
