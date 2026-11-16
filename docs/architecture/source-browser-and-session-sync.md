@@ -186,6 +186,8 @@ COM 在自己的 STA+消息循环创建/访问/销毁，Compose EDT 与 native S
 
 使用 Evergreen Runtime，按需初始化，不随包默认附带固定 Chromium；缺 Runtime/ABI 不符返回 RuntimeMissing/Unavailable 并提供安装说明和原有外部路径，不静默下载、不借用其他软件中的同名引擎。native DLL 的架构、版本和来源随候选清单记录。
 
+Windows浏览器桥的DLL、构建来源JSON和WebView2许可证必须进入实际生产 `appResourcesRootDir`，由应用的 `compose.application.resources.dir` 加载。现有 `prepareReaderMinizAppResources` 因历史命名保留，实际汇总 reader-miniz 与 source-browser 两套原生资源，并依赖各自构建任务；不得只为native测试提供专用目录而遗漏分发包。至少一条真实登录回归清除 `mihon.sourceBrowser.resources.dir` 测试覆盖值，消费同一生产汇总目录；候选另核对实际资源和来源摘要，不能用专用测试DLL加载成功代替生产资源接线。
+
 ### 6.2 macOS
 
 WKWebView + WKWebsiteDataStore/WKHTTPCookieStore，AppKit 主线程操作，复用统一 Cookie DTO 与窗口/返回契约。先实测当前最低系统与各架构，再固定依赖和分发清单。网络代理配置的 API 存在性、作用域、系统支持逐项检测；不因系统有 WebKit 就声称插件代理/DoH 已覆盖。

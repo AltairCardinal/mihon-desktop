@@ -359,8 +359,10 @@ val buildWindowsReaderMiniz = tasks.register<Exec>("buildWindowsReaderMiniz") {
 }
 val prepareReaderMinizAppResources = tasks.register<Copy>("prepareReaderMinizAppResources") {
     onlyIf { windowsReaderMinizHost }
-    dependsOn(buildWindowsReaderMiniz)
+    // Historical task/directory name; this is the Windows production native resource bundle.
+    dependsOn(buildWindowsReaderMiniz, buildWindowsSourceBrowser)
     from(layout.projectDirectory.dir("src/main/appResources"))
+    from(sourceBrowserAppResources)
     into(readerMinizAppResources)
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
@@ -432,7 +434,11 @@ tasks.register<Test>("nativeWindowTest") {
     description = "Runs explicitly selected native window integration tests on a graphical desktop."
     dependsOn(tasks.named("jvmTestClasses"))
     if (windowsReaderMinizHost && providers.gradleProperty("includeSourceBrowserNative").orNull == "true") {
-        dependsOn(buildWindowsSourceBrowser)
+        dependsOn(buildWindowsSourceBrowser, prepareReaderMinizAppResources)
+        systemProperty(
+            "mihon.sourceBrowser.packagedResources.dir",
+            readerMinizAppResources.get().dir("windows").asFile.absolutePath,
+        )
         systemProperty(
             "mihon.sourceBrowser.resources.dir",
             sourceBrowserAppResources.get().dir("windows").asFile.absolutePath,

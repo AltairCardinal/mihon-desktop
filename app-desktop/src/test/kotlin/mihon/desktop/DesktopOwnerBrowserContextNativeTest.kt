@@ -22,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -32,6 +33,10 @@ import mihon.desktop.network.SourceBrowserContextResult
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.GlobalNetworkMode
+import mihon.desktop.test.http.SourceBrowserTestFixture
+import mihon.desktop.ui.browse.DesktopSourceLoginController
+import mihon.desktop.ui.browse.DesktopSourceRecoveryIntent
+import mihon.desktop.ui.browse.SourceBrowseQueryCoordinator
 import mihon.desktop.ui.theme.DesktopTheme
 import mihon.desktop.ui.theme.LocalDesktopDarkTheme
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -44,6 +49,11 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
+import tachiyomi.domain.source.service.SourceLoginState
+import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.source.service.SourceMangaSearchService
+import tachiyomi.domain.source.service.SourceQuery
+import tachiyomi.domain.source.service.SourceQueryState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
@@ -170,6 +180,156 @@ class DesktopOwnerBrowserContextNativeTest {
                 context.closeAndJoin()
                 server.stop(0)
                 Injekt = previous
+            }
+        }
+    }
+
+    @Test
+    fun `production packaged login retries its original unauthorized query`(
+        @TempDir root: File,
+    ) = runBlocking {
+        val nativeOverride = System.getProperty("mihon.sourceBrowser.resources.dir")
+        val applicationResources = System.getProperty("compose.application.resources.dir")
+        System.clearProperty("mihon.sourceBrowser.resources.dir")
+        System.setProperty(
+            "compose.application.resources.dir",
+            requireNotNull(System.getProperty("mihon.sourceBrowser.packagedResources.dir")),
+        )
+        val previous = Injekt
+        val store = inMemoryDesktopPreferenceStore()
+        DesktopAppPreferences(store).globalNetworkMode.set(GlobalNetworkMode.DIRECT)
+        val context = initDesktopDIForTest(root.resolve("profile"), store)
+        val pageCalls = AtomicInteger()
+        val allowed = AtomicInteger()
+        val rejected = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val catalog = exchange.requestURI.path.endsWith("/catalog")
+            val authenticated = exchange.requestHeaders.getFirst(
+                "Cookie",
+            ).orEmpty().contains("rs02_fixture=local-session-only")
+            val code = if (catalog && !authenticated) 401 else 200
+            if (catalog) {
+                if (authenticated) allowed.incrementAndGet() else rejected.incrementAndGet()
+            } else {
+                pageCalls.incrementAndGet()
+                exchange.responseHeaders.add(
+                    "Set-Cookie",
+                    "rs02_fixture=local-session-only; Path=/test/source-browser/site; Max-Age=3600; HttpOnly; SameSite=Lax",
+                )
+            }
+            val body = if (catalog) {
+                """{"items":[{"url":"/manga/fixture","title":"restored"}]}"""
+            } else {
+                "<!doctype html><title>fixed local authentication completed</title>fixture"
+            }
+            val bytes = body.toByteArray()
+            exchange.sendResponseHeaders(code, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val helper = Injekt.get<DesktopNetworkHelper>()
+        val fixture = SourceBrowserTestFixture(
+            root,
+            helper,
+            "http://127.0.0.1:${server.address.port}",
+            verifyProfile = {},
+        )
+        fixture.prepare()
+        val dependencies = DesktopUiDependencies.fromInjekt()
+        val owner =
+            DesktopOwnerStartup(DesktopOwnerIngressDependencies(Injekt.get(), dependencies), Injekt.get(), Injekt.get())
+        val controller = requireNotNull(dependencies.sourceBrowserController)
+        val source = fixture.source
+        assertSame(source, Injekt.get<SourceManager>().get(source.id))
+        assertInstanceOf(
+            SourceBrowserContextResult.Ready::class.java,
+            helper.browserNetworkContext(source.id, source.client, source.headers, source.baseUrl.toHttpUrl()),
+        )
+        val query = SourceBrowseQueryCoordinator(SourceMangaSearchService())
+        query.load(source, 1, SourceQuery.Popular)
+        assertInstanceOf(SourceQueryState.Failure::class.java, query.state)
+        val intent = assertInstanceOf(DesktopSourceRecoveryIntent.OpenLogin::class.java, query.recoveryIntent(source))
+        val loginController = DesktopSourceLoginController(dependencies.sourceLoginSessionFactory, query)
+        val primary = CompletableDeferred<ComposeWindow>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val app = scope.launchApplication {
+            Window(
+                onCloseRequest = {},
+                title = "isolated full login chain",
+                state = rememberWindowState(position = WindowPosition.Absolute((-20_000).dp, (-20_000).dp)),
+            ) {
+                SideEffect {
+                    window.focusableWindowState = false
+                    window.isAutoRequestFocus = false
+                }
+                DesktopOwnerUiContent(owner, sourceBrowserVisible = false) {
+                    SideEffect { primary.complete(window) }
+                    DesktopTheme { Text("Production source login") }
+                }
+            }
+        }
+        try {
+            val primaryWindow = withTimeout(10_000) { primary.await() }
+            val login = async { loginController.login(source, intent) }
+            withTimeout(25_000) {
+                while (pageCalls.get() == 0 && !login.isCompleted) delay(20)
+            }
+            assertTrue(
+                pageCalls.get() > 0,
+                "Production factory must reach native navigation; " +
+                    "result=${if (login.isCompleted) login.await() else null}, " +
+                    "controllerFailure=${controller.feedback.value}, jar=${helper.cookieJar.status.value}",
+            )
+            val browser = withTimeout(10_000) {
+                var result: ComposeWindow? = null
+                while (result == null) {
+                    result = edt {
+                        java.awt.Window.getWindows().filterIsInstance<ComposeWindow>().singleOrNull {
+                            it.isDisplayable && it !== primaryWindow && returnButton(it) != null
+                        }
+                    }
+                    if (result == null) delay(20)
+                }
+                result
+            }
+            withTimeout(10_000) {
+                while (controller.activeSession.value?.state?.value?.phase !=
+                    mihon.desktop.platform.browser.WindowsSourceBrowserSession.Phase.Ready
+                ) {
+                    delay(20)
+                }
+            }
+            edt {
+                assertTrue(
+                    requireNotNull(
+                        requireNotNull(returnButton(browser)).config[SemanticsActions.OnClick].action,
+                    ).invoke(),
+                )
+            }
+            assertInstanceOf(SourceLoginState.Authenticated::class.java, withTimeout(20_000) { login.await() })
+            assertInstanceOf(SourceQueryState.Content::class.java, query.state)
+            assertEquals(1, rejected.get())
+            assertEquals(1, allowed.get())
+            withTimeout(10_000) { while (controller.activeSession.value != null) delay(20) }
+        } finally {
+            controller.closeAndJoin()
+            app.cancel()
+            withTimeout(10_000) { app.join() }
+            scope.cancel()
+            fixture.close()
+            server.stop(0)
+            context.closeAndJoin()
+            Injekt = previous
+            if (nativeOverride == null) {
+                System.clearProperty("mihon.sourceBrowser.resources.dir")
+            } else {
+                System.setProperty("mihon.sourceBrowser.resources.dir", nativeOverride)
+            }
+            if (applicationResources == null) {
+                System.clearProperty("compose.application.resources.dir")
+            } else {
+                System.setProperty("compose.application.resources.dir", applicationResources)
             }
         }
     }
