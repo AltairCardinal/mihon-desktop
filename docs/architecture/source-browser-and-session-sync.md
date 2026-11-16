@@ -94,7 +94,13 @@ Android 优先经 `CookieManagerCompat.getCookieInfo()` 并检测 GET_COOKIE_INF
 
 先检测 `GET_COOKIE_INFO`，严格解析系统属性字符串，缺字段、陌生属性、无法表示的分区或同key读取冲突整组返回 `NeedsAdapter`，不影响既有本地网页登录。native序列化的domain无前导点代表host-only，有点代表domain Cookie，不能直接套用HTTP头的Domain语义。依据[当前实测WebView 133的查询实现](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/android_webview/browser/cookie_manager.cc)、[精确分区查找](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/net/cookies/cookie_monster.cc)和[包含nonce的key比较](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/net/cookies/cookie_partition_key.cc)，该URL查询不返回nonce分区，返回的普通分区有标志但没有完整key，须拒绝导出；无标志成员的未分区知识仅限该查询，不证明profile不存在其他分区。更新WebView/AndroidX后须复验相同ART契约。
 
-本批结果是有界系统视图，不是跨URL原子快照；revision=0和随机epoch仅标识reader生命周期，不能作为native变更版本或导入CAS凭据。导入尚不开放；后续须完成系统即时变更观察、scope应用屏障、journal/补偿、异步回调及重启恢复后，才可被正式交换端口用于应用远端会话。当前OkHttp 5.3.2的既有 `Cookie.toString()` 回写已由真实HTTP响应验证保留HttpOnly、SameSite=Strict和path，无需为此新增拦截器。当前同版本API探针证实 `Partitioned` 在既有HTTP解析/重建中不保留，故系统当前属性准确不等于原响应材料完整；本端口尚未接入交换。RS-03后续须在真实Bridge保存前识别不支持材料及保留必要来源事实；若需属性来源接线，须在Bridge保存时单次消费可信exchange，不能在返回后第二次写值覆盖更新的Cookie。
+本批结果是有界系统视图，不是跨URL原子快照；revision=0和随机epoch仅标识reader生命周期，不能作为native变更版本或导入CAS凭据。导入尚不开放；后续须完成系统即时变更观察、scope应用屏障、journal/补偿、异步回调及重启恢复后，才可被正式交换端口用于应用远端会话。当前OkHttp 5.3.2的既有 `Cookie.toString()` 回写已由真实HTTP响应验证保留HttpOnly、SameSite=Strict和path，无需为此新增拦截器。当前同版本API探针证实 `Partitioned` 在既有HTTP解析/重建中不保留，故系统当前属性准确不等于原响应材料完整；本端口尚未接入交换。受管HTTP的Bridge前拒收见下一节；若后续需要更完整的属性来源接线，仍须在Bridge保存时单次消费可信exchange，不能在返回后第二次写值覆盖更新的Cookie。
+
+#### RS-03 Android 受管 HTTP 的原始属性检查
+
+`NetworkHelper` 的两个生产客户端共用同一 `AndroidCookieHttpGuard`、原Jar和EventListener.Factory：首位network interceptor检查最终返回的原始Set-Cookie，cacheHit检查纯缓存及304合并头，均在Bridge保存前执行。任一属性名为Partitioned时关闭响应并抛出不含站点或材料的固定IOException，整组不写入系统CookieManager；普通响应沿既有Bridge单次保存链，不在响应返回后再次覆盖Cookie。Android与Desktop使用同一个纯属性识别策略，并分别保留平台HTTP接线验证；不将Desktop的receipt/清除事务搬入Android。
+
+来源判定限定当前OkHttp5.3.2的精确RealCall类及其公开getClient getter，核对实际Jar、首位guard与同一factory。私有Jar、重排网络拦截器、替换listener及未知调用实现离开这项受管保证，保持原有本地兼容行为；不能据此授予跨端导出能力。此处不保存Cookie值、跨Call receipt或持久taint，不证明历史已扁平化材料和所有插件自建客户端完整，也不补足native只读视图的原子版本。Android反射入口依赖现有app规则 `-dontobfuscate` 及 `-keep,allowoptimization class okhttp3.** { public protected *; }` 保留精确类名与公开getter；本批未增加保留规则，Debug实测不替代Release/R8运行证明。更新OkHttp或改动客户端构造/保留规则时必须复验真实network/redirect/cache/304与派生边界；导入及其持久门禁仍待后续任务完成。
 
 ### 5.2 合并算法
 

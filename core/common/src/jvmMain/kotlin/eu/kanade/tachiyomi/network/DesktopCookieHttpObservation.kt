@@ -122,7 +122,7 @@ class DesktopCookieHttpObservation(private val owner: DesktopCookieJar) {
         scope.cacheReplay = response.cacheResponse != null &&
             headers != response.networkResponse?.headers?.values("Set-Cookie").orEmpty()
         if (!scope.trusted) return
-        if (headers.any(::partitioned)) {
+        if (headers.any(CookieHttpAttributes::hasPartitioned)) {
             response.close()
             throw IOException("Cookie attributes require an adapter")
         }
@@ -150,10 +150,6 @@ class DesktopCookieHttpObservation(private val owner: DesktopCookieJar) {
 
         /** CookieManager ABI may receive Cookie.toString(), which cannot prove raw partition absence. */
         fun hasActiveHttpScope(): Boolean = current.get() != null
-
-        private fun partitioned(raw: String): Boolean = raw.split(';').drop(1).any {
-            it.substringBefore('=').trim().equals("Partitioned", true)
-        }
 
         private fun matches(raw: String, parsed: Cookie, saved: Cookie): Boolean {
             // Max-Age is relative to each parser's clock; it is not a stable Cookie identity field.

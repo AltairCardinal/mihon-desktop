@@ -264,6 +264,8 @@ APK 继续走 `scripts/build-android.py debug` 或已有候选的 `verify` / `in
 python scripts/gradle-coordinator.py run --key <本轮唯一key> -- .\gradlew.bat :core:common:testDebugUnitTest --tests eu.kanade.tachiyomi.network.AndroidNativeCookieInfoTest :app:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=eu.kanade.tachiyomi.network.AndroidSessionCookieInstrumentationTest' --offline --console=plain --no-parallel
 ```
 
+`AndroidHttpCookieGuardInstrumentationTest` 另测生产HTTP混合Partitioned整组零写、纯cache/304、普通redirect、并发和私有/重排/替换listener边界；仅需该变化时用同一runner参数指定此类，组合运行则以逗号连接两个类名。纯识别策略由 `AndroidCookieHttpAttributesTest` / `CookieHttpAttributesTest` 分别在Android unit/JVM执行同一个共享契约，选对应 `--tests`；Desktop真实Bridge拒收补验仍使用已有定向方法，不因此运行完整模块。
+
 这是Debug仪器测试的专项中间产物，不是用户APK交付或Release/R8证明。结果须核对runner终态、执行数、失败/跳过及生产宿主身份；端口的只读/非原子边界见[实现设计§5.1](../architecture/source-browser-and-session-sync.md#51-数据契约)。
 
 ### macOS 原生与无界面验收入口

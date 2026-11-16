@@ -16,10 +16,13 @@ class NetworkHelper(
 ) {
 
     val cookieJar = AndroidCookieJar()
+    private val cookieGuard = AndroidCookieHttpGuard(cookieJar)
 
     private val clientBuilder: OkHttpClient.Builder = run {
         val builder = OkHttpClient.Builder()
             .cookieJar(cookieJar)
+            .addNetworkInterceptor(cookieGuard.networkInterceptor)
+            .eventListenerFactory(cookieGuard.eventListenerFactory)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(2, TimeUnit.MINUTES)
