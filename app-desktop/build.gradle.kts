@@ -384,7 +384,13 @@ jvmTestTask {
         systemProperty("mihon.test.productionRuntimeClasspathFile", runtimeClasspath.absolutePath)
     }
     useJUnitPlatform {
-        excludeTags("final-parity-audit", "parity-governance", "native-window", "real-source-account")
+        excludeTags(
+            "final-parity-audit",
+            "parity-governance",
+            "native-window",
+            "real-source-account",
+            "android-source-preparation",
+        )
     }
 }
 tasks.register<Test>("realSourceAccountTest") {
@@ -401,6 +407,25 @@ tasks.register<Test>("realSourceAccountTest") {
     useJUnitPlatform {
         includeTags("real-source-account")
     }
+}
+tasks.register<Test>("prepareAndroidRealSourceAccountFixture") {
+    group = "verification"
+    description = "Exports pinned APK code and computes JVM frames using only the Android test parent hierarchy."
+    dependsOn(tasks.named("jvmTestClasses"), ":app:compileReleaseUnitTestKotlin")
+    testClassesDirs = jvmTestTask.get().testClassesDirs
+    classpath = jvmTestTask.get().classpath
+    systemProperty(
+        "java.util.prefs.PreferencesFactory",
+        "mihon.desktop.platform.IsolatedDesktopPreferencesFactory",
+    )
+    doFirst {
+        val androidTest = project(":app").tasks.named<Test>("testReleaseUnitTest").get()
+        val hierarchy = layout.buildDirectory.file("tmp/sb07-android-parent-classpath.txt").get().asFile
+        hierarchy.parentFile.mkdirs()
+        hierarchy.writeText(androidTest.classpath.asPath, Charsets.UTF_8)
+        systemProperty("mihon.test.androidParentClasspathFile", hierarchy.absolutePath)
+    }
+    useJUnitPlatform { includeTags("android-source-preparation") }
 }
 tasks.register<Test>("nativeWindowTest") {
     group = "verification"

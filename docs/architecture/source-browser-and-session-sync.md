@@ -252,6 +252,12 @@ JVM 描述符增加可选 `JvmPreferenceBinding`（read/change/click/write/refre
 
 固定真实图源 ID 的测试使用独立 `:app-desktop:realSourceAccountTest` 进程，JVM 启动即固定隔离 PreferencesFactory，加载原插件前再配置临时 profile 并检查实际 backend。普通 `jvmTest` 排除 `real-source-account` tag，防止与已初始化普通 Preferences 的测试混用。测试所需的官方 APK/JAR 通过 `scripts/sb07-fetch-account-fixtures.py` 显式取得并逐个校验固定大小及 SHA-256，加载测试另用生产 authenticator 验证仓库签名；测试和应用启动都不隐式下载。既有本机 JAR 只允许显式指定的只读输入，按固定 hash 缓存；其去签名历史不能被 metadata 的指纹替代，也不能假定与当前官方 APK 是同一版本。真实源测试、受控 Android 平台对照和实际站点人工验收分别记录，不互相冒充。
 
+Android 的原 APK 账户回调测试使用 `:app-desktop:prepareAndroidRealSourceAccountFixture` 显式准备输入，再用 `:app:testReleaseUnitTest -PsourceAccountFixtureOnly=true --tests "eu.kanade.tachiyomi.ui.browse.extension.details.AndroidRealSourceAccountContractTest"` 执行。前者只在显式调用时读取实际 Android test classpath 的类型层次，UTF-8 classpath 文件和派生 JAR 均在忽略目录；普通 Desktop 测试排除 preparation tag。后者按物理 class 筛选，默认 Android unit suite 排除此外部产物测试；显式运行时缺输入或 hash 不符硬失败，不以 skip 或隐式下载代替准备。SDK/依赖准备和 Gradle 协调规则仍按项目指南执行。
+
+当前只固定花火1.6.7官方 APK：DEX→JVM 输入校验原 APK hash、派生输入 codeSource 和 Android Source/AndroidX/CookieManager 的父加载器身份，不把 Desktop stubs 加入 Android classpath。R8 DEX 允许的父构造内联不能直接作为 JVM 构造执行；该测试输入仅对原 DEX 双重取证的 j0、v、k0 三个已实际阻塞位置恢复精确分配类型，并增加逐参转发原父构造的桥。除每个桥对应的 NEW 类型、构造调用 owner 和新增桥外，原方法、常量和调用以反向 canonical 比较保持一致；帧按真实 Android 层次计算。它不是生产 APK 转换器、任意 APK 修复器或 ART 实机执行证明。原 APK/类型/位置与硬门限不符时必须失败并补新证据，不能静默扩展到其它方法或替换成官方 Desktop JAR。
+
+共享账户夹具位于 `domain/src/commonTest/resources/source/sb07-account-change-contract.json`，两端使用相同凭据、旧 Cookie 值、过期目标和无关 Cookie 值。Desktop 验证实际 Jar 中目标名消失；Android Robolectric 测试以透明 record+callOriginal 验证原回调经生产 Fragment/AndroidCookieJar 发出空值及 `max-age=0`，旧令牌材料不可见且无关值保持。RoboCookieManager 4.16.1 不解析 Max-Age，不能据其空值残留修改生产 Jar，也不能把该 API 契约说成 WebView 已物理删名；实际 ART/WebView 存储效果仍需对应平台验收。
+
 ## 9. 默认开启的登录态同步：开关与界面
 
 ### 9.1 偏好与有效状态

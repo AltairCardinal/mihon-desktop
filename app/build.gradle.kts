@@ -85,6 +85,13 @@ android {
         }
     }
     testOptions.unitTests.isIncludeAndroidResources = true
+    testOptions.unitTests.all { test ->
+        if (providers.gradleProperty("sourceAccountFixtureOnly").map(String::toBooleanStrict).getOrElse(false)) {
+            test.include("**/AndroidRealSourceAccountContractTest.class")
+        } else {
+            test.exclude("**/AndroidRealSourceAccountContractTest.class")
+        }
+    }
 
     defaultConfig {
         applicationId = releaseApplicationId

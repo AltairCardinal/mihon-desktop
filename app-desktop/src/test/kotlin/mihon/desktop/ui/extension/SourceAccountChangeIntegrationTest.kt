@@ -5,10 +5,15 @@ import android.content.SharedPreferences
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.preference.EditTextPreference
 import eu.kanade.tachiyomi.source.preference.JvmPreferenceItem
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.extension.Sb07LoopbackTransport
 import mihon.desktop.extension.Sb07RealExtensionFixture
@@ -39,7 +44,112 @@ import java.util.concurrent.atomic.AtomicInteger
 @Tag("real-source-account")
 class SourceAccountChangeIntegrationTest {
     @Test
-    fun `current Zaimanhua account change logs in again on the next original HTTP request`(
+    fun `Tongli account change obtains a new token through the original page request`(@TempDir root: File) =
+        runBlocking<Unit> {
+            Sb07RealExtensionFixture.isolatePreferences()
+            val previous = Injekt
+            val context = initDesktopDIForTest(File(root, "profile"), DesktopPreferenceStore())
+            val logins = AtomicInteger()
+            try {
+                Sb07LoopbackTransport(setOf("api.tongli.tw", "www.googleapis.com")) { request ->
+                    when (request.path.substringBefore('?')) {
+                        "/identitytoolkit/v3/relyingparty/verifyPassword" -> {
+                            logins.incrementAndGet()
+                            val fields = Json.parseToJsonElement(request.body).jsonObject
+                            val accepted = request.method == "POST" &&
+                                fields["EMAIL"]?.jsonPrimitive?.content == "account-b@example.invalid" &&
+                                fields["PASSWORD"]?.jsonPrimitive?.content == "fixture-password" &&
+                                fields["returnSecureToken"]?.jsonPrimitive?.content == "true"
+                            Sb07LoopbackTransport.Response(
+                                code = if (accepted) 200 else 401,
+                                body = if (accepted) {
+                                    """{"idToken":"fixture-token-b","refreshToken":"fixture-refresh-b"}"""
+                                } else {
+                                    """{"error":"fixture rejected"}"""
+                                },
+                            )
+                        }
+                        "/Comic/sas/fixture-a" -> Sb07LoopbackTransport.Response(
+                            code = if (request.headers["Authorization"] == "Bearer fixture-token-a") 200 else 401,
+                            body = """{"Pages":[]}""",
+                        )
+                        "/Comic/sas/fixture-b" -> Sb07LoopbackTransport.Response(
+                            code = if (request.headers["Authorization"] == "Bearer fixture-token-b") 200 else 401,
+                            body = """{"Pages":[]}""",
+                        )
+                        else -> Sb07LoopbackTransport.Response(404, "fixture refuses undeclared path")
+                    }
+                }.use { transport ->
+                    val client = transport.client(Injekt.get<NetworkHelper>().client)
+                    Sb07RealExtensionFixture.bindNetworkClient(client)
+                    val loaded = Sb07RealExtensionFixture.load("tongli", File(root, "extension"))
+                    try {
+                        val source = loaded.single().source as HttpSource
+                        val preferences = Context().getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+                        preferences.edit().clear().putString("EMAIL", "account-a@example.invalid")
+                            .putString("PASSWORD", "fixture-password").putString("TOKEN", "fixture-token-a")
+                            .putString("REFRESHTOKEN", "fixture-refresh-a")
+                            .putLong("EXPIRES", System.currentTimeMillis() + 3_600_000).commit()
+                        val actualClient = source.client
+                        assertSame(client.socketFactory, actualClient.socketFactory)
+                        assertSame(client.sslSocketFactory, actualClient.sslSocketFactory)
+                        assertEquals(Proxy.NO_PROXY, actualClient.proxy)
+                        assertTrue(source.getPageList(SChapter.create().apply { url = "fixture-a" }).isEmpty())
+                        assertEquals(0, logins.get(), "The original public request must use the valid stored token")
+                        val settings = items(source)
+                        assertEquals("fixture-token-a", preferences.getString("TOKEN", null))
+                        assertEquals(0, logins.get(), "Collecting original settings must not authenticate")
+                        SourcePreferenceBindingRuntime({ true }).use { runtime ->
+                            assertEquals(
+                                null,
+                                runtime.execute(
+                                    settings.single { it.key == "EMAIL" },
+                                    "account-b@example.invalid",
+                                ).feedback,
+                            )
+                        }
+                        assertEquals("account-b@example.invalid", preferences.getString("EMAIL", null))
+                        assertEquals("", preferences.getString("TOKEN", null))
+                        val beforeLogin = System.currentTimeMillis()
+                        assertTrue(source.getPageList(SChapter.create().apply { url = "fixture-b" }).isEmpty())
+                        assertEquals(1, logins.get())
+                        assertEquals("fixture-token-b", preferences.getString("TOKEN", null))
+                        assertEquals("fixture-refresh-b", preferences.getString("REFRESHTOKEN", null))
+                        assertTrue(preferences.getLong("EXPIRES", 0) >= beforeLogin + 3_600_000)
+                        assertEquals(
+                            listOf(
+                                "/Comic/sas/fixture-a",
+                                "/identitytoolkit/v3/relyingparty/verifyPassword",
+                                "/Comic/sas/fixture-b",
+                            ),
+                            transport.requests.map { it.path.substringBefore('?') },
+                        )
+                        assertEquals(
+                            "Bearer fixture-token-a",
+                            transport.requests.single { it.path == "/Comic/sas/fixture-a" }.headers["Authorization"],
+                        )
+                        assertEquals(
+                            "Bearer fixture-token-b",
+                            transport.requests.single { it.path == "/Comic/sas/fixture-b" }.headers["Authorization"],
+                        )
+                        assertTrue(transport.deniedHosts.isEmpty() && transport.deniedSocketRoutes.isEmpty())
+                    } finally {
+                        loaded.map {
+                            it.classLoader
+                        }.distinct().filterIsInstance<AutoCloseable>().forEach { it.close() }
+                        client.connectionPool.evictAll()
+                    }
+                }
+            } finally {
+                context.closeAndJoin()
+                Injekt = previous
+            }
+        }
+
+    @ParameterizedTest(name = "Zaimanhua historical={0}")
+    @ValueSource(booleans = [false, true])
+    fun `Zaimanhua account change logs in again on the next original HTTP request`(
+        historical: Boolean,
         @TempDir root: File,
     ) = runBlocking<Unit> {
         Sb07RealExtensionFixture.isolatePreferences()
@@ -76,7 +186,11 @@ class SourceAccountChangeIntegrationTest {
             }.use { transport ->
                 val client = transport.client(Injekt.get<NetworkHelper>().client)
                 Sb07RealExtensionFixture.bindNetworkClient(client)
-                val loaded = Sb07RealExtensionFixture.load("zaimanhua", File(root, "extension"))
+                val loaded = if (historical) {
+                    Sb07RealExtensionFixture.loadHistorical("zaimanhua", File(root, "extension"))
+                } else {
+                    Sb07RealExtensionFixture.load("zaimanhua", File(root, "extension"))
+                }
                 try {
                     val source = loaded.first().source as HttpSource
                     val preferences = Context().getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
@@ -140,20 +254,39 @@ class SourceAccountChangeIntegrationTest {
     @Test
     fun `Hanabi original account callbacks clear old cookies and reject an invalid account`(@TempDir root: File) =
         runBlocking<Unit> {
+            val document = checkNotNull(javaClass.getResourceAsStream("/source/sb07-account-change-contract.json"))
+                .bufferedReader(Charsets.UTF_8).use { Json.parseToJsonElement(it.readText()).jsonObject }
+            assertEquals("1", document.getValue("schemaVersion").jsonPrimitive.content)
+            val contract = document.getValue("cases").jsonObject.getValue("hanabimanga").jsonObject
+            fun text(key: String) = contract.getValue(key).jsonPrimitive.content
+            assertEquals("1.6.7", text("version"))
+            val accountKey = text("accountKey")
+            val passwordKey = text("passwordKey")
+            val expiredNames = contract.getValue("expiredCookieNames").jsonArray.map { it.jsonPrimitive.content }
+            val retainedName = text("retainedCookie")
             fixture("hanabimanga", root) { source, preferences, jar ->
-                preferences.edit().putString("EMAIL", "account-a@example.invalid")
-                    .putString("PASSWORD", "fixture-password-a").commit()
-                val target = "https://web.hanabimanga.com/zh-CN".toHttpUrl()
-                fun seed() = jar.saveFromResponse(
-                    target,
-                    listOf("access_token", "refresh_token", "unrelated").map {
-                        Cookie.Builder().name(it).value("fixture-old").hostOnlyDomain(target.host).path("/").build()
-                    },
-                )
+                preferences.edit().putString(accountKey, text("accountA"))
+                    .putString(passwordKey, text("passwordA")).commit()
+                val target = text("cookieUrl").toHttpUrl()
+                fun seed() {
+                    jar.saveFromResponse(
+                        target,
+                        (expiredNames + retainedName).map {
+                            Cookie.Builder().name(it)
+                                .value(if (it == retainedName) text("retainedCookieValue") else text("oldCookieValue"))
+                                .hostOnlyDomain(target.host).path("/").build()
+                        },
+                    )
+                    assertEquals(
+                        expiredNames.associateWith { text("oldCookieValue") } +
+                            (retainedName to text("retainedCookieValue")),
+                        jar.get(target).associate { it.name to it.value },
+                    )
+                }
                 seed()
                 val items = items(source)
                 SourcePreferenceBindingRuntime({ true }).use { runtime ->
-                    val email = items.single { it.key == "EMAIL" }
+                    val email = items.single { it.key == accountKey }
                     val invalid = runtime.execute(email, "not-an-email")
                     val directFailure = if (invalid.feedback == PreferenceActionFeedback.Unavailable) {
                         try {
@@ -170,25 +303,27 @@ class SourceAccountChangeIntegrationTest {
                         invalid.feedback,
                         "Original callback linkage: $directFailure",
                     )
-                    assertEquals("account-a@example.invalid", preferences.getString("EMAIL", null))
+                    assertEquals(text("accountA"), preferences.getString(accountKey, null))
                     assertEquals(
-                        setOf("access_token", "refresh_token", "unrelated"),
+                        (expiredNames + retainedName).toSet(),
                         jar.get(target).map {
                             it.name
                         }.toSet(),
                     )
 
-                    assertEquals(null, runtime.execute(email, "account-b@example.invalid").feedback)
-                    assertEquals("account-b@example.invalid", preferences.getString("EMAIL", null))
-                    assertEquals(listOf("unrelated"), jar.get(target).map { it.name })
+                    assertEquals(null, runtime.execute(email, text("accountB")).feedback)
+                    assertEquals(text("accountB"), preferences.getString(accountKey, null))
+                    assertEquals(listOf(retainedName), jar.get(target).map { it.name })
+                    assertEquals(text("retainedCookieValue"), jar.get(target).single().value)
 
                     seed()
-                    val password = items.single { it.key == "PASSWORD" }
+                    val password = items.single { it.key == passwordKey }
                     assertTrue(password.isSensitive)
-                    assertEquals(null, runtime.execute(password, "fixture-password-b").feedback)
-                    assertEquals("fixture-password-b", preferences.getString("PASSWORD", null))
-                    assertEquals(listOf("unrelated"), jar.get(target).map { it.name })
-                    assertFalse(password.summary.orEmpty().contains("fixture-password-b"))
+                    assertEquals(null, runtime.execute(password, text("passwordB")).feedback)
+                    assertEquals(text("passwordB"), preferences.getString(passwordKey, null))
+                    assertEquals(listOf(retainedName), jar.get(target).map { it.name })
+                    assertEquals(text("retainedCookieValue"), jar.get(target).single().value)
+                    assertFalse(password.summary.orEmpty().contains(text("passwordB")))
                 }
             }
         }
