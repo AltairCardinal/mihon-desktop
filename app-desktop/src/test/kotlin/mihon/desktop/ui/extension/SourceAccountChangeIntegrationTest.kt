@@ -5,17 +5,21 @@ import android.content.SharedPreferences
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.preference.EditTextPreference
 import eu.kanade.tachiyomi.source.preference.JvmPreferenceItem
 import kotlinx.coroutines.runBlocking
 import mihon.desktop.di.initDesktopDIForTest
+import mihon.desktop.extension.Sb07LoopbackTransport
 import mihon.desktop.extension.Sb07RealExtensionFixture
 import mihon.desktop.platform.DesktopNetworkHelper
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -27,10 +31,112 @@ import tachiyomi.core.common.preference.DesktopPreferenceStore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.net.Proxy
+import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicInteger
 
 @Isolated
 @Tag("real-source-account")
 class SourceAccountChangeIntegrationTest {
+    @Test
+    fun `current Zaimanhua account change logs in again on the next original HTTP request`(
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        Sb07RealExtensionFixture.isolatePreferences()
+        val previous = Injekt
+        val context = initDesktopDIForTest(File(root, "profile"), DesktopPreferenceStore())
+        val logins = AtomicInteger()
+        try {
+            Sb07LoopbackTransport(setOf("v4api.zaimanhua.com", "account-api.zaimanhua.com")) { request ->
+                when (request.path.substringBefore('?')) {
+                    "/v1/login/passwd" -> {
+                        logins.incrementAndGet()
+                        val fields = request.body.split('&').associate { field ->
+                            val parts = field.split('=', limit = 2)
+                            parts[0] to URLDecoder.decode(parts.getOrElse(1) { "" }, Charsets.UTF_8)
+                        }
+                        val accepted = request.method == "POST" && fields["username"] == "fixture-account-b" &&
+                            fields["passwd"] == "5f4dcc3b5aa765d61d8327deb882cf99"
+                        Sb07LoopbackTransport.Response(
+                            body = if (accepted) {
+                                """{"errno":0,"errmsg":"","data":{"user":{"token":"fixture-token-b"}}}"""
+                            } else {
+                                """{"errno":1,"errmsg":"fixture rejected","data":{"user":null}}"""
+                            },
+                        )
+                    }
+                    "/app/v1/fixture/account-a" -> Sb07LoopbackTransport.Response(
+                        code = if (request.headers["Authorization"] == "Bearer fixture-token-a") 200 else 401,
+                    )
+                    "/app/v1/fixture/account-b" -> Sb07LoopbackTransport.Response(
+                        code = if (request.headers["Authorization"] == "Bearer fixture-token-b") 200 else 401,
+                    )
+                    else -> Sb07LoopbackTransport.Response(404, "fixture refuses undeclared path")
+                }
+            }.use { transport ->
+                val client = transport.client(Injekt.get<NetworkHelper>().client)
+                Sb07RealExtensionFixture.bindNetworkClient(client)
+                val loaded = Sb07RealExtensionFixture.load("zaimanhua", File(root, "extension"))
+                try {
+                    val source = loaded.first().source as HttpSource
+                    val preferences = Context().getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+                    preferences.edit().clear().putString("USERNAME", "fixture-account-a")
+                        .putString("PASSWORD", "password").putString("TOKEN", "fixture-token-a").commit()
+                    val actualClient = source.client
+                    assertSame(client.socketFactory, actualClient.socketFactory)
+                    assertSame(client.sslSocketFactory, actualClient.sslSocketFactory)
+                    assertEquals(Proxy.NO_PROXY, actualClient.proxy)
+                    fun status(request: Request) = actualClient.newCall(request).execute().use { it.code }
+
+                    assertEquals(
+                        200,
+                        status(
+                            Request.Builder()
+                                .url("https://v4api.zaimanhua.com/app/v1/fixture/account-a")
+                                .header("Authorization", "Bearer fixture-token-a").build(),
+                        ),
+                    )
+                    assertEquals(0, logins.get())
+                    val settings = items(source)
+                    assertEquals("fixture-token-a", preferences.getString("TOKEN", null))
+                    assertEquals(0, logins.get(), "Collecting original settings must not authenticate")
+
+                    SourcePreferenceBindingRuntime({ true }).use { runtime ->
+                        assertEquals(
+                            null,
+                            runtime.execute(
+                                settings.single { it.key == "USERNAME" },
+                                "fixture-account-b",
+                            ).feedback,
+                        )
+                    }
+                    assertEquals("fixture-account-b", preferences.getString("USERNAME", null))
+                    assertEquals("", preferences.getString("TOKEN", null))
+                    assertEquals(
+                        200,
+                        status(
+                            Request.Builder()
+                                .url("https://v4api.zaimanhua.com/app/v1/fixture/account-b").build(),
+                        ),
+                    )
+                    assertEquals(1, logins.get())
+                    assertEquals("fixture-token-b", preferences.getString("TOKEN", null))
+                    assertEquals(
+                        listOf("/app/v1/fixture/account-a", "/v1/login/passwd", "/app/v1/fixture/account-b"),
+                        transport.requests.map { it.path },
+                    )
+                    assertTrue(transport.deniedHosts.isEmpty() && transport.deniedSocketRoutes.isEmpty())
+                } finally {
+                    loaded.map { it.classLoader }.distinct().filterIsInstance<AutoCloseable>().forEach { it.close() }
+                    client.connectionPool.evictAll()
+                }
+            }
+        } finally {
+            context.closeAndJoin()
+            Injekt = previous
+        }
+    }
+
     @Test
     fun `Hanabi original account callbacks clear old cookies and reject an invalid account`(@TempDir root: File) =
         runBlocking<Unit> {

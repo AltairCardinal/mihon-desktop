@@ -500,3 +500,10 @@ python scripts/gradle-coordinator.py run --key sb01-composed-final-focused-20261
 - 追加收口：当前版先同步断言通知、后等待异步通知的测试顺序不成立；改为外层有界等待实际 bus，再同步聚合失败，不改生产 Handler/Looper，也不把等待缺口称为 Handler 故障。旧1.6.59按固定原 JAR 字节码还原 `jmc_id`、首页 `#Comic_Top_Nav`/`#bouns-popup`、`/ajax/user_daily_event` 与 `/ajax/user_daily_sign`，首页及签到 HTTP 均要求并断言真实 Cookie。`error=finished` 在原插件另抛特殊异常；本夹具执行正常 sign POST 的 `msg=已经完成每日签到` return，随后由原代码写日期及发出“签到成功”提示，不用特殊异常绕过该链，不冒称真实站点状态已改变。
 - `sb07-jinman-paired-candidate-20261116` 因 suspend await 被放进普通 assertAll lambda 而编译失败，未执行新用例，早先残留 XML 不计证据。修正为外层挂起等待后，`sb07-jinman-paired-behavior-20261116-xml` 的当前/旧版两项均 **2/0失败/0错误/0跳过**，fresh timestamp `2026-11-16T07:00:51.368Z` 已独立解析；请求、Cookie、日期、精确原通知、Off 状态及零空 key 持久化同时成立。与未受这些测试夹具修改影响的23项组合为 **25个唯一用例通过**，不是全模块/全量或最后代码重新整批执行。最后 `sb07-jinman-final-format-20261116` 单 Chinese 文件 Format/Check 通过，其余原13文件检查复用；本任务所有协调器均终态，launcher/test worker 已按归属核销。
 - **SB-07 保持未完成**：再漫画/東立凭据更替后的真实重登、完整 Android 同插件契约、已登录重进页面和失败重试仍需补齐。当前六源账户回调、哔咔请求与禁漫签到证据不替代这些要求，不勾选任务、不更新公共功能承诺；没有完整模块/全量、正式构建、体验包、推送或真实站点人工验收。
+
+### SB-07 — 再漫画当前版改账号后的原请求重登
+
+- 首批已提交 `83b30519180d14b00f118aeeb8f2240685aaaaf3`，使用追加预算的余量，只在既有 SourceAccountChangeIntegrationTest 补当前1.6.2的请求期集成契约；未修改 production/helper、旧版或東立，不增加依赖或测试框架。
+- 夹具按固定 b035 源码的 ResponseDto/UserDto/UserInfoDto 完整必填形状应答。先验证 caller 明确携带 A 的 Authorization 可成功且零登录请求，收集原设置不清 TOKEN；通过真实 Runtime/原 username listener 改 B，确认 TOKEN 清空；下一条无 Authorization 的原 API-prefix 请求触发原 `account-api.zaimanhua.com/v1/login/passwd` POST。只有 B 的固定测试凭据及原密码编码正确才返回 TokenB，受保护 API 也只有 BearerB 才200，随后核验标准偏好节点已持久化 TokenB与三请求次序。
+- 原 getToken 在凭据非空时实际总会 POST，不存在“自动返回旧 TOKEN”的快捷分支；已有认证头由原 API 调用方携带，不能把首请求测试说成拦截器自动读取缓存。测试执行原 public source.client/拦截器/解析，不反射私有方法、不复制登录算法，保留实际 Socket/TLS/NO_PROXY 和拒绝路由断言。
+- `sb07-zaimanhua-relogin-current-20261116-xml` fresh timestamp `2026-11-16T07:16:47.739Z`：1项、0失败/错误/跳过，已独立解析；`sb07-zaimanhua-relogin-format-20261116` 单文件 Format/Check 通过，纯排版不重跑行为。累计 **26个唯一用例组合通过**，其余25项无受影响改动，复用前述证据。所有23个协调器终态，本任务 launcher/test worker 无残留。SB-07仍未完成：旧再漫画/東立重登、完整 Android 同插件契约与真实 UI 重进/失败重试保留后续任务；无全量、打包或推送。
