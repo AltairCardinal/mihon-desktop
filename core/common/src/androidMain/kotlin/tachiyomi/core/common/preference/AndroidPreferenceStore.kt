@@ -17,9 +17,18 @@ import tachiyomi.core.common.preference.AndroidPreference.StringSetPrimitive
 class AndroidPreferenceStore(
     context: Context,
     private val sharedPreferences: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(context),
-) : PreferenceStore {
+) : CommittedPreferenceStore {
 
     private val keyFlow = sharedPreferences.keyFlow
+
+    override fun readStringUnrepaired(key: String): String? = sharedPreferences.getString(key, null)
+
+    override fun readBooleanUnrepaired(key: String): Boolean? =
+        if (sharedPreferences.contains(key)) sharedPreferences.getBoolean(key, false) else null
+
+    override fun putCommittedString(key: String, value: String) {
+        check(sharedPreferences.edit().putString(key, value).commit()) { "Preference commit failed" }
+    }
 
     override fun getString(key: String, defaultValue: String): Preference<String> {
         return StringPrimitive(sharedPreferences, keyFlow, key, defaultValue)

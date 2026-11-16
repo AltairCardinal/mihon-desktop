@@ -87,8 +87,10 @@ class SyncRuntime(
     val diagnosticJournal: SyncDiagnosticJournal? = null,
     extractCreators: tachiyomi.domain.creator.interactor.ExtractCreatorsFromManga =
         tachiyomi.domain.creator.interactor.ExtractCreatorsFromManga(),
+    sourceSessionExchange: SourceSessionExchangePort = SourceSessionExchangePort.Unsupported,
 ) : SyncRunPort {
     val preferences = SyncPreferences(preferenceStore)
+    val sourceSessions = SourceSessionExchangeStage(preferences.sourceSessions, sourceSessionExchange, clock)
     val credentials = PersistentGitHubCredentialStore(secureStore)
     private val authorizationGate = SyncProfileAuthorizationGate(preferenceStore, clock) {
         try {
@@ -1319,6 +1321,15 @@ class SyncRuntime(
             }
             if (stored.actorId != actor.actor_id || stored.epoch != actor.epoch) throw SyncSecureStoreException()
             val material = stored.material.material()
+            val verifiedDescriptor = stored.material.descriptor
+            sourceSessions.run(material) {
+                val current = rawConnection()
+                current?.enabled == true && current.spaceId == connection.spaceId &&
+                    current.generation == connection.generation && current.repository == connection.repository &&
+                    credentials.authorizationEpoch.value == session.authorizationEpoch &&
+                    onboarding.storage.connection(connection.spaceId, connection.generation)?.material?.descriptor ==
+                    verifiedDescriptor
+            }
             SyncDatabaseExchange(
                 handler,
                 baseline,

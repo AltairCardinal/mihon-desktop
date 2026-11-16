@@ -4,7 +4,21 @@ import java.util.prefs.Preferences
 
 class DesktopPreferenceStore(
     private val preferences: Preferences = Preferences.userRoot().node("/mihon"),
-) : PreferenceStore {
+) : CommittedPreferenceStore {
+
+    override fun readStringUnrepaired(key: String): String? = preferences.get(key, null)
+
+    override fun readBooleanUnrepaired(key: String): Boolean? = when (preferences.get(key, null)) {
+        null -> null
+        "true" -> true
+        "false" -> false
+        else -> throw ClassCastException("Preference is not a Boolean")
+    }
+
+    override fun putCommittedString(key: String, value: String) {
+        preferences.put(key, value)
+        preferences.flush()
+    }
 
     fun childNode(relativePath: String): Preferences {
         require(relativePath.split('/').all { it.isNotBlank() && it != "." && it != ".." })

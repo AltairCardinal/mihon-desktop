@@ -15,6 +15,7 @@ import mihon.data.sync.auth.GitHubSyncSpaceClient
 import mihon.data.sync.crypto.SyncSpaceCrypto
 import mihon.data.sync.http.NoopSyncMetrics
 import mihon.data.sync.http.SyncMetrics
+import mihon.data.sync.runtime.SourceSessionExchangePort
 import mihon.data.sync.runtime.SyncPanelAction
 import mihon.data.sync.runtime.SyncPanelController
 import mihon.data.sync.runtime.SyncRuntime
@@ -30,6 +31,7 @@ import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import okio.Path
+import tachiyomi.core.common.preference.CommittedPreferenceStore
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
@@ -44,6 +46,7 @@ internal class SyncOnboardingFixture(
     tokenUrl: String? = null,
     val repositoryScope: mihon.data.sync.auth.SyncRepositoryScope = mihon.data.sync.auth.SyncRepositoryScope.Default,
     val diagnosticDirectory: Path? = null,
+    private val sourceSessionExchange: SourceSessionExchangePort = SourceSessionExchangePort.Unsupported,
 ) : AutoCloseable {
     val repository = SyncRepository("fixture-owner", repositoryScope.repositoryName, GitHubSyncSpaceClient.BRANCH)
     val git = SyncGitSafetyContractTest().GitFixture(empty = true, repositoryOverride = repository)
@@ -53,7 +56,7 @@ internal class SyncOnboardingFixture(
     private val booleans = ConcurrentHashMap<String, Preference<Boolean>>()
     private val longs = ConcurrentHashMap<String, Preference<Long>>()
     private val ints = ConcurrentHashMap<String, Preference<Int>>()
-    val preferences = preferenceStore ?: object : PreferenceStore by defaults {
+    val preferences = preferenceStore ?: object : CommittedPreferenceStore, PreferenceStore by defaults {
         override fun getBoolean(key: String, defaultValue: Boolean) =
             booleans.computeIfAbsent(key) { defaults.getBoolean(key, defaultValue) }
         override fun getLong(key: String, defaultValue: Long) =
@@ -62,6 +65,13 @@ internal class SyncOnboardingFixture(
             ints.computeIfAbsent(key) { defaults.getInt(key, defaultValue) }
         override fun getString(key: String, defaultValue: String) =
             strings.computeIfAbsent(key) { defaults.getString(key, defaultValue) }
+
+        // This fixture is explicitly in-memory; production adapters must implement durable commit.
+        override fun readStringUnrepaired(key: String): String? =
+            getString(key, "").takeIf { it.isSet() }?.get()
+        override fun readBooleanUnrepaired(key: String): Boolean? =
+            getBoolean(key, false).takeIf { it.isSet() }?.get()
+        override fun putCommittedString(key: String, value: String) = getString(key, "").set(value)
     }
     var accountId = 1L
     var accountLogin = "fixture-owner"
@@ -160,6 +170,7 @@ internal class SyncOnboardingFixture(
         syncMetrics = metrics,
         progressTelemetryEnabled = progressTelemetryEnabled,
         repositoryScope = repositoryScope,
+        sourceSessionExchange = sourceSessionExchange,
     )
 
     suspend fun authorize(token: String = "synthetic-token") {

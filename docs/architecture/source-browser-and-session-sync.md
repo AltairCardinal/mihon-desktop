@@ -291,6 +291,14 @@ Android 的原 APK 账户回调测试使用 `:app-desktop:prepareAndroidRealSour
 
 所有按钮、状态和说明进入 i18n base/zh-rCN；按既有主题、布局、焦点和无障碍约束做真实 Compose 交互。Android 复用当前 WebView页面，主要补同步开关/属性能力，不重新造网页 UI。
 
+### 9.3 RS-01 策略入口与后续消费者边界
+
+`SyncPreferences.sourceSessions` 管理本机总开关和按空间、generation、源 ID、包名及签名隔离的源开关。缺失键默认开启，旧 Boolean 的显式关闭保留；意图与随机 revision 存在同一个 app-state 值中，关闭再开启也不恢复旧 revision。`CommittedPreferenceStore` 只为此类准入屏障提供不修复原值的读取和耐久写入：Android 使用 `commit()`，Desktop 使用 `flush()`。损坏值、读取或提交失败进入固定的 repair 错误；同一 profile 的 canonical store 上共享失败锁存，不能从可能已改变的内存值重新授予准入。普通偏好的既有读写语义保持不变。
+
+真实 `SyncRuntime` 在已验证的活动空间中调用 `SourceSessionExchangeStage`。None 空间在枚举候选前停止会话阶段，普通书架交换继续。Password 空间先评估可信归属、所有共享别名的偏好与可迁移材料，再执行 `reconcile`，最后以本次 lease 进入 `exchange`。候选枚举与 reconcile 只能处理元数据，不能捕获或应用秘密；明确允许拆分时，传给消费者的材料只包含获准的组成员。
+
+lease 绑定空间描述、scope、策略 revision、catalog revision、材料、实际获准成员及 adapter 声明；每次 capture/publish/apply 边界及挂起返回后都必须重新核验。连接检查挂起完成后再读取偏好和材料策略，避免检查期间关闭开关却仍按旧值放行。调用方必须维护 catalog revision 的 ABA 失效语义；会话短时窗口使用 runtime 时钟复核，成员因到期减少也使原 lease 失效。旧 lease 在阶段返回、owner 取消或失效后不能继续使用。这个入口尚不提供秘密存储、远端 auth 文件、平台捕获或应用：生产默认端口仍是 `SourceSessionExchangePort.Unsupported`。RS-05 的正式消费者须接入真实平台和传输，并将准入检查与相应副作用正确协调，不能把一次 `canTransfer()` 的成功当成长久授权或传输完成证据。
+
 ## 10. 可迁移材料与账号策略
 
 | 材料 | 首版策略 |

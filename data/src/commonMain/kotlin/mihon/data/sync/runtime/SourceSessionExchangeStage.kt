@@ -1,0 +1,292 @@
+package mihon.data.sync.runtime
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.job
+import mihon.domain.sync.crypto.SyncSpaceDescriptor
+import mihon.domain.sync.crypto.SyncSpaceDescriptorCodec
+import mihon.domain.sync.crypto.SyncSpaceMaterial
+import mihon.domain.sync.crypto.SyncSpaceProtection
+import mihon.domain.sync.runtime.SourceSessionPreferences
+import mihon.domain.sync.session.SourceSessionAccountIdentity
+import mihon.domain.sync.session.SourceSessionDirection
+import mihon.domain.sync.session.SourceSessionEffectiveState
+import mihon.domain.sync.session.SourceSessionMaterialMetadata
+import mihon.domain.sync.session.SourceSessionPolicyDecision
+import mihon.domain.sync.session.SourceSessionPolicyInput
+import mihon.domain.sync.session.SourceSessionPolicyStamp
+import mihon.domain.sync.session.SourceSessionPortability
+import mihon.domain.sync.session.SourceSessionPortabilityDeclaration
+import mihon.domain.sync.session.SourceSessionPortabilityResult
+import mihon.domain.sync.session.SourceSessionScope
+import mihon.domain.sync.session.SourceSessionSourceIdentity
+import mihon.domain.sync.session.SourceSessionSyncPolicy
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Catalog metadata only: implementations must not capture credentials while enumerating candidates. */
+data class SourceSessionExchangeCandidate(
+    val scope: SourceSessionScope,
+    val trustedSources: Set<SourceSessionSourceIdentity>,
+    val adapterSupported: Boolean,
+    /** Host-owned revision; rotate on every trust/identity/capability change, including ABA transitions. */
+    val catalogRevision: String,
+    val materials: List<SourceSessionMaterialMetadata>,
+    val declaration: SourceSessionPortabilityDeclaration = SourceSessionPortabilityDeclaration(),
+    val scopeConflict: Boolean = false,
+    val repairPending: Boolean = false,
+)
+
+interface SourceSessionExchangePort {
+    fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate>
+
+    /** Read remote version/revocation metadata, without capturing or applying local secrets. */
+    suspend fun reconcile(candidate: SourceSessionExchangeCandidate, stamp: SourceSessionPolicyStamp): Boolean
+
+    /** Every capture, publish and apply boundary must check the lease, including after suspension. */
+    suspend fun exchange(candidate: SourceSessionExchangeCandidate, lease: SourceSessionExchangeLease)
+
+    data object Unsupported : SourceSessionExchangePort {
+        override fun candidates(spaceId: String, generation: Long) = emptyList<SourceSessionExchangeCandidate>()
+        override suspend fun reconcile(
+            candidate: SourceSessionExchangeCandidate,
+            stamp: SourceSessionPolicyStamp,
+        ) = false
+        override suspend fun exchange(
+            candidate: SourceSessionExchangeCandidate,
+            lease: SourceSessionExchangeLease,
+        ) = Unit
+    }
+}
+
+class SourceSessionExchangeLease internal constructor(
+    val stamp: SourceSessionPolicyStamp,
+    private val check: suspend (SourceSessionDirection, SourceSessionAccountIdentity?) -> Boolean,
+) {
+    suspend fun canTransfer(
+        direction: SourceSessionDirection,
+        existingAccount: SourceSessionAccountIdentity? = null,
+    ): Boolean = check(direction, existingAccount)
+
+    override fun toString(): String = "SourceSessionExchangeLease(<redacted>)"
+}
+
+class SourceSessionExchangeStage(
+    private val preferences: SourceSessionPreferences,
+    private val port: SourceSessionExchangePort,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val mutableDecisions = MutableStateFlow<List<SourceSessionPolicyDecision>>(emptyList())
+
+    /** Last evaluated metadata only. This is not a claim that any credentials were transferred. */
+    val decisions: StateFlow<List<SourceSessionPolicyDecision>> = mutableDecisions
+
+    internal suspend fun run(material: SyncSpaceMaterial, stillConnected: suspend () -> Boolean) {
+        val owner = currentCoroutineContext().job
+        val descriptor = material.descriptor
+        // None spaces never enter the auth channel, even for metadata enumeration.
+        if (descriptor.protection !is SyncSpaceProtection.Password) {
+            mutableDecisions.value = listOf(blocked(SourceSessionEffectiveState.REQUIRES_PROTECTION))
+            return
+        }
+        val catalog = catalog(descriptor) ?: run {
+            mutableDecisions.value = listOf(blocked(SourceSessionEffectiveState.REPAIR_REQUIRED))
+            return
+        }
+        if (catalog.size > MAX_CANDIDATES) {
+            mutableDecisions.value = listOf(blocked(SourceSessionEffectiveState.UNSUPPORTED))
+            return
+        }
+        val decisions = catalog.map { evaluate(it, descriptor, stillConnected) }.toMutableList()
+        mutableDecisions.value = decisions.toList()
+        for ((index, candidate) in catalog.withIndex()) {
+            val initial = decisions[index]
+            if (!initial.effective) continue
+            // Every attempt reconciles first, including a newly enabled scope. No previous payload
+            // or reconciliation acknowledgement is reused by this provisional consumer.
+            val portable = portable(candidate) ?: continue
+            val admitted = candidate.copy(materials = candidate.materials.filter { it.id in portable.ids })
+            if (!port.reconcile(admitted, initial.stamp)) continue
+            val active = AtomicBoolean(true)
+            val identity = scopeIdentity(candidate.scope)
+            val lease = SourceSessionExchangeLease(initial.stamp) { direction, existingAccount ->
+                if (!active.get() || !owner.isActive) {
+                    false
+                } else {
+                    // Last suspension precedes every admission snapshot, including the catalog.
+                    val connected = stillConnected()
+                    val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES }
+                        ?.filter { scopeIdentity(it.scope) == identity }?.singleOrNull()
+                    val checked = current?.let {
+                        evaluate(it, descriptor, { connected }, direction, existingAccount)
+                    }
+                    val valid =
+                        active.get() && owner.isActive && checked?.effective == true && checked.stamp == initial.stamp
+                    if (!valid) active.set(false)
+                    valid
+                }
+            }
+            try {
+                if (lease.canTransfer(SourceSessionDirection.PUBLISH)) port.exchange(admitted, lease)
+            } finally {
+                active.set(false)
+            }
+            decisions[index] = evaluate(candidate, descriptor, stillConnected)
+            mutableDecisions.value = decisions.toList()
+        }
+    }
+
+    private fun catalog(descriptor: SyncSpaceDescriptor): List<SourceSessionExchangeCandidate>? = try {
+        port.candidates(descriptor.spaceId, descriptor.generation).take(MAX_CANDIDATES + 1).map { candidate ->
+            // Freeze host-owned collections so a mutation during suspension cannot alter admission.
+            candidate.copy(
+                trustedSources = candidate.trustedSources.toSet(),
+                materials = candidate.materials.toList(),
+                declaration = candidate.declaration.copy(
+                    declaredStorage = candidate.declaration.declaredStorage.mapValues { it.value.toSet() },
+                ),
+            )
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun evaluate(
+        candidate: SourceSessionExchangeCandidate,
+        descriptor: SyncSpaceDescriptor,
+        stillConnected: suspend () -> Boolean,
+        direction: SourceSessionDirection = SourceSessionDirection.PUBLISH,
+        existingAccount: SourceSessionAccountIdentity? = null,
+    ): SourceSessionPolicyDecision {
+        val scope = candidate.scope
+        val base = SourceSessionPolicyInput(
+            scope = scope,
+            stamp = SourceSessionPolicyStamp("unavailable"),
+            requestedGlobal = true,
+            requestedSources = emptyMap(),
+            connected = true,
+            passwordProtected = descriptor.protection is SyncSpaceProtection.Password,
+            // This method is reached only with successfully decoded, verified space material.
+            unlocked = true,
+            trustedSources = candidate.trustedSources,
+            adapterSupported = candidate.adapterSupported,
+            scopeConflict = candidate.scopeConflict,
+            repairPending = candidate.repairPending,
+            direction = direction,
+            existingAccount = existingAccount,
+        )
+        if (scope.problem() != null) return SourceSessionSyncPolicy.evaluate(base)
+        if (candidate.catalogRevision.isBlank() || candidate.catalogRevision.length > 512 ||
+            candidate.catalogRevision.any { it.isISOControl() } || candidate.trustedSources.size > 256
+        ) {
+            return blocked(SourceSessionEffectiveState.INVALID_SCOPE)
+        }
+        return try {
+            val connected = stillConnected()
+            val global = preferences.global()
+            val flags = scope.sharingSources.associateWith { source ->
+                preferences.source(
+                    SourceSessionPreferences.SourceKey(
+                        descriptor.spaceId,
+                        descriptor.generation,
+                        source.sourceId,
+                        source.ownerPackage,
+                        source.signerSha256,
+                    ),
+                )
+            }
+            val portable = portable(candidate)
+            val stamp = digest(
+                listOf(
+                    descriptor.spaceId, descriptor.generation.toString(),
+                    digest(listOf(SyncSpaceDescriptorCodec.encode(descriptor).decodeToString())),
+                    scopeIdentity(scope), candidate.catalogRevision, metadataIdentity(candidate),
+                    digest(portable?.ids?.sorted().orEmpty()), global.revision,
+                    candidate.adapterSupported.toString(), candidate.scopeConflict.toString(),
+                    candidate.repairPending.toString(),
+                ) + flags.entries.sortedBy { sourceIdentity(it.key) }.flatMap {
+                    listOf(sourceIdentity(it.key), it.value.revision, (it.key in candidate.trustedSources).toString())
+                },
+            )
+            SourceSessionSyncPolicy.evaluate(
+                base.copy(
+                    stamp = SourceSessionPolicyStamp(stamp),
+                    requestedGlobal = global.requested,
+                    requestedSources = flags.mapValues { it.value.requested },
+                    connected = connected,
+                    adapterSupported = candidate.adapterSupported && portable != null,
+                ),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            blocked(SourceSessionEffectiveState.REPAIR_REQUIRED)
+        }
+    }
+
+    private fun portable(candidate: SourceSessionExchangeCandidate): SourceSessionPortabilityResult.Portable? {
+        val declaration = candidate.declaration
+        val currentDeclaration = declaration.copy(
+            sessionTransfer = declaration.sessionTransfer?.copy(nowMillis = clock()),
+        )
+        return SourceSessionPortability.evaluate(candidate.scope, candidate.materials, currentDeclaration)
+            as? SourceSessionPortabilityResult.Portable
+    }
+
+    private fun metadataIdentity(candidate: SourceSessionExchangeCandidate): String {
+        val declaration = candidate.declaration
+        val session = declaration.sessionTransfer
+        return digest(
+            candidate.materials.sortedBy { it.id }.flatMap {
+                listOf(
+                    it.id, it.kind.name, it.origin, it.key, it.attributesComplete.toString(),
+                    it.firstParty.toString(), it.sameSiteKnown.toString(), it.partitionKnown.toString(),
+                    it.partitioned.toString(), it.knownDeviceBound.toString(), it.declared.toString(),
+                    it.accountValidated.toString(), it.expiryValidated.toString(), it.refreshSemantics.name,
+                )
+            } + listOf(
+                declaration.allowSeparatedGroup.toString(), declaration.supportsPartitioned.toString(),
+                declaration.multiDeviceRefreshEvidence.toString(), declaration.concurrencyEvidence.toString(),
+                session?.senderProcessSessionId.orEmpty(), session?.capturedAtMillis.toString(),
+                session?.receiveByMillis.toString(), session?.nonPersistentReceiver.toString(),
+                session?.reliableClock.toString(),
+            ) + declaration.declaredStorage.toSortedMap().flatMap { (origin, keys) ->
+                listOf(origin, digest(keys.sorted()))
+            },
+        )
+    }
+
+    private fun scopeIdentity(scope: SourceSessionScope): String = digest(
+        listOf(
+            sourceIdentity(scope.source),
+            scope.adapter.id,
+            scope.adapter.version.toString(),
+            scope.localEpoch,
+            when (val account = scope.account) {
+                SourceSessionAccountIdentity.Unknown -> "unknown"
+                is SourceSessionAccountIdentity.Known -> "known:${account.id}"
+            },
+            scope.sharingComplete.toString(),
+        ) + scope.origins.sorted() + scope.sharingSources.map(::sourceIdentity).sorted(),
+    )
+
+    private fun sourceIdentity(source: SourceSessionSourceIdentity): String = digest(
+        listOf(source.sourceId.toString(), source.ownerPackage, source.signerSha256),
+    )
+
+    private fun digest(fields: List<String>): String = Base64.getUrlEncoder().withoutPadding().encodeToString(
+        MessageDigest.getInstance("SHA-256").digest(fields.joinToString("") { "${it.length}:$it" }.encodeToByteArray()),
+    )
+
+    private fun blocked(state: SourceSessionEffectiveState) =
+        SourceSessionPolicyDecision(state, SourceSessionPolicyStamp("unavailable"))
+
+    private companion object {
+        const val MAX_CANDIDATES = 128
+    }
+}
