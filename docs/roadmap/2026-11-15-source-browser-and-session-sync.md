@@ -1,10 +1,9 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**SB-01、SB-02、SB-06 已完成；SB-03 Desktop 入口与原请求恢复实施中，整体 roadmap 尚未完成**。
+日期：2026-11-15。状态：**历史任务与证据档案**。2026-11-16 起，剩余执行以[续作计划](2026-11-16-source-session-remaining-roadmap.md)为准。
 
-类型：独立执行计划，不自动替换其他 roadmap 的 active child。
+本文保留原任务定义、已完成项和实施证据，不再承担当前执行进度。
 
-`active-task: SB-03`（IN_PROGRESS；入口、Prepared 提交、原生网络上下文及基础返回链已实现并取得 focused 证据；两类请求策略故障封闭、网页历史与本机 Cookie 清除已有 focused 证据；初始目标 UA 身份与受支持 System/HTTPS 对照正在收口，完整清站、全 URL UA 等价与可见闭环仍未完成）。
 
 设计权威：[详细实现设计](../architecture/source-browser-and-session-sync.md)。前期事实：[可行性研究](../research/2026-11-15-desktop-source-login-feasibility.md)。
 
@@ -18,7 +17,7 @@
 
 每项流程：固定生产行为与失败断言 → 有效红测（区分环境失败）→ 最小实现 → 同 focused 范围绿测 → 必要集成/格式 → 风险审查 → 内聚提交。每条 checkbox 表示上述工作与维护文档完成，不表示用户验收或发布通过。提交前按 Git 细则核对，仅提交本任务；不自动推送、打包或发布。
 
-本文仅一个 active-task；完成后更新到下一个依赖已满足的未完成项，证据集中追加在本文 §6，不创建逐任务状态系统。既有 parity manifest 只按真实能力/证据更新，不凭文档将 GAP 改为完成。
+以下为原始任务与执行约定的历史记录。续作顺序和新增结果记录在续作计划；既有 parity manifest 仍以实际能力与证据为准。
 
 ## 2. 阶段与依赖
 

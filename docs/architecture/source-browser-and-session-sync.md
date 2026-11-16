@@ -1,6 +1,6 @@
 # 图源内置浏览器、会话桥与双向登录态同步：实现设计
 
-日期：2026-11-15。状态：**SB-01/02 已实施，SB-03 页面与 Windows 会话接线部分实施；其余仍为设计**。执行入口：[roadmap](../roadmap/2026-11-15-source-browser-and-session-sync.md)。
+日期：2026-11-15，2026-11-16 更新执行入口。状态：**Windows 引擎、Cookie 基础和插件回调已实施，网页完整体验与跨端同步继续推进**。执行入口：[剩余实现计划](../roadmap/2026-11-16-source-session-remaining-roadmap.md)；历史证据见[原 roadmap](../roadmap/2026-11-15-source-browser-and-session-sync.md)。
 
 本文是 [ADR-0002](adr/0002-platform-interface-boundaries.md) 的后续设计补充，定义拟增加的 Web/Auth adapter，不将规划写成已经生效的架构事实。任务完成与用户验收分别记录。
 

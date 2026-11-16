@@ -1,0 +1,130 @@
+# 图源浏览器与登录态同步：剩余实现计划
+
+日期：2026-11-16。状态：基于已有实现重新安排，尚未开始本计划的续作。
+
+`active-task: RS-01`
+
+本计划接替[原 SB roadmap](2026-11-15-source-browser-and-session-sync.md)的执行安排；原文保留任务来源与历史证据。[实现设计](../architecture/source-browser-and-session-sync.md)继续定义产品行为、会话模型和安全边界。
+
+## 1. 新会话从这里开始
+
+继续使用已有实施目录：`D:/Codex/worktrees/mihon-source-session-20261115`，分支 `codex/source-browser-session-sync-20261115`。本次盘点的实现 HEAD 为 `dc5fd98de7`，另有未提交的 SB-08 与插件设置 UI 测试草稿。新开目录或只检出 HEAD 会漏掉这部分工作。
+
+先读本计划 §2–3、相关实现设计章节，再从 RS-01 接手。代码与测试入口列在任务中；需要追溯某条通过结果时，再查看原 roadmap §6 和对应日志。当前不需要重读旧会话或把全部历史验证重新执行。
+
+这轮只更新计划，没有运行产品测试；下文“已有”指已提交实现及历史证据，“草稿”指现场代码，不能视为已通过。
+
+## 2. 已有成果与剩余工作
+
+| 部分 | 当前可复用成果 | 剩余产品结果 |
+|---|---|---|
+| Windows 引擎（原 SB-01） | 已完成 WebView2、应用拥有的 ComposeWindow + SwingPanel Canvas、原生 Cookie、键盘交接和生命周期；形态已冻结 | 在完整应用的作品/图源入口走完用户路径，汇总最终资源数据 |
+| Cookie 基础（原 SB-02） | 已完成共享属性模型、B/W/C 合并、Jar/兼容 CookieManager 接线、耐久提交及恢复；多个后续提交补了清除代际 | Android 平台完整属性读写及跨端导入/导出 |
+| Desktop 网页链（原 SB-03） | 已有作品/图源入口、原请求恢复、历史导航、Cookie 清除、headers/UA/代理上下文与故障封闭证据；后续修正见 `6bfb480558`、`56b062848f` | 确认当前支持范围并完成一次可见的完整应用体验；补实际存在的差异 |
+| 插件登录（原 SB-06/07） | 原设置回调、真实存储节点及权威值已修复；花火、再漫画、東立、禁漫、哔咔等已有固定产物回归，累计29个行为用例的组合证据；已提交至 `dc5fd98de7` | 收好设置页重进/取消/失败重试草稿；Android 采用真实运行时验证代表性行为 |
+| 登录态策略（原 SB-08） | 未提交草稿已有默认开启偏好、scope/材料策略、revision与lease、runtime阶段及测试 | 完成 runtime 门禁的定向红绿与提交；当前尚无真正的加密会话传输 |
+| 跨端交换及界面（原 SB-09–15） | 实现设计与普通书架同步基础可复用 | 会话加密存储、Git交换、因果/撤销、双端应用、总/每源开关、站点adapter |
+| macOS（原 SB-05） | 共用业务设计可用，尚无本功能原生实现证据 | WKWebView平台adapter及相同用户路径 |
+
+插件回归采用固定的当前正式版本作为继续开发的样本。已有旧版回归保留；后续以用户会用到的行为和实际平台缺口选择验证入口。Android 的系统 Cookie 行为在 ART/WebView 上验证，Desktop 原插件登录在现有 JVM 产物链验证。
+
+## 3. 现场草稿与首个任务输入
+
+以下是盘点时的未提交修改，RS-01 接手前用 `git status` 核对实际集合：
+
+- `core/common/.../preference/CommittedPreferenceStore.kt` 及 Android/DesktopPreferenceStore 实现、对应两个平台的提交持久化测试。
+- `domain/.../sync/runtime/SourceSessionPreferences.kt`、`SyncPreferences.kt`、`domain/.../sync/session/` 的 scope/策略/可迁移材料，以及共享与双平台包装测试。
+- `data/.../sync/runtime/SourceSessionExchangeStage.kt`、`SyncRuntime.kt`、`SyncOnboardingFixture.kt` 与 `SourceSessionExchangeRuntimeTest.kt`。
+- `app-desktop/.../ui/extension/ChineseSourcePreferencesUiLifecycleTest.kt`，已有设置页重进/取消/失败反馈的真实 UI 草稿。
+
+最后一条 runtime 运行记录为 `sb08-runtime-portability-wiring-red-20261116`：5个方法，1通过、4失败，约74秒。较早的共享策略、偏好和 UI 结果在各自运行中存在通过项；续作以当前代码与具体失败断言为准，不把整个草稿概括为“全红”或“已完成”。
+
+目前 `SourceSessionExchangePort.Unsupported` 是生产默认值。RS-01 要完成的是可被真实 runtime 调用的策略入口；真正的 Cookie 捕获、远端交换和应用属于 RS-05，二者是不同交付。
+
+## 4. 实施顺序与依赖
+
+主线：**RS-01 收好草稿 → RS-02 Windows可用体验 → RS-03 Android会话端口 → RS-04 加密记录与存储 → RS-05 双向交换 → RS-06 开关界面 → RS-07 代表图源 → RS-09 体验收口**。
+
+RS-08 macOS 在 RS-02 的统一浏览器接口稳定后可以独立推进，最终与主线在 RS-09 汇合。每个任务围绕一个可观察结果，完成后提交实现与相应定向证据。
+
+### RS-01 — 收好当前策略与设置页草稿
+
+- [ ] **结果**：已有代码形成一个可继续使用的提交，默认开启策略进入真实 runtime；插件设置页重进、取消与失败重试可正确工作。
+- **输入**：§3草稿；原 SB-08、SB-07 最后的 UI 缺口。
+- **工作**：先定位 `SourceSessionExchangeRuntimeTest` 当前断言与 `SyncRuntime` 调用点，完成 Password/None、材料设备绑定、共享别名关闭及 lease 失效行为；核对偏好持久化能力和已有 UI 草稿。沿用现有对象与测试入口。
+- **验证**：该 runtime 类5个方法，以及本次修改影响到的策略、偏好或 UI 用例。Password空间按顺序 reconcile→exchange，None空间只同步书籍；关开或catalog变更使旧lease失效；UI重进不丢权威值，取消不发认证请求，失败可再次操作。
+- **完成边界**：对当前差异做必要格式检查和审查，保留仍适用的已有结果；提交草稿。此项不实现新协议、远端会话文件或全部站点adapter。
+
+### RS-02 — 完成 Windows 应用内网页登录的用户闭环
+
+- [ ] **结果**：用户从作品详情或图源页打开内置网页，登录后返回，原受限请求可用；普通浏览返回不自动刷新其他业务。
+- **输入**：现有 `DesktopSourceBrowserEntryRuntime`、`DesktopSourceBrowserController`、`WindowsSourceBrowserSession`、页面入口和 Cookie 事务；原 SB-03。
+- **工作**：将当前 supported/unsupported 网络上下文与 UA 行为核对到实际调用方，补齐确有差异的源请求和网页行为；用隔离完整应用验证登录、返回、清除、错误反馈、焦点。已有历史/清除/请求封闭实现直接复用。
+- **验证**：现有 `SourceBrowserEntryWiringTest`、`SourceBrowserUserAgentBindingTest`、`SourceBrowserNetworkContextTest` 中受影响用例，加一条真实窗口→登录→应用受管HTTP恢复路径。改查询或离页后旧恢复不执行；清除此站后旧窗口/响应不恢复旧Cookie。
+- **完成边界**：记录当前支持的 Direct/System/HTTP代理及其他上下文限制，得到可体验的 Windows 入口。实体IME、资源最终比较集中到 RS-09。
+
+### RS-03 — Android 系统会话读写端口
+
+- [ ] **结果**：现有 Android WebView 登录能导出有准确属性的受支持会话，也能接收另一端的会话并被实际图源请求使用。
+- **输入**：现有 AndroidCookieJar/WebViewActivity、共享 Cookie 模型和事务；原 SB-04，SB-07 的 Android真实平台缺口。
+- **工作**：接 CookieManagerCompat 属性能力、HTTP Set-Cookie观察和有界URL集合；实现平台导入、删除、完成回调及恢复。保持系统WebView即时保存行为，提供与共享层一致的能力状态。
+- **验证**：隔离 Android 模拟器上的 instrumentation：HttpOnly/domain/path/expiry、一个完整表单登录、受管HTTP读取、导入/退出、异步失败与重启；一个当前插件的真实设置改账号→旧材料失效契约。与Desktop使用相同的语义输入，分别在各自运行时执行。
+- **完成边界**：完整属性不可得时显示能力限制，本地网页登录照常工作；无需为平台行为重新制作APK→JVM转换路线。产物来源沿用已固定的当前版本与签名/hash。
+
+### RS-04 — 会话记录、保密存储与独立 Git 通道
+
+- [ ] **结果**：可持久化、加密并交换一个会话记录，既有书架同步与旧客户端继续正常使用。
+- **输入**：设计§10–12、现有空间密码保护/AEAD、SQLDelight、Git transport；原 SB-09/10。
+- **工作**：固定auth-v1记录格式、opaque scope标识、AAD/子密钥及预算；落地加密outbox/inbox和可恢复上传；以现有最新Git tree发布独立命名空间，保存当前会话heads及撤销信息。
+- **验证**：真实存储重启/迁移与回滚；Password往返、None零秘密输出、错误key/篡改拒绝；MockWebServer Git发布/重试、旧客户端读写书架保留auth文件、普通与auth并发发布不丢内容。覆盖相关HTTP错误与容量边界。
+- **完成边界**：形成稳定codec/storage/transport接口并完成安全审查；尚不承诺目标设备已获得可用登录态。详细格式采用设计中的独立版本，不扩展普通阅读事件类别。
+
+### RS-05 — 两端真实交换、合并与会话应用
+
+- [ ] **结果**：一次同步可以将 Windows 的 Cookie 会话送到 Android，反向同样成立；账号冲突、退出及过期有明确结果。
+- **输入**：RS-01策略入口、RS-02/03平台port、RS-04记录传输；原 SB-11/12。
+- **工作**：实现正式 `SourceSessionExchangePort` 并接两端DI/调度，串起capture→加密发布→接收→校验→应用。复用因果版本、loginEpoch、Revoke与平台事务；实现本地变更观察、去重和远端应用不回流。
+- **验证**：两份隔离配置、两个真实平台port与本地认证服务器：双向401→会话应用→200；并发不同账号待确认；退出后离线旧记录不复活；空间切换/开关关闭使在途任务失效；应用失败重启可恢复，书架同步结果仍准确。
+- **完成边界**：用普通第一方Cookie样本贯通完整链路；不是只有 RecordingPort 被调用。站点localStorage和插件特殊token留给 RS-07。
+
+### RS-06 — 配置、设置与图源开关
+
+- [ ] **结果**：两端用户都能控制登录态同步，并知道该源当前是否真的可以同步。
+- **输入**：RS-01持久化偏好、RS-05真实消费者、共享SyncPanel UI；原 SB-13/14。
+- **工作**：同步首次配置和设置都提供默认开启总开关；图源宿主设置提供默认开启每源开关，无插件设置页的源也可进入。展示保护、锁定、能力、冲突和传输结果；保留本机清除/跨端退出的区别。
+- **验证**：真实Compose/Android UI操作→controller→偏好→实际exchange门禁：默认true、取消配置、保存失败、关闭与重开、None空间提示且书架继续；共享别名关闭对上传和应用均生效。冲突选择及退出确认验证实际会话结果。
+- **完成边界**：界面反映真实消费者状态，Password空间可直接使用；已有None空间保留开启偏好并提供现有新建/切换保护空间路径。
+
+### RS-07 — 代表性中文图源适配与回归
+
+- [ ] **结果**：固定的代表性中文图源可完成登录、切账号与两端接续使用，覆盖Cookie和非Cookie材料。
+- **输入**：现有SB-07固定产物、回调与HTTP夹具，RS-05/06；原 SB-07剩余和 SB-15。
+- **工作**：Komiic验证Cookie组；花火或再漫画验证插件会话；CCC验证声明origin中的localStorage accessToken。喜漫/Noy等纯显示回调沿用已证实行为；其他已通过当前版本用例保留。
+- **验证**：各材料类型至少一条两向链，包含有效登录、错误凭据、改账号、过期重登、退出以及设置页重进/重试。优先复用已存在的真实插件请求测试；Android新增行为在原生运行时验证，公开站点人工体验单独记录。
+- **完成边界**：三类样本形成能力表与明确限制。默认开启不改变站点设备绑定；cf_clearance等本机材料仍不跨端迁移，不安全refresh token遵循既有adapter策略。
+
+### RS-08 — macOS 浏览器与平台会话适配
+
+- [ ] **结果**：Mac有与Windows相同的应用内入口和返回体验，可参加同一套登录态同步。
+- **前置**：RS-02统一入口接口稳定；可以与RS-04起的共享交换工作独立推进，真实跨端验收依赖RS-05/06。
+- **工作**：WKWebView/WKHTTPCookieStore、AppKit线程、独立数据目录、网络能力与profile生命周期；沿用共享DTO、Cookie合并、恢复与同步业务。使用当前平台支持的代理API并展示真实能力。
+- **验证**：Mac真实窗口、本地HTTP/HTTPS/代理登录→返回→请求、取消/清除/重开；与另一端至少一条完整会话交换。走项目现有macOS原生验收入口和候选打包链。
+- **完成边界**：目标Mac架构和系统版本有实证；不能由Windows结果替代。实际机器或平台能力不足时保留具体未完成项，可继续其他独立任务。
+
+### RS-09 — 体验、资源与交付收口
+
+- [ ] **结果**：提供当前功能的可体验候选及清楚的双端/平台支持范围。
+- **前置**：RS-01–08。
+- **工作**：集中走作品/图源登录、返回、开关、双向同步、冲突和退出路径；比较同构建条件下的包体、首次打开、内存/句柄、关闭稳定期及正常阅读体验。更新本功能维护说明与实际能力证据。
+- **验证**：复用逐任务定向结果，补一条每平台的完整用户链与已有设计资源场景；候选使用preview/Android项目产物入口，原生库版本、架构与源码清单可追溯。
+- **完成边界**：逐平台说明已通过、限制和缺口。日常候选与正式发布仍分开；没有新增理由不补跑全部模块。公共说明在用户验收后更新。
+
+## 5. 验证安排
+
+每项测试都围绕上述结果，先证明缺失行为，再实现并复验该范围；共享Cookie/协议/保密存储在被下游使用前完成必要独立审查。既有通过结果在输入和行为不受影响时沿用。共同遵循项目验证与构建指南，本计划不再重复一套执行规章。
+
+RS-01 的首条定向入口是现有 `mihon.data.sync.SourceSessionExchangeRuntimeTest`。其余类名和native入口按实际修改的生产调用方选择，避免为计划名再建一套平行测试。Gradle继续使用现有coordinator，同一worktree串行；运行结果、实现提交与平台缺口以短记录追加本计划。
+
+## 6. 后续记录
+
+本轮只核对了代码、Git状态和历史日志，没有修改产品或重新验证其行为。原SB-01/02/06完成状态、SB-03/07分段通过及SB-08未收口状态均保留。新任务完成后记录：任务、用户可见结果、实现commit、实际定向验证和剩余平台边界；详细历史仍在原roadmap。
