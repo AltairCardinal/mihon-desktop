@@ -220,6 +220,8 @@ HTTPS CONNECT 的本地对照执行真实生产 Helper/selector/context 与原�
 
 扩展既有 `BrowserLoginAdapter` 与 factory，仍以 SourceLoginSession 驱动状态；DesktopSourceLoginController 只消费本次 attempt 结果。普通 Browse 不携带 retry token。LoginRecovery 持有 source 对象归属、查询 request、generation、原 failure action、policy revision；完成后重新通过 coordinator 的现有校验，最多重试这一个请求一次。
 
+完整应用的浏览器宿主和主页面必须挂在同一个 owner 的 `OwnerUiDependencies` 作用域内。浏览器是独立 ComposeWindow，但其 `DesktopTheme` 仍消费该 owner 的偏好与依赖；不能以读取全局 Injekt 或测试默认值补偿缺失的 CompositionLocal。窗口接线回归须执行生产根挂载边界，不能只在测试中额外包 provider，否则无法发现主应用把浏览器宿主放到作用域之外的错误。依赖作用域调整不改变 app-lock、隐私保护、返回事务和窗口释放的所有权。
+
 关闭页面、改查询、切源、卸载/更新插件、账号空间改变、开关关闭或安全屏障推进后，旧结果不能自动执行网络动作。保留新本地会话是否可接收与能否重试原请求分别判断，避免把过时 UI 操作错当当前意图。章节/图片/下载的失败恢复先复用各自已有手动重试，不扩成自动重放整队列。
 
 错误类型至少覆盖 RuntimeMissing、NavigationFailed、NetworkContextUnsupported、SnapshotIncomplete、CookiesRejected、ConcurrentMutation、CommitFailed、NativeApplyPending、Cancelled、TimedOut；映射现有反馈机制。保留手工 Cookie fallback，但不把手工拼出的 host-only 属性用于全精度跨端导出。

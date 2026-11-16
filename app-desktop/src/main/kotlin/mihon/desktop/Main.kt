@@ -447,17 +447,9 @@ private suspend fun runDesktopComposeWindowEventLoop(
             }
             mihon.desktop.startup.DesktopOwnerBootstrapContent(bootstrapState) { owner ->
                 BindDesktopWindowLifecycle(window, owner.appLock, owner.windowPrivacyController)
-                owner.ingress.uiDependencies.sourceBrowserController?.let { controller ->
-                    mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost(
-                        controller,
-                        owner.appLock,
-                        owner.windowPrivacyController.securityPreferences,
-                        owner.ingress.uiDependencies.appPreferences,
-                    )
-                }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    mihon.desktop.test.ProvideDesktopSyncUiObservation(window) {
-                        OwnerUiDependencies(owner.ingress) {
+                DesktopOwnerUiContent(owner) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        mihon.desktop.test.ProvideDesktopSyncUiObservation(window) {
                             CompositionLocalProvider(
                                 mihon.desktop.ui.reader.LocalReaderNativeWindow provides window,
                                 mihon.desktop.sync.LocalDesktopRecoveryRestart provides { root ->
@@ -479,8 +471,8 @@ private suspend fun runDesktopComposeWindowEventLoop(
                                 }
                             }
                         }
+                        DesktopPigEasterEggOverlay(PigEasterEggController.Default)
                     }
-                    DesktopPigEasterEggOverlay(PigEasterEggController.Default)
                 }
             }
         }
@@ -579,6 +571,27 @@ internal fun OwnerUiDependencies(
     content: @Composable () -> Unit,
 ) {
     CompositionLocalProvider(LocalDesktopUiDependencies provides owner.uiDependencies, content = content)
+}
+
+/** Mount all owner windows through the same production dependency boundary. */
+@Composable
+internal fun DesktopOwnerUiContent(
+    owner: DesktopOwnerStartup,
+    sourceBrowserVisible: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    OwnerUiDependencies(owner.ingress) {
+        owner.ingress.uiDependencies.sourceBrowserController?.let { controller ->
+            mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost(
+                controller,
+                owner.appLock,
+                owner.windowPrivacyController.securityPreferences,
+                owner.ingress.uiDependencies.appPreferences,
+                visible = sourceBrowserVisible,
+            )
+        }
+        content()
+    }
 }
 
 internal fun bootstrapDesktopRuntime(
