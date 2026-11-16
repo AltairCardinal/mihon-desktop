@@ -246,6 +246,12 @@ JVM 描述符增加可选 `JvmPreferenceBinding`（read/change/click/write/refre
 
 持久 binding 的 read 以实际 store 是否存在该键为准，missing 返回 null；界面显示只允许使用代码明确声明的 default，不从旧 getter/cache 值推断 default。宿主先比较回调前后的真实值；原 typed setter 的同值写入还以每个原 Preference 的 opaque 写身份识别，避免再次覆盖 canonical 值。每次已准入动作结束后，纯 RAM 的 UI 代次要求所有 bound 行重新读取，避免另一项被清 Token 后仍用旧草稿。用户明确确认空文本可按原偏好语义保存空串，但不得恢复旧非空凭据。SharedPreferences 的集合与现有 DesktopPreferenceStore 同用 U+001F；U+0000 会被 JDK Preferences 拒写，不建立另一种集合格式或泛迁移历史节点。
 
+无 key 的值控件沿用 Android 的持久化边界：只有 `isPersistent` 且 key 非空时才要求真实 store；无 key 时只读写原控件的内存状态，不能制造空 key 或猜测 namespace。禁漫的“立即签到”即使用这种开关执行原 change listener，返回 false 只阻止开关保存为 true；原插件自行启动的异步任务仍由其原代码决定结果。
+
+目前兼容的补充 Android API 限于已被真实回调触达的 `Patterns.EMAIL_ADDRESS` 与文本 `Toast.makeText(Context, CharSequence, int).show()`。邮箱规则取自 [AOSP Android 15 固定版本](https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/core/java/android/util/Patterns.java)，双端消费同一组非秘密测试输入。文本提示投递现有 `DesktopNotificationService`，由仍挂载的 Home Snackbar 消费；不建立第二通知总线，不宣称支持自定义 Toast view、资源 ID 重载或 Android 时长等价。正常插件提示与宿主捕获的安全错误反馈是不同入口，回调完成仍不表示认证成功。
+
+固定真实图源 ID 的测试使用独立 `:app-desktop:realSourceAccountTest` 进程，JVM 启动即固定隔离 PreferencesFactory，加载原插件前再配置临时 profile 并检查实际 backend。普通 `jvmTest` 排除 `real-source-account` tag，防止与已初始化普通 Preferences 的测试混用。测试所需的官方 APK/JAR 通过 `scripts/sb07-fetch-account-fixtures.py` 显式取得并逐个校验固定大小及 SHA-256，加载测试另用生产 authenticator 验证仓库签名；测试和应用启动都不隐式下载。既有本机 JAR 只允许显式指定的只读输入，按固定 hash 缓存；其去签名历史不能被 metadata 的指纹替代，也不能假定与当前官方 APK 是同一版本。真实源测试、受控 Android 平台对照和实际站点人工验收分别记录，不互相冒充。
+
 ## 9. 默认开启的登录态同步：开关与界面
 
 ### 9.1 偏好与有效状态

@@ -384,7 +384,22 @@ jvmTestTask {
         systemProperty("mihon.test.productionRuntimeClasspathFile", runtimeClasspath.absolutePath)
     }
     useJUnitPlatform {
-        excludeTags("final-parity-audit", "parity-governance", "native-window")
+        excludeTags("final-parity-audit", "parity-governance", "native-window", "real-source-account")
+    }
+}
+tasks.register<Test>("realSourceAccountTest") {
+    group = "verification"
+    description = "Runs explicitly selected immutable source account fixtures in an isolated preference process."
+    dependsOn(tasks.named("jvmTestClasses"))
+    testClassesDirs = jvmTestTask.get().testClassesDirs
+    classpath = jvmTestTask.get().classpath
+    // A real source ID must never resolve the ordinary user's Preferences backend.
+    systemProperty(
+        "java.util.prefs.PreferencesFactory",
+        "mihon.desktop.platform.IsolatedDesktopPreferencesFactory",
+    )
+    useJUnitPlatform {
+        includeTags("real-source-account")
     }
 }
 tasks.register<Test>("nativeWindowTest") {

@@ -1,0 +1,109 @@
+package mihon.desktop.extension
+
+import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.coroutines.runBlocking
+import mihon.desktop.di.initDesktopDIForTest
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.junit.jupiter.api.Assertions.assertAll
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.api.parallel.Isolated
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+import tachiyomi.core.common.preference.DesktopPreferenceStore
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.io.File
+import java.util.prefs.Preferences
+
+@Isolated
+@Tag("real-source-account")
+class Sb07RealExtensionLoadingTest {
+    @Test
+    fun `production client reaches the original source TLS host through the physical fixture`(
+        @TempDir directory: File,
+    ) = runBlocking<Unit> {
+        Sb07RealExtensionFixture.isolatePreferences()
+        val previous = Injekt
+        val context = initDesktopDIForTest(File(directory, "profile"), DesktopPreferenceStore())
+        try {
+            val production = Injekt.get<NetworkHelper>().client
+            val plain = OkHttpClient()
+            Sb07LoopbackTransport(setOf("picaapi.picacomic.com", "account-fixture.invalid")) {
+                Sb07LoopbackTransport.Response(body = "fixture physical production client")
+            }.use { transport ->
+                val client = transport.client(production)
+                try {
+                    println(
+                        "SB07 TLS production protocols=${production.protocols}, specs=${production.connectionSpecs}",
+                    )
+                    println("SB07 TLS plain protocols=${plain.protocols}, specs=${plain.connectionSpecs}")
+                    println("SB07 TLS fixture proxy=${client.proxy?.type()}, leafSans=${transport.leafSans}")
+                    assertAll(
+                        listOf("account-fixture.invalid", "picaapi.picacomic.com").map { host ->
+                            org.junit.jupiter.api.function.Executable {
+                                assertDoesNotThrow({
+                                    client.newCall(Request.Builder().url("https://$host/fixture").build())
+                                        .execute().use { response ->
+                                            assertEquals(200, response.code)
+                                            assertEquals("fixture physical production client", response.body.string())
+                                        }
+                                }, "Physical production client host $host")
+                            }
+                        },
+                    )
+                } finally {
+                    client.connectionPool.evictAll()
+                }
+            }
+        } finally {
+            context.closeAndJoin()
+            Injekt = previous
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["hanabimanga", "zaimanhua", "tongli", "jinmantiantang", "picacomic", "noyacg"])
+    fun `fixed paired artifacts authenticate and construct original source code`(
+        slug: String,
+        @TempDir directory: File,
+    ) = runBlocking<Unit> {
+        Sb07RealExtensionFixture.isolatePreferences()
+        assertEquals("mihon.desktop.platform.IsolatedDesktopPreferences", Preferences.userRoot().javaClass.name)
+        listOf("apk", "jar").forEach { kind ->
+            DefaultDesktopArtifactAuthenticator.authenticate(
+                Sb07RealExtensionFixture.artifact(slug, kind),
+                Sb07RealExtensionFixture.SIGNER,
+                isApk = kind == "apk",
+            )
+        }
+        val previous = Injekt
+        val context = initDesktopDIForTest(File(directory, "profile"), DesktopPreferenceStore())
+        try {
+            Sb07RealExtensionFixture.bindNetworkClient(
+                Injekt.get<NetworkHelper>().client.newBuilder().addInterceptor {
+                    error("Fixture construction must not access any network")
+                }.build(),
+            )
+            val loaded = Sb07RealExtensionFixture.load(slug, File(directory, "extension"))
+            try {
+                loaded.forEach { extension ->
+                    assertNotSame(javaClass.classLoader, extension.source.javaClass.classLoader)
+                    assertTrue(extension.source.id != 0L)
+                    assertTrue(extension.source.name.isNotBlank())
+                }
+            } finally {
+                loaded.map { it.classLoader }.distinct().filterIsInstance<AutoCloseable>().forEach { it.close() }
+            }
+        } finally {
+            context.closeAndJoin()
+            Injekt = previous
+        }
+    }
+}

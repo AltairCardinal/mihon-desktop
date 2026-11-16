@@ -1,9 +1,11 @@
 package mihon.desktop.ui.extension
 
 import eu.kanade.tachiyomi.source.preference.ActionPreference
+import eu.kanade.tachiyomi.source.preference.CheckBoxPreference
 import eu.kanade.tachiyomi.source.preference.EditTextPreference
 import eu.kanade.tachiyomi.source.preference.JvmPreferenceItem
 import eu.kanade.tachiyomi.source.preference.JvmPreferenceStorageUnavailableException
+import eu.kanade.tachiyomi.source.preference.SwitchPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -79,9 +81,11 @@ internal class SourcePreferenceBindingRuntime(
                 }
                 if (!current()) return@guarded unavailable()
                 binding.refresh()
+                val transientBooleanAction =
+                    item.key.isEmpty() && (item is SwitchPreference || item is CheckBoxPreference)
                 PreferenceBindingResult(
                     copyValue(binding.read()),
-                    PreferenceActionFeedback.Rejected.takeUnless { accepted },
+                    PreferenceActionFeedback.Rejected.takeUnless { accepted || transientBooleanAction },
                 )
             }
         } finally {

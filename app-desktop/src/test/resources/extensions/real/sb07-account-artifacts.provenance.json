@@ -1,0 +1,126 @@
+{
+  "schema": "sb07-real-account-artifacts/v1",
+  "releaseTag": "b035310-3",
+  "sourceCommit": "b0353107338f4d7eb110a70f0c5ff83f83f75fba",
+  "repository": "https://github.com/keiyoushi/extensions-source",
+  "license": "Apache-2.0",
+  "licenseUrl": "https://github.com/keiyoushi/extensions-source/blob/b0353107338f4d7eb110a70f0c5ff83f83f75fba/LICENSE",
+  "repositorySignerSha256": "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2",
+  "redistribution": "Artifacts are not committed; explicit immutable fetch only. Release body identifies the paired source commit.",
+  "artifacts": [
+    {
+      "name": "tachiyomi-zh.hanabimanga-v1.6.7.apk",
+      "size": 119715,
+      "sha256": "0e6e9e58e40add19002d1927f986f14b5f014076eb4c265966be98e0dabaf32f",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.hanabimanga-v1.6.7.apk"
+    },
+    {
+      "name": "tachiyomi-zh.hanabimanga-v1.6.7.jar",
+      "size": 174052,
+      "sha256": "4ecfc7318711e3d013b012fb0f46a2dea2cb0e49eb04bc6d02ee436c2a808d60",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.hanabimanga-v1.6.7.jar"
+    },
+    {
+      "name": "tachiyomi-zh.jinmantiantang-v1.6.64.apk",
+      "size": 152067,
+      "sha256": "d3678778088c3e126f7ceef1d47de1c175b2a7df60260dd725adbbfb22a5fac9",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.jinmantiantang-v1.6.64.apk"
+    },
+    {
+      "name": "tachiyomi-zh.jinmantiantang-v1.6.64.jar",
+      "size": 263387,
+      "sha256": "5eebd0bae530be491fe1cae32d1940c3914b224c46e7b9d6dd596415ef2c8be7",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.jinmantiantang-v1.6.64.jar"
+    },
+    {
+      "name": "tachiyomi-zh.noyacg-v1.6.8.apk",
+      "size": 81807,
+      "sha256": "4e858fd57d491577de35d7e9c5b95c0f435a5885c80838860fee1a3c2ccd7af8",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.noyacg-v1.6.8.apk"
+    },
+    {
+      "name": "tachiyomi-zh.noyacg-v1.6.8.jar",
+      "size": 136828,
+      "sha256": "89102ae760018300d6ed22845b9ffbb11936e6fe561250031c71cb63d62cee69",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.noyacg-v1.6.8.jar"
+    },
+    {
+      "name": "tachiyomi-zh.picacomic-v1.6.14.apk",
+      "size": 138823,
+      "sha256": "9c8dbaf8f82eca3b00d091bd23334b43fa2e45e0dfbcae39ab8ae877583b5e26",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.picacomic-v1.6.14.apk"
+    },
+    {
+      "name": "tachiyomi-zh.picacomic-v1.6.14.jar",
+      "size": 215702,
+      "sha256": "c62a89ce82e67640ef6de0feff3c76030622066d185530fd576264e98f40cb0a",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.picacomic-v1.6.14.jar"
+    },
+    {
+      "name": "tachiyomi-zh.tongli-v1.6.1.apk",
+      "size": 74091,
+      "sha256": "9398361c7d249ed60a12e32b3054c9cb41c8701435faa57975681d009ca8ec62",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.tongli-v1.6.1.apk"
+    },
+    {
+      "name": "tachiyomi-zh.tongli-v1.6.1.jar",
+      "size": 134857,
+      "sha256": "7b1e00f04cc62690ac41286a0ddd7537726f11b885bcce89351d02ec720b3e2e",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.tongli-v1.6.1.jar"
+    },
+    {
+      "name": "tachiyomi-zh.zaimanhua-v1.6.2.apk",
+      "size": 63311,
+      "sha256": "dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.zaimanhua-v1.6.2.apk"
+    },
+    {
+      "name": "tachiyomi-zh.zaimanhua-v1.6.2.jar",
+      "size": 158787,
+      "sha256": "e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.zaimanhua-v1.6.2.jar"
+    }
+  ],
+  "historicalLocalInputs": [
+    {
+      "slug": "zaimanhua",
+      "version": "1.6.1",
+      "name": "local-zh.zaimanhua-v1.6.1.jar",
+      "size": 123911,
+      "sha256": "ae44239d46e3ba600474dfcbc31c330324fe32286613e7d85c85b7f56b360b7b",
+      "versionDeclaredAtSourceCommit": "db68bb5bbaaeb72c6298cf8e7c0d700be5e1aec2"
+    },
+    {
+      "slug": "jinmantiantang",
+      "version": "1.6.59",
+      "name": "local-zh.jinmantiantang-v1.6.59.jar",
+      "size": 243133,
+      "sha256": "c4ef9a1a3d994c036db6d3812f8de03f7b0226c78cda0afe9744053b0ff008e4",
+      "versionDeclaredAtSourceCommit": "e5dc53aa035740356a33ba08f16ea3c7a268ff2a"
+    },
+    {
+      "slug": "picacomic",
+      "version": "1.6.11",
+      "name": "local-zh.picacomic-v1.6.11.jar",
+      "size": 187401,
+      "sha256": "2e1020be7c9a49eea23ca321cb03310044b13fa6a3e4d87a2cf84f1a520f30a2",
+      "versionDeclaredAtSourceCommit": "11b717a646e324920a3a6d786d193a8621fd14f5"
+    }
+  ],
+  "historicalLocalInputBoundary": "Read-only copies of installed legacy JARs, without JAR signatures. Declared source versions were verified, but exact artifact-to-source correspondence and an original signed APK are not established. They are not authenticated release artifacts and are not redistributed.",
+  "retrievedAtUtc": "2026-11-15",
+  "releaseApiUrl": "https://api.github.com/repos/keiyoushi/extensions/releases/tags/b035310-3",
+  "testTls": {
+    "fixturePath": "app-desktop/src/test/resources/extensions/real/sb07-loopback-fixture.p12",
+    "sha256": "740fd25d716dabb72e72082879367f41e20c9541dd6457af16970a6ff36fbff4",
+    "sizeBytes": 2666,
+    "purpose": "Public fake private key for test-only loopback physical routing. Never use or trust this key in production.",
+    "alias": "fixture",
+    "password": "sb07-public-test-fixture",
+    "sans": [
+      "account-fixture.invalid",
+      "auth.account-fixture.invalid"
+    ],
+    "validityDays": 3650
+  }
+}

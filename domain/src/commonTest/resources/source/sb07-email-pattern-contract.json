@@ -1,0 +1,12 @@
+{
+  "cases": [
+    { "input": "account-a@example.invalid", "matches": true },
+    { "input": "account.b+tag@example.co.uk", "matches": true },
+    { "input": "not-an-email", "matches": false },
+    { "input": "", "matches": false },
+    { "input": "a@@example.com", "matches": false },
+    { "input": " a@example.com", "matches": false },
+    { "input": "a@example.com ", "matches": false },
+    { "input": "a@localhost", "matches": false }
+  ]
+}

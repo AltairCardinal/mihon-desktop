@@ -1,0 +1,225 @@
+package mihon.desktop.ui.extension
+
+import android.content.Context
+import android.content.SharedPreferences
+import eu.kanade.tachiyomi.network.DesktopCookieJar
+import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.preference.EditTextPreference
+import eu.kanade.tachiyomi.source.preference.JvmPreferenceItem
+import kotlinx.coroutines.runBlocking
+import mihon.desktop.di.initDesktopDIForTest
+import mihon.desktop.extension.Sb07RealExtensionFixture
+import mihon.desktop.platform.DesktopNetworkHelper
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.api.parallel.Isolated
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+import tachiyomi.core.common.preference.DesktopPreferenceStore
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.io.File
+
+@Isolated
+@Tag("real-source-account")
+class SourceAccountChangeIntegrationTest {
+    @Test
+    fun `Hanabi original account callbacks clear old cookies and reject an invalid account`(@TempDir root: File) =
+        runBlocking<Unit> {
+            fixture("hanabimanga", root) { source, preferences, jar ->
+                preferences.edit().putString("EMAIL", "account-a@example.invalid")
+                    .putString("PASSWORD", "fixture-password-a").commit()
+                val target = "https://web.hanabimanga.com/zh-CN".toHttpUrl()
+                fun seed() = jar.saveFromResponse(
+                    target,
+                    listOf("access_token", "refresh_token", "unrelated").map {
+                        Cookie.Builder().name(it).value("fixture-old").hostOnlyDomain(target.host).path("/").build()
+                    },
+                )
+                seed()
+                val items = items(source)
+                SourcePreferenceBindingRuntime({ true }).use { runtime ->
+                    val email = items.single { it.key == "EMAIL" }
+                    val invalid = runtime.execute(email, "not-an-email")
+                    val directFailure = if (invalid.feedback == PreferenceActionFeedback.Unavailable) {
+                        try {
+                            checkNotNull(email.binding).change("not-an-email")
+                            null
+                        } catch (error: LinkageError) {
+                            error.javaClass.name + ": " + error.message
+                        }
+                    } else {
+                        null
+                    }
+                    assertEquals(
+                        PreferenceActionFeedback.Rejected,
+                        invalid.feedback,
+                        "Original callback linkage: $directFailure",
+                    )
+                    assertEquals("account-a@example.invalid", preferences.getString("EMAIL", null))
+                    assertEquals(
+                        setOf("access_token", "refresh_token", "unrelated"),
+                        jar.get(target).map {
+                            it.name
+                        }.toSet(),
+                    )
+
+                    assertEquals(null, runtime.execute(email, "account-b@example.invalid").feedback)
+                    assertEquals("account-b@example.invalid", preferences.getString("EMAIL", null))
+                    assertEquals(listOf("unrelated"), jar.get(target).map { it.name })
+
+                    seed()
+                    val password = items.single { it.key == "PASSWORD" }
+                    assertTrue(password.isSensitive)
+                    assertEquals(null, runtime.execute(password, "fixture-password-b").feedback)
+                    assertEquals("fixture-password-b", preferences.getString("PASSWORD", null))
+                    assertEquals(listOf("unrelated"), jar.get(target).map { it.name })
+                    assertFalse(password.summary.orEmpty().contains("fixture-password-b"))
+                }
+            }
+        }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `Zaimanhua current and installed account changes clear the original token`(
+        historical: Boolean,
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        fixture("zaimanhua", root, historical) { source, preferences, _ ->
+            credentialsChangeClearsToken(source, preferences, "USERNAME", "fixture-user-b")
+        }
+    }
+
+    @Test
+    fun `Tongli original email and password callbacks clear the previous token`(
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        fixture("tongli", root) { source, preferences, _ ->
+            credentialsChangeClearsToken(source, preferences, "EMAIL", "account-b@example.invalid")
+        }
+    }
+
+    private suspend fun credentialsChangeClearsToken(
+        source: Source,
+        preferences: SharedPreferences,
+        accountKey: String,
+        candidate: String,
+    ) {
+        preferences.edit().putString(accountKey, "fixture-account-a").putString("PASSWORD", "fixture-password-a")
+            .putString("TOKEN", "fixture-old-token").commit()
+        val items = items(source)
+        SourcePreferenceBindingRuntime({ true }).use { runtime ->
+            assertEquals(null, runtime.execute(items.single { it.key == accountKey }, candidate).feedback)
+            assertEquals(candidate, preferences.getString(accountKey, null))
+            assertEquals("", preferences.getString("TOKEN", null))
+            preferences.edit().putString("TOKEN", "fixture-second-old-token").commit()
+            assertEquals(null, runtime.execute(items.single { it.key == "PASSWORD" }, "fixture-password-b").feedback)
+            assertEquals("fixture-password-b", preferences.getString("PASSWORD", null))
+            assertEquals("", preferences.getString("TOKEN", null))
+        }
+    }
+
+    @Test
+    fun `Noy summary callbacks persist settings without authenticating or touching cookies`(@TempDir root: File) =
+        runBlocking<Unit> {
+            fixture("noyacg", root) { source, preferences, jar ->
+                preferences.edit().putString(
+                    "USERNAME",
+                    "fixture-account-a",
+                ).putString("TOKEN", "fixture-sentinel").commit()
+                val target = "https://www.noyacg.com/".toHttpUrl()
+                jar.saveFromResponse(
+                    target,
+                    listOf(
+                        Cookie.Builder().name("existing").value("fixture-cookie")
+                            .hostOnlyDomain(target.host).build(),
+                    ),
+                )
+                val items = items(source)
+                val account = items.single { it.key == "USERNAME" }
+                SourcePreferenceBindingRuntime({ true }).use { runtime ->
+                    assertEquals(null, runtime.execute(account, "fixture-account-b").feedback)
+                    assertEquals("fixture-account-b", preferences.getString("USERNAME", null))
+                    assertEquals("fixture-account-b", account.summary)
+                    assertEquals("fixture-sentinel", preferences.getString("TOKEN", null))
+                    assertEquals("fixture-cookie", jar.get(target).single().value)
+                    val password = items.single { it.key == "PASSWORD" }
+                    assertTrue(password.isSensitive)
+                    assertEquals(null, runtime.execute(password, "fixture-password-b").feedback)
+                    assertEquals("********", password.summary)
+                }
+            }
+        }
+
+    @Test
+    fun `a retired preference owner cannot invoke the original token clearing callback`(@TempDir root: File) =
+        runBlocking<Unit> {
+            fixture("zaimanhua", root) { source, preferences, _ ->
+                preferences.edit().putString(
+                    "USERNAME",
+                    "fixture-account-a",
+                ).putString("TOKEN", "fixture-old-token").commit()
+                val username = items(source).single { it.key == "USERNAME" }
+                val runtime = SourcePreferenceBindingRuntime({ true })
+                runtime.close()
+                assertEquals(
+                    PreferenceActionFeedback.Unavailable,
+                    runtime.execute(username, "fixture-account-b").feedback,
+                )
+                assertEquals("fixture-account-a", preferences.getString("USERNAME", null))
+                assertEquals("fixture-old-token", preferences.getString("TOKEN", null))
+            }
+        }
+
+    private fun items(source: Source): List<JvmPreferenceItem> {
+        val state = resolveSourcePreferencesState(source)
+        assertTrue(state is SourcePreferencesState.Content, "Original source preferences must be available")
+        return (state as SourcePreferencesState.Content).items.also { values ->
+            values.filterIsInstance<EditTextPreference>().forEach { assertNotNull(it.binding) }
+        }
+    }
+
+    private suspend fun fixture(
+        slug: String,
+        root: File,
+        historical: Boolean = false,
+        block: suspend (Source, SharedPreferences, DesktopCookieJar) -> Unit,
+    ) {
+        Sb07RealExtensionFixture.isolatePreferences()
+        val previous = Injekt
+        val context = initDesktopDIForTest(File(root, "profile"), DesktopPreferenceStore())
+        try {
+            val jar = Injekt.get<DesktopNetworkHelper>().cookieJar
+            val client = Injekt.get<NetworkHelper>().client.newBuilder().addInterceptor {
+                error("Preference-only callbacks must not access any network")
+            }.build()
+            Sb07RealExtensionFixture.bindNetworkClient(client)
+            val loaded = if (historical) {
+                Sb07RealExtensionFixture.loadHistorical(slug, File(root, "extension"))
+            } else {
+                Sb07RealExtensionFixture.load(slug, File(root, "extension"))
+            }
+            try {
+                val source = loaded.first().source
+                val preferences = Context().getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+                preferences.edit().clear().commit()
+                block(source, preferences, jar)
+            } finally {
+                loaded.map { it.classLoader }.distinct().filterIsInstance<AutoCloseable>().forEach { it.close() }
+                client.connectionPool.evictAll()
+                client.dispatcher.executorService.shutdown()
+            }
+        } finally {
+            context.closeAndJoin()
+            Injekt = previous
+        }
+    }
+}

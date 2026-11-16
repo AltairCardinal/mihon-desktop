@@ -68,7 +68,11 @@ open class Preference(val context: Context) {
 
     open fun desktopReadValue(): Any? {
         requireDesktopStore()
-        if (isPersistent && isValuePreference() && !checkNotNull(desktopStore).contains(checkNotNull(key))) return null
+        if (isPersistent && !key.isNullOrEmpty() && isValuePreference() &&
+            !checkNotNull(desktopStore).contains(checkNotNull(key))
+        ) {
+            return null
+        }
         return when (this) {
             is TwoStatePreference -> isChecked
             is EditTextPreference -> text
@@ -137,7 +141,9 @@ open class Preference(val context: Context) {
 
     private fun requireDesktopStore() {
         if (!isValuePreference()) return
-        if (isPersistent && (desktopStore == null || key.isNullOrEmpty())) {
+        // Android shouldPersist requires a key. A keyless switch may be an action whose
+        // original listener deliberately returns false; it needs no persistent backend.
+        if (isPersistent && !key.isNullOrEmpty() && desktopStore == null) {
             throw JvmPreferenceStorageUnavailableException()
         }
     }
