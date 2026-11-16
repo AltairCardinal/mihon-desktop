@@ -36,6 +36,7 @@ kotlin {
         }
         androidMain {
             dependencies {
+                implementation(androidx.webkit)
                 api(libs.logcat)
                 implementation(projects.i18n)
                 implementation(libs.image.decoder)

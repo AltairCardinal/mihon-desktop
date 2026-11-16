@@ -254,6 +254,18 @@ APK 继续走 `scripts/build-android.py debug` 或已有候选的 `verify` / `in
 
 收尾再次核对 AVD 名称，仅关闭本次 serial，确认进程退出和 serial 消失。独立复验使用另一个新 AVD；Android 无窗口模式仍有自己的真实 framebuffer，不以 Windows 物理显示器状态判断模拟器截图能力。当前 DP02 已有 Android 正式 72 样本及剩余边界保持，不因本次迁移重跑。
 
+### Android 图源系统 Cookie 属性契约
+
+`AndroidSessionCookieInstrumentationTest` 在隔离模拟器中使用真实系统CookieManager/WebView及Injekt生产NetworkHelper，执行native属性/host-only、URL覆盖、分区拒绝、真实表单401→200和受管HTTP的HttpOnly/SameSite/path回写。仅使用虚构固定Cookie和本地服务器；不登录真实站点、不读取用户profile。`AndroidNativeCookieInfoTest` 单独验证严格schema解析，不代替ART契约。先按上节核对目标AVD/serial，设置 `ANDROID_SERIAL` 为该serial；本轮创建的模拟器在结束时精确关闭，不能全局清理ADB/Java进程。
+
+按验证规则设置UTF-8环境后，使用协调器串行运行以下focused范围；PowerShell必须把整个 `-P` 参数放在引号内，防止被拆分：
+
+```powershell
+python scripts/gradle-coordinator.py run --key <本轮唯一key> -- .\gradlew.bat :core:common:testDebugUnitTest --tests eu.kanade.tachiyomi.network.AndroidNativeCookieInfoTest :app:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=eu.kanade.tachiyomi.network.AndroidSessionCookieInstrumentationTest' --offline --console=plain --no-parallel
+```
+
+这是Debug仪器测试的专项中间产物，不是用户APK交付或Release/R8证明。结果须核对runner终态、执行数、失败/跳过及生产宿主身份；端口的只读/非原子边界见[实现设计§5.1](../architecture/source-browser-and-session-sync.md#51-数据契约)。
+
 ### macOS 原生与无界面验收入口
 
 Mac 原生验收使用下文统一入口 `scripts/mac-acceptance.py`。即使通过 SSH 执行，也由 LaunchServices 启动精确隔离应用，不直接执行应用包内 launcher。只读预检中的待亮屏/待目标核对属于统一入口的后续动作，不是要求用户介入的最终结论。

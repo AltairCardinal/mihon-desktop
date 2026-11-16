@@ -88,6 +88,14 @@ profile 从真实 `DesktopPlatformPaths`/Android 实例隔离配置派生；常�
 
 Android 优先经 `CookieManagerCompat.getCookieInfo()` 并检测 GET_COOKIE_INFO；不支持时保留本地网页登录，接收有完整属性的受支持记录可单独声明能力，导出不降级为猜测 domain/expiry。不得读取 WebView 私有 SQLite 或依靠 root。原生 URL 枚举还会漏掉未知 path，需要组合 HTTP Set-Cookie 观察与站点声明的 URL 集合；覆盖不足时不产生删除事件。
 
+#### RS-03 Android 属性读取端口（只读批次）
+
+`AndroidCookieJar.exportSession` 直接读取同一系统 CookieManager，`NetworkHelper` 的真实受管请求继续使用该 Jar。自动观察只保留 origin/root 和 HTTP 已解析 Cookie 的 path，去除 userinfo/query/fragment；站点声明的 URL 同样拒绝这些敏感部分。观察集合最多64个URL、单path最多2048字符，覆盖只声明实际查询的 `CookieCoverage.Urls`；未观察的路径、被有界集合淘汰的URL及未知分区不产生删除事实。不复制Cookie值到观察表，也不读取WebView私有数据库。
+
+先检测 `GET_COOKIE_INFO`，严格解析系统属性字符串，缺字段、陌生属性、无法表示的分区或同key读取冲突整组返回 `NeedsAdapter`，不影响既有本地网页登录。native序列化的domain无前导点代表host-only，有点代表domain Cookie，不能直接套用HTTP头的Domain语义。依据[当前实测WebView 133的查询实现](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/android_webview/browser/cookie_manager.cc)、[精确分区查找](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/net/cookies/cookie_monster.cc)和[包含nonce的key比较](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/net/cookies/cookie_partition_key.cc)，该URL查询不返回nonce分区，返回的普通分区有标志但没有完整key，须拒绝导出；无标志成员的未分区知识仅限该查询，不证明profile不存在其他分区。更新WebView/AndroidX后须复验相同ART契约。
+
+本批结果是有界系统视图，不是跨URL原子快照；revision=0和随机epoch仅标识reader生命周期，不能作为native变更版本或导入CAS凭据。导入尚不开放；后续须完成系统即时变更观察、scope应用屏障、journal/补偿、异步回调及重启恢复后，才可被正式交换端口用于应用远端会话。当前OkHttp 5.3.2的既有 `Cookie.toString()` 回写已由真实HTTP响应验证保留HttpOnly、SameSite=Strict和path，无需为此新增拦截器。当前同版本API探针证实 `Partitioned` 在既有HTTP解析/重建中不保留，故系统当前属性准确不等于原响应材料完整；本端口尚未接入交换。RS-03后续须在真实Bridge保存前识别不支持材料及保留必要来源事实；若需属性来源接线，须在Bridge保存时单次消费可信exchange，不能在返回后第二次写值覆盖更新的Cookie。
+
 ### 5.2 合并算法
 
 1. 开浏览器前在短锁内记录生产 jar 基线 B 与 scope revision，锁外播种平台 Cookie store；播种完成后才发起首个导航。
