@@ -286,6 +286,16 @@ $cookieSerial = '<本轮已核验模拟器serial>'
 
 `AndroidCookieReleaseRecoveryInstrumentationTest` 的4项 ART 覆盖真实 composition 根退出、已 pop child 释放失败、每周期3次耗尽，以及真实 ActivityScenario 前后台切换触发 App.onStart 恢复。必须先等实际 ProcessLifecycleOwner 进入 CREATED，再恢复 RESUMED；测试手动调用 retryPending 或再次调用清理函数不能代替此接线证据。`AndroidCookieReleaseFatalInstrumentationTest` 的2项覆盖 stopLoading 致命错误传播与普通 RuntimeException 仍 destroy/完成只交付一次。仍按上述已核验模拟器serial及独立进程方式运行对应完整类名。
 
+### Android 平台接收可行性研究
+
+RS-03E 的冷时序探针与 multi-profile 热候选必须独立进程运行，保留真实 App 初始化、生产 DI 与不可重置准入历史。冷探针应在实际空间材料解锁、安全存储往返及同步专用 HTTP 完成后调用有限 native patch，并检查图源请求的新组；该调用只是未来 inbox 边界实验，正式 source-session 消费者接线另行验收。
+
+热研究区分 production 默认 Jar 与研究 profile adapter，记录 provider/API/feature、profile 名、原生读取及实际请求结果；只允许虚构材料和本轮命名 profile。隔离成功不能替代请求/响应绑定、原本地登录及其他站点保全。旧页 JS、迟到响应、完成时取动态指针的负控和失败不激活须有可重放证据。`setProfile` 在新 WebView 的其他操作前执行；不得以销毁成功或当前窗口数推断 Cookie 存储静止。
+
+只对已核验模拟器逐条使用 `adb -s`，Gradle仅构建；不运行connected任务。研究 profile 在同进程已经加载时，destroy 后也可能无法删除；须记录结果，必要时精确停止本轮dev进程后，在未加载该profile的新进程中删除本轮记录的确切名字。列出名字不等于删除，缺名也不能单独证明存储不存在。当前133在跨进程non-create wrapper访问存在NPE反例；probe协议运行成功须同时读取能力字段，不能把 `nonCreatingRecoveryEstablished=false` 计成恢复能力通过。固定名字getOrCreate读到旧值不证明命名身份耐久。确切delete无法建立时，仅精确过期本轮key、flush/读回，并报告可能残余profile元信息；不把局部材料清除说成整个profile已删除。异步删除也不能被描述为已证明磁盘清零。不得删除Default或其他任务profile。
+
+研究入口为 `AndroidColdApplicationResearchTest#realUnlockSecureMaterialAndCookieFreeSyncLeaveAColdApplyWindow` 与 `AndroidHotProfileResearchTest` 的 `nativeProfileGenerationWithLiveOldPageAndLateResponses`、`inspectOnlyTheOwnedProfileInAFreshProcess`、`deleteOnlyTheOwnedProfileBeforeLoadingItInAFreshProcess`。全部在 `eu.kanade.tachiyomi.network` 包下；按这四项顺序，用本节已核验serial的 `am instrument -w -r -e class <完整类#方法> <dev.test>/androidx.test.runner.AndroidJUnitRunner` 单项执行，每项后精确force-stop模拟器dev进程，保持data。初始安装一次，后续保持host/test APK固定并比对实际installed hash；跨进程probe不得每次重装host，以免把安装混入恢复条件。最后两项是报告型研究协议，必须读取probe能力字段与材料清理字段，不能把 `OK (1 test)` 单独当作热恢复、逻辑删除或磁盘擦除证明。
+
 ### Android Cookie 冷导入与跨进程恢复
 
 `AndroidCookieImportInstrumentationTest` 验证生产DI端口→真实系统CookieManager→同一HTTP客户端401到200。`AndroidCookieImportSafetyInstrumentationTest` 的方法须分别在新的真实App进程运行，不能当作一个可任意排序的普通suite：everCreated/未知调用历史有意不可reset。仍使用已核对的隔离AVD和dev/test包，先以协调器构建Debug宿主/测试APK，按实际ABI选择宿主并核对hash、签名与test target；仅做instrumentation专项，不交付这些APK。运行一个方法前可对本轮dev包精确 `am force-stop`，随后用 `adb -s <已核验模拟器serial> shell am instrument -w -r -e class <类>#<方法> <testPackage>/androidx.test.runner.AndroidJUnitRunner`，核对实际runner结果而非只看adb退出码。

@@ -132,6 +132,35 @@ RS-03C 已完成 Activity、隐藏 Cloudflare 和共享 WebViewScreenContent／S
 
 此队列仅为进程内资源所有权，不复制 Cookie 值、不新增磁盘日志。持续原生故障可能保留资源直至后续前台重试或进程结束，不能以假成功解除观察屏障。destroy 返回成功只表示该次资源释放完成，不证明原生 Cookie 写入静止，也不重置 everCreated/未知 writer 历史或恢复冷导入资格；冷接收时序与日常热应用须由 RS-03E/03F 分别验证。
 
+#### RS-03E 平台应用可行性研究（2026-11-17 至 18 日）
+
+本轮从 `164b5f7d60` 开始，仅研究冷接收时序与一个 multi-profile 代次隔离候选，不改变当前 production 端口。结论是冷接收存在有条件窗口，热profile隔离原语成立，但命名身份耐久恢复/删除尚未建立；冷/热正式交换均未接线。真实 App 在导入 lazy DI 前关闭 Cookie 访问，再异步恢复 native journal；随后启动既有同步调度。`SyncPanelController.submitPassword` 使用 `SyncSpaceCrypto.unlock` 解锁，已保存空间材料通过安全存储读回；这些操作本身不构造网页。同步专用 `SyncHttpClient` 从 production client 继承网络配置，但清除图源拦截器并禁用 Cookie Jar/缓存/重定向；事件监听仍继承，须用实际请求完成后的准入探针验证，不能仅凭这个 builder 推断冷窗口存在。
+
+当前正式 `SyncRuntime` 在安全存储读取、账号/仓库核验后才调用 source-session stage，默认 `SourceSessionExchangePort.Unsupported`。本轮的未来 inbox 边界探针不能替代 RS-04/05 的真实接收接线。冷窗口的必要条件是该进程尚未发生不安全 Jar 访问/普通写入或任何宿主网页构造，条件覆盖整个 native profile；用户等待解锁时可以发生其他业务活动，最终应用时仍须重新准入。默认 UA 是偏好中的固定值，普通 NetworkHelper 创建不必构造 WebView；显式调用 inferred-UA 的临时 WebView 同样关闭冷准入，不能只统计可见窗口。
+
+唯一热候选用 native profile 隔离旧页面/响应与新会话，研究 adapter 不另存 Cookie 值。项目固定 `androidx.webkit:webkit:1.12.1`，本地 AAR SHA256 `18a0a51ad129e0c8563f031d46c8a7e61169f56ae84e562a0d75686941262111`；不升级依赖。官方 [Profile](https://developer.android.com/reference/kotlin/androidx/webkit/Profile) 提供各自 CookieManager/WebStorage，需检测 MULTI_PROFILE；[WebViewCompat.setProfile](https://developer.android.com/reference/androidx/webkit/WebViewCompat#setProfile(android.webkit.WebView,java.lang.String)) 必须在除 attach 外的操作前选定，已导航网页不能原位换 profile。既有默认 CookieManager 调用仍针对默认 profile，不能把研究新 profile 请求200当成现有 Jar 已接线。ProfileStore 删除还受活网页及进程内已加载资源限制，部分磁盘删除异步；研究只清理本轮命名资源并保留实际结果，见 [ProfileStore](https://developer.android.com/reference/androidx/webkit/ProfileStore)。
+
+研究判定同时要求旧 JS/真实迟到响应隔离、请求绑定而非完成时取动态指针、失败不激活新组、原本地登录仍可用，并检查 localStorage/其他登录保全。即使隔离原语成立，scope 到 profile 的耐久路由、既有默认 profile 的迁移、旧页面反馈/重开和扩展兼容仍须分别建立 production 契约，不据此勾选 RS-03F。
+
+本轮 ART 实证（API36/x86_64，WebView 133.0.6943.137；最终协议复验与收尾见路线图）：
+
+| 问题 | 实际观察 | 可支持的结论 |
+|---|---|---|
+| 解锁/安全存储/同步 HTTP 是否必然消耗冷准入 | 真实 App/DI 中，production material codec + AndroidSyncSecureStore + 实际密码解锁/AEAD 往返后，专用同步请求200；原生已有sentinel却未出站，响应Set-Cookie未回写；随后有限patch Applied、真实production managed请求新组200 | 存在有条件的冷接收窗口；不能替代正式inbox接线或保证用户等待期间无其他活动 |
+| 旧网页与未读HTTP是否能污染固定的新profile | 新profile实际网页请求使用精确新组200；随后旧页JS可写标记、迟到网页Set-Cookie、production未读body的trailer均到达default，新profile请求仍200 | 该provider的native profile能隔离这三条旧writer；不是destroy后的静止证明 |
+| 只在完成时读取当前profile指针是否安全 | 研究adapter发出旧请求后换指针，读取真实trailer将旧值存入新profile，新组请求401；重播种后200 | response保存必须沿用request取得的profile身份；这是被证伪的研究设计，不是现有production漏洞 |
+| 失败与本地保全 | 非法Domain原生set callback=false，新profile401，原default登录仍200；default另一host登录200、新profile同host401；localStorage只在旧profile，已加载旧页setProfile抛错 | staging失败可以不触碰旧store；全局换成空profile会丢失未迁移本地状态，不能做透明全局替换 |
+
+当前未实现耐久profile激活或scope路由；生产Jar固定默认manager，Activity/共享网页/隐藏CF也没有本轮profile切换。可继续评估单声明host/scope的新旧代次路由、默认profile保留未迁移站点的方式，但跨host导航、共享Domain、session-only、站点存储以及扩展直接使用默认CookieManager均无本轮支持证明。研究固定UA与production provider一致、HTTP adapter继承production nonCloudflare builder的网络配置但移除原guard并直读native；它只证明Direct loopback当前环境，不覆盖代理、真实站点或适配器完整性。
+
+跨进程是本候选的明确未通过边界。当前133 provider在新进程中不枚举本轮命名profile，非创建 `getProfile` 返回的wrapper在取得CookieManager时发生内部NPE；直接delete返回false。默认Cookie只读、无导航默认WebView构造、拆分Main调用并推进主队列idle均未消除该现象，失败日志保留。固定已安装APK不重装后，按同一名字getOrCreate能观察到此前的固定材料；这不证明同一命名身份与native存储目录的耐久关联已经成立，也不能据此启用正式恢复。协议探针允许报告这个能力限制，runner结束成功不等于恢复能力通过。
+
+精确 [Chromium 133 ProfileStore](https://chromium.googlesource.com/chromium/src/+/refs/tags/133.0.6943.137/android_webview/glue/java/src/com/android/webview/chromium/ProfileStore.java) 及 [AwBrowserContextStore](https://chromium.googlesource.com/chromium/src/+/refs/tags/133.0.6943.137/android_webview/browser/aw_browser_context_store.cc) 源码表明，name/path来自native PrefService registry，枚举并非只列已加载实例；创建还更新profile序号与path，Cookie读回不能单独充当注册元数据及其name/path关联的耐久回执。AndroidX1.12.1 wrapper只是委托boundary。上述源码事实不足以单独解释本次registry差异；不把它归因为flush、包替换、某个等待长度或已证实的平台数据丢失。
+
+清理必须直接对本轮确切name尝试delete，不能因枚举缺名跳过后宣称删除。不能确认逻辑profile删除时，研究仅在已取到的native manager中精准过期本轮认证key、flush并读回，保留“profile元信息可能残留”的状态，不删除原生目录、不清默认/其他profile，也不声称全profile为空或磁盘已擦除。后续重放须保留这一前置条件。
+
+决策：先按既定顺序继续03D、04A/B及05A的有限冷链；03F仍是必做，不能用冷链取代日常热应用。03F在production实施前增加60–90分钟的单一恢复闸门：用真实跨进程ART建立name→native存储身份的稳定关联、非创建/等价安全重开与确切退役删除条件，或交付被否证的条件和最小方案调整。没有通过不得假定profile路由可耐久激活。通过后，持久选择/Prepared激活、全Call绑定和网页/本地保全三个实现面的条件预算为8–12小时；闸门合计9–13.5小时，均不是本批授权或已承诺工期。
+
 ### 5.2 合并算法
 
 1. 开浏览器前在短锁内记录生产 jar 基线 B 与 scope revision，锁外播种平台 Cookie store；播种完成后才发起首个导航。

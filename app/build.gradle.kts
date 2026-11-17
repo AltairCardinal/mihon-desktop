@@ -465,6 +465,7 @@ dependencies {
     androidTestImplementation(platform(androidCompose.bom))
     androidTestImplementation(androidCompose.ui.test.junit4)
     androidTestImplementation(libs.okhttp.mockwebserver)
+    androidTestImplementation(androidx.webkit)
 
     // For detecting memory leaks; see https://square.github.io/leakcanary/
     // debugImplementation(libs.leakcanary.android)
