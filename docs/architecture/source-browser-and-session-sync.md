@@ -112,6 +112,8 @@ patch限定规范ASCII单host、host-only、非分区、expiry整秒且属性完
 
 先耐久Prepared，再在MainLooper等待逐项setCookie完成，flush并读回核验。明确失败且旧native操作已settled时补偿原组；完成新写或补偿都须核验并CAS清除同一pending，不确定则保持RepairRequired，禁止半组会话继续发出。重启恢复旧权威的结果须与原导入Applied区分。调用取消在claim前零写，claim后的有限提交收尾返回实际结果。此端口尚未接正式跨端交换；热网页、domain/multihost、通用session转交、本机mutation/revoke观察及账号组策略仍按RS-03/后续任务收口，不能把本批cold patch说成完整站点同步。
 
+2026-11-17 的[剩余计划](../roadmap/2026-11-16-source-session-remaining-roadmap.md)将这些缺口分开交付：RS-03C/D 建立本机变更及账号失效输入，RS-04A/B 完成保密记录和传输，RS-05A 首先验证受限双向持久 Cookie 链。冷条件不满足时区分待重启与需适配，重启后重新准入，不将已接收认定为已应用。日常热应用仍是必做目标，由 RS-03E 的平台实证决定 RS-03F 的策略，再接 RS-05C；domain/多 host、session-only 和站点存储按代表源的实际材料独立适配。此拆分不放宽现有门禁，不将冷导入或单个 Prepared 恢复点扩充为完整平台保证。
+
 ### 5.2 合并算法
 
 1. 开浏览器前在短锁内记录生产 jar 基线 B 与 scope revision，锁外播种平台 Cookie store；播种完成后才发起首个导航。
