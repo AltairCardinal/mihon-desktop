@@ -110,9 +110,27 @@ Android 优先经 `CookieManagerCompat.getCookieInfo()` 并检测 GET_COOKIE_INF
 
 patch限定规范ASCII单host、host-only、非分区、expiry整秒且属性完整的持久Cookie，最多16个显式key、每组8KiB材料（单Cookie最多1KiB）及24KiB序列化pending；超限/不支持在native写入前整组拒绝。被触碰的旧或新材料为session-only时拒绝，不持久化其秘密，也不清除未触碰的本地session。只修改显式key，未知path和未列入的Cookie不作为删除依据。必须拒绝会被URL/native规范化改变身份的域或路径，包括大小写别名、numeric IPv4别名及当前未证明支持的IPv6；不能在读不到旧值后错误补偿为空组。隔离profile若既有 `WebViewUtil.storageAccessible` 为false，端口禁止任何native读写，不能绕过旧Jar的null-manager去访问默认profile；有pending则继续封闭。调用方提供expected native preimage，协调者在真实预约内重读并比较，不同即Conflict零写；这是有限key的值条件，不是将reader的revision0升级为全profile CAS或账号授权。
 
-先耐久Prepared，再在MainLooper等待逐项setCookie完成，flush并读回核验。明确失败且旧native操作已settled时补偿原组；完成新写或补偿都须核验并CAS清除同一pending，不确定则保持RepairRequired，禁止半组会话继续发出。重启恢复旧权威的结果须与原导入Applied区分。调用取消在claim前零写，claim后的有限提交收尾返回实际结果。此端口尚未接正式跨端交换；热网页、domain/multihost、通用session转交、本机mutation/revoke观察及账号组策略仍按RS-03/后续任务收口，不能把本批cold patch说成完整站点同步。
+先耐久Prepared，再在MainLooper等待逐项setCookie完成，flush并读回核验。明确失败且旧native操作已settled时补偿原组；完成新写或补偿都须核验并CAS清除同一pending，不确定则保持RepairRequired，禁止半组会话继续发出。重启恢复旧权威的结果须与原导入Applied区分。调用取消在claim前零写，claim后的有限提交收尾返回实际结果。此端口尚未接正式跨端交换；热网页、domain/multihost、通用session转交、耐久撤销消费及账号组策略仍按RS-03/后续任务收口，不能把本批cold patch说成完整站点同步。
 
 2026-11-17 的[剩余计划](../roadmap/2026-11-16-source-session-remaining-roadmap.md)将这些缺口分开交付：RS-03C/D 建立本机变更及账号失效输入，RS-04A/B 完成保密记录和传输，RS-05A 首先验证受限双向持久 Cookie 链。冷条件不满足时区分待重启与需适配，重启后重新准入，不将已接收认定为已应用。日常热应用仍是必做目标，由 RS-03E 的平台实证决定 RS-03F 的策略，再接 RS-05C；domain/多 host、session-only 和站点存储按代表源的实际材料独立适配。此拆分不放宽现有门禁，不将冷导入或单个 Prepared 恢复点扩充为完整平台保证。
+
+#### RS-03C Android 本机观察契约
+
+RS-03C 已完成 Activity、隐藏 Cloudflare 和共享 WebViewScreenContent／ScreenModel 的观察、清除及退出释放失败承接。成对原生归因在修正测试帧同步后证明原父peer/DOM及零重载保活成立。正式消费者保持 Unsupported；本机观察不等于账号认证、耐久撤销或跨端应用。
+
+未知后台写入保留原两参数 native 提交语义，不增加主线程等待；无法证明完成时序时，整个 profile 的观察返回 NeedsAdapter，覆盖 Domain Cookie 的关联影响，仍记录 dirty。普通本机保存和既有冷准入规则继续保留；不能将这种未知完成当作 settled。
+
+本机观察与 Cookie 值存储分开：`AndroidCookieChanges` 只保存显式声明的单 host、认证 key、读取 URL、操作代次和有界 dirty 元数据；实际材料仍经原 `AndroidCookieJar.exportSession` 从系统读取。观察代次不同于 reader 的 revision/epoch，也不授予导入 CAS 或认证成功权限。账号不能可靠确定时保持 Unknown，普通 HTTP 保存、网页打开/返回和 Cookie 刷新不创建新的登录 epoch。
+
+采集必须携带本次声明及操作代次，在读取前后检查尚未完成的 native 操作和后来的本机操作；失败、过期票据或能力不足不能成为可发布的成功快照。远端应用与恢复也要失效旧采集，但不产生本机 dirty/新登录反馈。此端口尚未实现正式交换；后续消费者仍须复核 source/owner、策略 lease、账号及副作用边界。
+
+注册固定规范化的单 host/key/无敏感 URL，冻结输入集合；关闭再注册会签发新的不透明身份，旧采集不能复活。当前最多64个声明，每个声明保留64个非秘密事件；事件带操作代次和已经核验的明确删除事实，后来的保存不能抹去环中仍保留的删除事实。事件 sequence 只作为消费游标，不是登录 epoch、持久因果 actor 或 native 事务版本，也不能把 callback 完成顺序当账号胜负。非法游标或事件被淘汰要求 rescan；重新采集只能恢复当前值，不能补造已经丢失的明确删除/撤销历史。后续消费者需要完整历史却遇到缺口时必须暂停该 scope 并保留缺口，不能按当前存在或缺席猜测撤销结果。
+
+明确删除只接受宿主已经执行的精确声明 key 操作，并等待系统 callback 与 native 读回确认。普通 URL 删除的数量不是成功删除证明；过期、401、未覆盖 path 或普通空读取也不是整组 Revoke。宿主清除可补充删除已声明认证 key 的精确 path，未声明 Cookie 保持既有清除语义。网页仍沿 Android 即时 native 保存语义；返回只通知重新采集，取消不能撤回已经提交的本地登录。
+
+原生释放由真实 App 安装的 `AndroidCookieWebViewReleases` 使用既有 ProcessLifecycleOwner.lifecycleScope 在 Main 执行，按实际 peer identity 保留未释放资源；共享页面 owner 包括已 pop 但 destroy 失败的 child，临时 detach 的父页保持原 peer。一次周期含首次最多3次尝试，后续间隔250/500ms；耗尽仍保留引用/Busy，真实 App.onStart 仅为未释放项重新开启有界周期。页面 scope 结束不会丢弃队列，全组释放成功才结束 visit。普通 stopLoading RuntimeException 仍继续 destroy，致命 Error 传播；成功回调只交付一次。
+
+此队列仅为进程内资源所有权，不复制 Cookie 值、不新增磁盘日志。持续原生故障可能保留资源直至后续前台重试或进程结束，不能以假成功解除观察屏障。destroy 返回成功只表示该次资源释放完成，不证明原生 Cookie 写入静止，也不重置 everCreated/未知 writer 历史或恢复冷导入资格；冷接收时序与日常热应用须由 RS-03E/03F 分别验证。
 
 ### 5.2 合并算法
 

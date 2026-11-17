@@ -1,16 +1,16 @@
 # 图源浏览器与登录态同步：剩余实现计划
 
-日期：2026-11-17，按当前草稿重新安排预研、实施与预算。已提交实现基线 `cf90ed91e8`，前次计划提交 `f9b64546d5`；RS-03C 有未提交草稿，正式交换尚未完成。
+日期：2026-11-17，RS-03C 的实现、独立审查与定向验证随本次提交收口。此前实现基线 `cf90ed91e8`，预算与顺序基线 `15328be398`；正式交换尚未完成。
 
 本计划接替[原 SB roadmap](2026-11-15-source-browser-and-session-sync.md)的执行安排；原文保留任务来源与历史证据。[实现设计](../architecture/source-browser-and-session-sync.md)继续定义产品行为、会话模型和安全边界。
 
 ## 1. 新会话从这里开始
 
-实施目录：`D:/Codex/worktrees/mihon-source-session-20261115`，分支 `codex/source-browser-session-sync-20261115`。核对本次计划已整合及实际 HEAD/差异后，直接承接 RS-03C 草稿；代码、测试和已有未提交实施记录均保留，不重新从空实现开始。
+实施目录：`D:/Codex/worktrees/mihon-source-session-20261115`，分支 `codex/source-browser-session-sync-20261115`。核对本次计划已整合及实际 HEAD/差异后，承接第一个未勾选任务；RS-03C 已在原有草稿上完成，历史实施与归因记录保留。
 
-本产品计划从 §4 顺序中的第一个未勾选功能任务推导接续点，当前为 **RS-03C 的预研/归因阶段**。先读 §3、§4.1 预算和 RS-03C，再读适用设计；§6 按需追溯。预研可以交付否定结论，但不据此勾选尚未实现的功能。
+本产品计划从 §4 顺序中的第一个未勾选功能任务推导接续点，当前为 **RS-03E 平台应用可行性预研**；RS-03C 成对归因及完成证据见 §6。先读 §3、§4.1 预算和 RS-03E，再读适用设计；§6 按需追溯。预研可以交付否定结论，但不据此勾选尚未实现的功能。
 
-本次仅调整拆分与顺序，不改变已实现代码，也不将有限平台能力认定为整个功能完成。Windows 本机浏览器、受限跨端链路、日常自动同步是三个不同的可体验结果。
+本计划的阶段拆分不将有限平台能力认定为整个功能完成。Windows 本机浏览器、受限跨端链路、日常自动同步是三个不同的可体验结果。
 
 ## 2. 已有成果与剩余工作
 
@@ -19,6 +19,7 @@
 | Windows 引擎（原 SB-01） | 已完成 WebView2、应用拥有的 ComposeWindow + SwingPanel Canvas、原生 Cookie、键盘交接和生命周期；形态已冻结 | 完整应用登录/返回/清除闭环已通过；实体IME与最终资源比较集中到RS-09 |
 | Cookie 基础（原 SB-02） | 已完成共享属性模型、B/W/C 合并、Desktop Jar/兼容 CookieManager、耐久提交及清除代际 | 接正式会话交换；保持 Android 系统 CookieManager 为本机值权威 |
 | Android 读取及 HTTP（RS-03A） | `70a9a2b21e` 的有界属性读取、`9d84015e4e` 的受管 HTTP 原始属性检查 | 可信本机变更、账号代次与撤销事实；reader revision=0 不是原子版本 |
+| Android 本机观察（RS-03C） | 已完成声明 key 的 dirty、操作代次、明确删除事实及原生释放失败承接，23项JVM与23项ART有效组合证据 | 账号失效、耐久因果/撤销消费与正式传输仍属后续；观察不授予热导入资格 |
 | Android 冷导入（RS-03B） | `cf90ed91e8` 的单规范 host、host-only、非分区持久 patch、加密补偿日志和 Prepared 重启恢复 | 正式交换、热生命周期应用、domain/多 host 及 session 材料仍有缺口 |
 | Desktop 网页链（原 SB-03） | 已有作品/图源入口、原请求恢复、历史导航、Cookie 清除、headers/UA/代理上下文与故障封闭证据；后续修正见 `6bfb480558`、`56b062848f` | RS-02已记录支持范围并通过隔离完整应用可见闭环；真实站点扩展与最终体验分别留给RS-07/09 |
 | 插件登录（原 SB-06/07） | 原设置回调、真实存储节点及权威值已修复；多个固定产物已有 Desktop 回归，RS-01 已收好设置页生命周期草稿 | 一个真实 Android 插件改账号失效契约；特殊材料逐源适配 |
@@ -32,11 +33,11 @@
 
 - `AndroidCookieJar`、`AndroidCookieHttpGuard`、`AndroidCookieSessions`、`AndroidCookieImportEngine` 位于 `core/common/src/androidMain/kotlin/eu/kanade/tachiyomi/network/`。真实 App 初始化及 `AndroidCookieSessionJournal` 已接恢复 owner。
 - 冷导入只触碰明确 key，使用实际 native preimage；曾创建宿主 WebView 返回 NeedsRestart，普通保存或无法证明来源的 Jar 访问后可能返回 NeedsAdapter。关闭页面、重建 Helper、清零 reader revision 都不能恢复导入资格。
-- 导出只覆盖实际查询的 URL；缺席、过期、401 和显式退出不是同一事实。下一项要建立可信 dirty/本机操作代次与明确删除/撤销输入，不扩展现有导入屏障的客户端覆盖面。
+- 导出只覆盖实际查询的 URL；缺席、过期、401 和显式退出不是同一事实。RS-03C 已提供可信 dirty/本机操作代次及已核验删除事实；它们不等于账号认证或耐久整组撤销，不扩展现有导入屏障的客户端覆盖面。
 - `SourceSessionExchangeStage`、`SyncRuntime`、`SourceSessionPreferences` 的策略入口已完成；生产默认 `SourceSessionExchangePort.Unsupported`，正式消费者属于 RS-05。加密 native pending 日志不是跨设备 outbox/inbox。
 - 可沿用 `cf90ed91e8` 的 18 项 JVM、23 项 ART 及独立 Prepared 检查点恢复证据；这不是全部崩溃点或完整平台同步的证明。
-- RS-03C 草稿已补本机事件、Activity/隐藏 CF/共享网页接线与声明 key 清除；最近组合证据为23项JVM、8项ART通过，格式通过，另1项关闭子页后的原父 WebView peer 恢复失败。失败尚未完成基线归因，不能直接认定由本批引入，也不能改变父页面/DOM保活要求来获得通过。
-- 已识别的另一缺口是释放失败后，真实页面退出仅记录日志，没有接住失败并重试的生产入口。现有测试手动再次调用清理函数不足以证明退出后可以恢复；此项纳入 RS-03C 的明确修复范围。
+- RS-03C 已完成本机事件、Activity/隐藏 CF/共享网页接线与声明 key 清除；最终有效组合为23项JVM、23项ART通过，定向格式通过。成对归因确认修正测试帧同步/实际peer引用后，基线与草稿都满足原父页/DOM保活及零重载要求；先前超时不作为产品回归，详见§6。
+- 真实页面退出后的释放失败已由存活的进程 owner 承接：保留实际未释放 peer、有界自动重试与实际前台恢复，成功前保持 Busy。destroy 成功不证明系统 Cookie store 已静止；下一项 RS-03E 必须独立验证冷时序与一个热候选。
 
 ## 4. 实施顺序与依赖
 
@@ -99,7 +100,7 @@ RS-03 原来的“平台端口完成”拆成下列子项；RS-04/05/07 同样�
 
 ### RS-03C — Android 本机会话变更与撤销输入
 
-- [ ] **结果**：真实本机登录、明确删除/退出及过期能向同步层提供不同的有界事件，已有本地 Cookie 保存行为不变。
+- [x] **结果**：真实本机登录、明确删除/退出及过期能向同步层提供不同的有界事件，已有本地 Cookie 保存行为不变。
 - **先预研/归因（60–90分钟）**：读取固定 `io.github.kevinnzou:compose-webview:0.33.6` 实现及实际 factory/dispose/父子页切换调用，沿生产入口追踪 native peer 所有权。用隔离的基线与当前草稿执行同一最小父页→子页→关闭场景，保留真实回调顺序、原peer/DOM、请求次数与观察屏障证据，区分产品缺陷、既有行为与夹具问题；同时确定销毁失败由哪个仍存活的owner承接恢复。
 - **研究产出与停止点**：在本计划 §6 记录复现输入、基线/草稿结果、已证实原因或尚不能区分的假设、最小修改位置及原验收。90分钟仍无法归因时交付这些证据和下一项具体实验，不开始重写网页宿主，也不以调整等待时间继续消耗实现预算。若基线同样失败，明确其对本任务的影响及修复归属，保留父页面/DOM保活要求，不能单靠排除用例收口。
 - **工作**：沿现有 Jar/受管 HTTP、WebView 返回和宿主清除入口记录 scope dirty、本机操作代次及可信删除事实；采集仍从系统 CookieManager 读取。首条样本限定一个声明 host 的单个持久认证 Cookie；账号未知保留 Unknown。HTTP 不完整来源保持能力限制，不在本项放宽冷导入资格。
@@ -283,3 +284,35 @@ RS-03C 从现有 Android Cookie instrumentation、真实 WebView/HTTP 与清除�
 - 真实跨进程：加密Prepared已生成、首次native patch写前，checkpoint验证pending Jar拒绝、enqueue→onFailure恰1次/零network、Main线程设置清Cookie生产handler走安全pending反馈、非空record中无旧/新测试needle明文；发送prepared marker后主动结束PID6209。保留app data后新PID6283启动，恢复旧Cookie、清除pending并由真实NetworkHelper HTTP送出旧值。phase1是预期runner中断，不算普通测试绿；phase2 `OK (1 test)`。原始日志与结构在 `.gradle-coordinator/rs03-import-restart-results.json` 及对应final-prepare/verify日志。此证明Prepared重启点，不扩大为所有半写崩溃点或断电保证。
 - 主代理独审发现并修复取消投递、恢复结果与Applied混用、profile访问、地址身份和UI失败反馈；公开recover使用Restored/NothingPending，不能冒称原导入成功。**RS-03保持未勾选**：热网页、domain/multihost、通用session adapter、本机mutation/revoke观察及当前插件真实ART账号变更契约仍待；正式交换仍未接入。其余RS-04–09未完成。
 - 独审发现外层线程布尔绑定可被嵌套同Jar裸客户端借用；`rs03-nested-red` 在真实生产Helper派生客户端中保留裸响应未读body/trailer，期望NeedsAdapter却得到Applied，确认有效安全红。随后收口限定绑定帧单次Bridge读取且有对应network/cache证明；公开get和任意普通save/删除都使后续导入永久NeedsAdapter，保留本地Cookie行为。此为本批冷导入的保守前置，不宣称解决全部插件自建客户端来源，后续若放开必须建立独立可信exchange/receipt证据。`rs03-closeout-green-build` 定向格式、Debug宿主/test构建和兼容测试通过（1分13秒）；最终XML为ABI5项、profile13项，均0失败/错误/跳过，关闭此前profile冻结manager兼容回归。绑定帧最终校验与释放在同一锁内，帧预约覆盖提前callEnd。最终同一APK组合实测23项ART通过：cold happy401→200、nested未读trailer及外层消费完后的Busy/NeedsAdapter、隐藏CF、公开跨Jar读取、普通HTTP保存本地值、别名/隔离profile/取消/Activity/预算删除/多key补偿与既有guard/session10项；另Prepared预期中断PID5875→新进程5943恢复，不能把checkpoint计作普通测试。主代理独立读取结果、原日志与最终源码，相关缺口已关闭；组合证据为18 JVM+23 ART共41项，不是全模块或全量。原始证据 `.gradle-coordinator/rs03-closeout-results.json` 及同名前缀日志。宿主x86_64 SHA256 `c821597b6224dcd8dfba19c68be12432adecf49d24ca67c196c33ed31dc854ad`，test `6561d3d46d97d97af08c290bbf0cc69b83628816fe49891b5b8632908b65dd70`，仅仪器中间产物。两包同既有debug证书，runner为AndroidJUnitRunner、target为隔离dev身份 `app.mihon.desktop.fork.dev`。本轮AVD launcher53940/qemu48572正常退出0；最终身份、签名、测试和清理证据 `.gradle-coordinator/rs03-closeout-evidence.json`。本批实现、测试与维护文档同提交，未推送；RS-03仍未勾选。不运行完整模块/全量或正式候选。
+
+
+### RS-03C — 本机操作观察的第一批接线（2026-11-17）
+
+- 基线 `f9b64546d5`，工作区干净。用户批准本批最多60分钟，复用一个实施代理，主代理独立审查；接口与异步完成语义细化耗时超过估算，未展开RS-03D。本批围绕进程内有界观察、真实Jar/HTTP、Activity/隐藏CF返回和声明认证key精确清除，保持一个内聚差异；不创建第二Cookie值存储、不接正式交换、不放宽冷准入。
+- `rs03c-http-red` 在实际生产HTTP写入/native读取成功后，dirty断言失败。`rs03c-wiring-red` 的4项中，HTTP已绿，深路径清除后仍Present、清除后旧capture仍Observed、真实隐藏表单HTTP200后缺WebViewReturn事件分别取得有效红。`rs03c-wiring-green` 同4项真实ART通过（48秒），但后续callback/调度修复不能只复用这组结果。
+- 独立审查收紧了未settled删除/超时的pending、后台普通保存和删除的Main提交次序、HTTP来源limited标签、远端apply/recover只失效不dirty，以及明确删除只在本次操作仍有效且native读回缺席后成立。声明和事件有界，溢出要求重采；账号仍Unknown，观察代次不是认证成功epoch或原生CAS。
+- **RS-03C仍未勾选**：独立WebViewScreen／多窗口宿主观察尚须补齐，注册/事件环及最终平台覆盖仍需focused契约；Activity与CF路径不能代替全部宿主证据。正式消费者仍Unsupported，RS-03D和其余任务继续保留。本批未运行完整模块/全量或正式候选。
+- 最后功能复验 `rs03c-closeout` 通过（50秒）：真实观察5项ART、实际app profile13项，均无失败/错误/跳过。ABI5在此前 `rs03c-final-focused` 中通过；该组合命令的ART新增用例因无Looper线程调用全局清除而失败，修正为真实Main调用后由closeout补验。不能把前一组合误报全绿。主代理独立读取原日志、XML失败位置、生产回调/调度和本轮产物身份记录。
+- **本批保留未提交草稿**：定向格式检查持续报 `AndroidCookieChanges.kt` 的max-line-length，`rs03c-format-rerun` 显式重跑仍失败（07:18:58 UTC）；不能以缓存猜测代替通过。待处理内容是格式定位、确认最后源码与已有功能证据关系，再补必要的受影响验证和提交。既有HEAD保持 `f9b64546d5`，未推送。60分钟预算到期后等待追加批准，不继续实施。
+- 本次仪器宿主x86_64 SHA256 `77eea6b073c511cc6b310cfceb062f7d74b7b48a41f40b7affeca2f723e9f15a`，test `129d30de8d0928a2a0aeb332103acf2a3d7b15291bc35212dd361b6932e236d5`；两包同既有debug证书，dev身份/target36已核验，UTP已自动卸载本次dev/test。详情 `.gradle-coordinator/rs03c-identity.json`；它们不是用户候选或最终源码交付包。
+
+- 用户随后批准追加45分钟（北京时间15:30–16:15）。共享ScreenContent/ScreenModel已补生产接线，新增有效红包括父页Ready后预期Busy却Observed、ScreenModel深路径明确删除失败、坏scope注册、历史删除proof丢失、实际native destroy失败仍释放观察，以及Main等待后台裸Jar保存时新增主线程依赖。后续保持未知客户端原native两参提交，对未知完成封闭全profile观察；受管链继续callback结算。关闭失败保留native引用和Busy，成功重试后才return；已核实历史删除proof保留在环中，当前slot仍受代次保护。
+- `rs03c-candidate-focused` 中core契约5、ABI5、profile13、C观察6和owner关闭失败1均通过，但native popup callback的Close tab后父peer恢复仍失败，因此组合命令整体FAILED。DOM触摸popup路径超时未证明原因，未计产品红或通过；native callback并非DOM手势证明。后续owner-document/owner-peer尝试尚未证明原parent重新attached且可见，DOM保活断言未执行，不能用改变判据把此项收口。
+- **追加批仍保留未提交草稿，不勾RS-03C**。下一步先读取固定 `io.github.kevinnzou:compose-webview:0.33.6` 实现，定位真实native peer归属/释放及保活恢复原因，再复验原父peer、原DOM、零重载和观察屏障；不继续猜等待时长或删验收条件。RS-03D及之后原范围保留。
+- 追加批最终收尾：未知writer独立1项ART `rs03c-unknown-writer-green` 通过（24秒），标准定向Spotless `rs03c-closeout-spotless3` 通过（14秒），diff检查通过；组合有效通过为23项JVM、8项ART，另有1项owner恢复失败，不能描述为32项全绿。主代理复审关键实现、实际终态及精确owned PID。宿主x86_64 SHA256 `197a2b53b233d7d79eca1d1a66e49f439461b604f418cb0fe08e3a3ef489e265`，两包同既有debug证书、target36/签名核验通过，仅仪器中间产物；完整身份 `.gradle-coordinator/rs03c-resume-identity.json`。本次AVD launcher73948/qemu75688已正常关闭，退出0且精确PID消失，无活跃构建；清理证据 `.gradle-coordinator/rs03c-resume-cleanup.json`。实现与测试仍未提交，等待下一批预算。
+
+
+### RS-03C — 固定依赖与成对原生归因（2026-11-17 晚间）
+
+- 当前HEAD `15328be398`，直接保留前述草稿。按新版计划先归因，未按旧顺序展开03D。基线为该HEAD的detached独立worktree；两侧使用逐字节相同的中性ART探针，SHA256 `1944a20b04c03e17d23be324530b393286a33c39a3470e7e9db04745a6b5a2f7`，同AVD/API36/x86_64、同本地父页/子页与真实native callback/transport输入，显式serial运行。完整对照为 `.gradle-coordinator/baseline-clock-v1.*`、`draft-clock-v1.*`，各34条trace，runner均正常通过。
+- 固定 `compose-webview:0.33.6` AAR SHA256 `66ecdabb9ffc403ffda73edbe28751b5f9274368a46411f0d78b57b288748505`。实际字节码显示自定义释放路径只转发onDispose，factory再调用宿主构造/复用、onCreated并绑定client/state；局部release字节码不能代表整个Compose detach协议。先前推测旧holder持续持有peer未获实证：detach回调内可见旧holder，但完成帧后parent为null；关闭子页后同一父peer挂到新holder。依赖读取过程产物在 `.gradle-coordinator/rs03c-dependency/`。
+- 两侧均保持原父peer、attached/shown=true、原DOM标记true，父/子请求各1次。草稿在子页和恢复父页阶段为Busy，根退出后才Observed(Absent)。旧探针存在未推进Compose测试帧及通过root树枚举peer的边界：曾记录child已真实attached/加载完成而枚举仍超时。纠正测试帧同步并跟踪实际transport peer后，原父页/DOM/请求要求全部成立。此结论不扩展为DOM触摸创建popup已验收，也不把旧超时直接认作产品回归；无需为该场景重写popup策略或放宽原要求。
+- 归因后的最小实现选择为退出后的失败承接：窄page-owner保存所有未真正关闭的actual peer，包括已pop但destroy失败的child；进程释放owner复用真实App既有ProcessLifecycleOwner.lifecycleScope，在Main做有界重试，持续失败保留引用/Busy，实际前台onStart只重试未释放项。全组成功后才结束visit，不依赖已取消的页面scope，不复制Cookie值。此实现已按下述真实页面退出故障红绿与独立审查收口。
+- 本轮发生设备选择错误：首次baseline的connected任务未固定serial，UTP包含实体PCE-W30；构建已CANCELLED130，精确核对并停止本任务.dev runner。实体.dev宿主为本轮新装，原.dev.test被更新，旧APK未备份；没有卸载/清数据/操作正式包。用户明确选择保持停止，仅继续模拟器。事故本地记录 `.gradle-coordinator/rs03c-device-selection-incident.json`；被取消的首轮不算完整对照。后续仅assemble，再以每条adb显式serial并核qemu/AVD运行，测试指南同步修正。
+
+- 最终实现：`AndroidCookieWebViewReleases` 由真实 App 安装既有进程 lifecycleScope，在 Main 按 peer identity 承接资源；每周期含首次最多3次，后续等待250/500ms。耗尽后保留引用和 Busy，真实 App.onStart 为未释放项开启下一有界周期。共享页面 owner 保留所有实际 peer，包括已经 pop 但释放失败的 child；全组成功后才结束 visit。Activity、共享页面及隐藏 CF 沿生产入口使用同一释放 owner。普通 stopLoading RuntimeException 不阻止 destroy，致命 Error 不被吞掉。未新增 Cookie 值存储，也未将 destroy 成功当作原生写入静止或重开冷准入的证据。
+- 有效红绿：真实根页面退出与已 pop child 的释放失败均先取得失败证据，再由生产 owner 自动恢复；真实 ActivityScenario 前后台迁移证明耗尽预算后的 App.onStart 接线，无需测试手动重调释放函数。致命 stopLoading 错误有有效失败后复验。旧非void测试初始化失败不计入产品红；原父页超时按上述夹具归因处理，不冒充已修复产品缺陷。
+- 最终定向验证：JVM为 `AndroidCookieChangesContractTest` 5、`AndroidNetworkHelperExtensionCompatibilityTest` 5、`AndroidRecoveryProfileIntegrationTest` 13；ART为 release recovery 4、native fatal/ordinary fault 2、Cookie changes/HTTP guard 13、parent owner 1、unknown writer 1、Activity cold guard 1、隐藏 CF cold guard 1。合计23项JVM＋23项ART，零失败/错误/跳过；这是分进程的有效组合，不是全模块或全量。最后一次组合中 guard 的未知 writer 负例有意永久封闭 profile 观察，随后 owner 正例收到 NeedsAdapter；失败原日志保留，owner 与观察契约分别在新进程通过，不增加测试 reset。
+- 最终证据：`.gradle-coordinator/rs03c-final-validation.json` 汇总及其引用的原始runner日志；`rs03c-final-unit-xml/`、`rs03c-final-focused-build.json`、`rs03c-final-format.json`；主代理独立核对原始终态/执行数、关键实现及产物hash，未实施相关production。定向Spotless和 `git diff --check` 通过。Debug宿主SHA256 `b4e352f392e442312ab7865260cc2492d0654a9396c500f8d1045d6a2c308960`，test SHA256 `e014a01f3171a7b7df0b20ca76c8079474b8fb0cbdbeff43630f3d34652478f7`；身份/签名见 `rs03c-final-identity.json`。仅为专项仪器测试中间产物，不是用户候选、正式版本或Release/R8证据。
+- 收尾：本轮 emulator-5560 / `mihon-api36-task20` 已正常退出，launcher 91192及qemu 72484退出码0，serial消失，无活跃协调器；见 `rs03c-final-cleanup.json`。实体按用户选择保持停止，之后未再操作。诊断探针已移出生产测试目录，归因日志保留为忽略的过程产物。重型构建保持串行，未执行完整模块/全量或正式发布。
+- 提交内聚性：20个文件覆盖同一个本机观察及网页资源生命周期契约，production、真实接线/故障回归、内部边界说明必须一起审查与交付；超过8文件/400行不拆成无法独立验收的状态提交。本批仅复用1名实施代理，主代理独立审查；自12:41 UTC恢复至最终测试/进程收尾约75分钟，文档与提交另计，仍在本批2小时上限内。下一项03E须单独核定活动预算，不用本批机动自动展开；03D及完整RS-03均未完成。

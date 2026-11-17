@@ -4,10 +4,18 @@ import android.webkit.CookieManager
 import androidx.webkit.CookieManagerCompat
 import androidx.webkit.WebViewFeature
 import eu.kanade.tachiyomi.util.system.WebViewUtil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import java.util.UUID
+import kotlin.coroutines.resume
 
 class AndroidCookieJar : CookieJar {
 
@@ -109,11 +117,105 @@ class AndroidCookieJar : CookieJar {
     fun remove(url: HttpUrl, cookieNames: List<String>? = null, maxAge: Int = -1): Int {
         return AndroidCookieSessions.access(unknown = true) {
             AndroidCookieSessions.markUnsafe()
-            removeNative(url, cookieNames, maxAge)
+            val op = AndroidCookieChanges.start(url.host, AndroidCookieChangeOrigin.HostClear, limited = true)
+            if (!AndroidCookieSessions.hasManagedBinding() && android.os.Looper.myLooper() == null) {
+                try {
+                    return@access removeNative(url, cookieNames, maxAge, null)
+                } finally {
+                    AndroidCookieChanges.unsettled(op)
+                }
+            }
+            val pending = PendingClear(op)
+            try {
+                removeNative(url, cookieNames, maxAge, pending)
+            } finally {
+                pending.done()
+            }
         }
     }
 
-    private fun removeNative(url: HttpUrl, cookieNames: List<String>?, maxAge: Int): Int {
+    /** User-host clear: preserve the URL clear, then precisely clear only registered, verified auth keys. */
+    suspend fun clearObserved(url: HttpUrl): Int {
+        val caller = currentCoroutineContext()
+        return withContext(NonCancellable) {
+            withContext(Dispatchers.IO) {
+                caller.ensureActive()
+                val op = AndroidCookieSessions.access {
+                    AndroidCookieSessions.markUnsafe()
+                    AndroidCookieChanges.start(url.host, AndroidCookieChangeOrigin.HostClear)
+                }
+                val pending = PendingClear(op)
+                val verified = pending.verified
+                try {
+                    val known = AndroidCookieChanges.declarations(url.host).filter {
+                        AndroidCookieChanges.present(it, this@AndroidCookieJar)
+                    }
+                    val count = withContext(Dispatchers.Main.immediate) {
+                        if (!AndroidCookieChanges.current(op)) throw java.io.IOException("Cookie clear was superseded")
+                        removeNative(url, null, -1, pending)
+                    }
+                    for (watch in known) {
+                        val target = HttpUrl.Builder().scheme(
+                            "https",
+                        ).host(watch.key.canonicalDomain).encodedPath(watch.key.path).build()
+                        val applied = withTimeout(10_000) {
+                            withContext(Dispatchers.Main.immediate) {
+                                if (!AndroidCookieChanges.current(op)) return@withContext false
+                                suspendCancellableCoroutine { continuation ->
+                                    val native = manager
+                                    if (native == null) {
+                                        continuation.resume(false)
+                                    } else {
+                                        pending.add()
+                                        try {
+                                            native.setCookie(
+                                                target.toString(),
+                                                "${watch.key.name}=; Path=${watch.key.path}; Max-Age=0",
+                                            ) {
+                                                try {
+                                                    if (continuation.isActive) continuation.resume(it)
+                                                } finally {
+                                                    pending.done()
+                                                }
+                                            }
+                                        } catch (failure: RuntimeException) {
+                                            pending.done()
+                                            throw failure
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (applied && AndroidCookieChanges.current(op) &&
+                            AndroidCookieChanges.absent(watch, this@AndroidCookieJar) &&
+                            AndroidCookieChanges.current(op)
+                        ) {
+                            verified.add(watch.identity)
+                        }
+                    }
+                    if (known.any { it.identity !in verified }) {
+                        throw java.io.IOException("Declared Cookie deletion was not verified")
+                    }
+                    count
+                } finally {
+                    pending.done()
+                }
+            }
+        }
+    }
+
+    private class PendingClear(val op: AndroidCookieMutation) {
+        private val remaining = java.util.concurrent.atomic.AtomicInteger(1)
+        val verified: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        fun add() {
+            remaining.incrementAndGet()
+        }
+        fun done() {
+            if (remaining.decrementAndGet() == 0) AndroidCookieChanges.complete(op, verified)
+        }
+    }
+
+    private fun removeNative(url: HttpUrl, cookieNames: List<String>?, maxAge: Int, pending: PendingClear?): Int {
         val urlString = url.toString()
         val cookies = manager?.getCookie(urlString) ?: return 0
 
@@ -128,14 +230,63 @@ class AndroidCookieJar : CookieJar {
         return cookies.split(";")
             .map { it.substringBefore("=") }
             .filterNames()
-            .onEach { manager?.setCookie(urlString, "$it=;Max-Age=$maxAge") }
+            .onEach { name ->
+                val native = manager ?: return@onEach
+                if (pending == null) {
+                    native.setCookie(urlString, "$name=;Max-Age=$maxAge")
+                    return@onEach
+                }
+                pending.add()
+                val submitted = java.util.concurrent.CountDownLatch(1)
+                val write = Runnable {
+                    try {
+                        native.setCookie(urlString, "$name=;Max-Age=$maxAge") { pending.done() }
+                    } catch (
+                        _: RuntimeException,
+                    ) {
+                        pending.done()
+                    } finally {
+                        submitted.countDown()
+                    }
+                }
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    write.run()
+                } else {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post(write)
+                    if (!submitted.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw java.io.IOException("Cookie deletion submission is pending")
+                    }
+                }
+            }
             .count()
     }
 
     fun removeAll() {
         AndroidCookieSessions.access(unknown = true) {
             AndroidCookieSessions.markUnsafe()
-            manager?.removeAllCookies {}
+            val op = AndroidCookieChanges.start(null, AndroidCookieChangeOrigin.HostClear)
+            try {
+                val known = AndroidCookieChanges.declarations().filter { AndroidCookieChanges.present(it, this) }
+                val native = manager
+                if (native == null) {
+                    AndroidCookieChanges.complete(op)
+                } else {
+                    native.removeAllCookies { removed ->
+                        val deleted = if (removed && AndroidCookieChanges.current(op)) {
+                            known.filter {
+                                runCatching { AndroidCookieChanges.absent(it, this) }.getOrDefault(false) &&
+                                    AndroidCookieChanges.current(op)
+                            }.mapTo(mutableSetOf()) { it.identity }
+                        } else {
+                            emptySet()
+                        }
+                        AndroidCookieChanges.complete(op, deleted)
+                    }
+                }
+            } catch (failure: Exception) {
+                AndroidCookieChanges.complete(op)
+                throw failure
+            }
         }
     }
 

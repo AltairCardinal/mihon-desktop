@@ -33,7 +33,7 @@ class WebViewScreen(
             onUrlChange = { assistUrl = it },
             onShare = { screenModel.shareWebpage(context, it) },
             onOpenInBrowser = { screenModel.openInBrowser(context, it) },
-            onClearCookies = screenModel::clearCookies,
+            onClearCookies = { screenModel.clearCookies(context, it) },
         )
     }
 }

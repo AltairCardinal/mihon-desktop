@@ -1,5 +1,6 @@
 package eu.kanade.presentation.webview
 
+import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.os.Message
@@ -20,6 +21,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -46,10 +48,13 @@ import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.WarningBanner
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.network.AndroidCookieChanges
+import eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases
 import eu.kanade.tachiyomi.util.system.getHtml
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
@@ -75,6 +80,7 @@ fun WebViewScreenContent(
     onClearCookies: (String) -> Unit,
     headers: Map<String, String> = emptyMap(),
     onUrlChange: (String) -> Unit = {},
+    nativeWebViewFactory: (Context) -> WebView = { WebView(it) },
 ) {
     if (!eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) {
         WarningBanner(textRes = MR.strings.source_session_recovery_pending)
@@ -89,6 +95,16 @@ fun WebViewScreenContent(
                 WebViewNavigator(coroutineScope),
             ),
         )
+    }
+
+    val ownerDisposing = remember { booleanArrayOf(false) }
+    val cookieVisit = remember { AndroidCookieChanges.openWebView(url.toHttpUrlOrNull()) }
+    val pageOwner = remember(cookieVisit) { CookieWebViewPageOwner(cookieVisit) }
+    DisposableEffect(pageOwner) {
+        onDispose {
+            ownerDisposing[0] = true
+            pageOwner.finish()
+        }
     }
 
     val currentWindow = windowStack.lastItemOrNull!!
@@ -106,6 +122,7 @@ fun WebViewScreenContent(
                 super.onPageStarted(view, url, favicon)
                 url?.let {
                     currentUrl = it
+                    it.toHttpUrlOrNull()?.let { target -> AndroidCookieChanges.webViewNavigation(cookieVisit, target) }
                     onUrlChange(it)
                 }
             }
@@ -126,6 +143,7 @@ fun WebViewScreenContent(
                 super.doUpdateVisitedHistory(view, url, isReload)
                 url?.let {
                     currentUrl = it
+                    it.toHttpUrlOrNull()?.let { target -> AndroidCookieChanges.webViewNavigation(cookieVisit, target) }
                     onUrlChange(it)
                 }
             }
@@ -311,12 +329,13 @@ fun WebViewScreenContent(
                         webView.settings.userAgentString = it
                     }
                 },
-                onDispose = { webView ->
-                    val window = windowStack.items.find { it.webView == webView }
+                onDispose = dispose@{ webView ->
+                    if (ownerDisposing[0]) return@dispose
+                    val window = windowStack.items.find { it.webView === webView }
                     if (window == null) {
                         // If we couldn't find any window on the stack that owns this WebView, it means that we can
                         // safely dispose of it because the window containing it has been closed.
-                        webView.destroy()
+                        pageOwner.release(webView)
                     } else {
                         // The composable is being disposed but the WebView object is not.
                         // When the WebView element is recomposed, we will want the WebView to resume from its state
@@ -327,15 +346,50 @@ fun WebViewScreenContent(
                 client = webClient,
                 chromeClient = webChromeClient,
                 factory = { context ->
-                    currentWindow.webView
-                        ?: WebView(context).also { webView ->
-                            currentWindow.webView = webView
-                            currentWindow.popupMessage?.let {
-                                initializePopup(webView, it)
+                    (
+                        currentWindow.webView
+                            ?: nativeWebViewFactory(context).also { webView ->
+                                currentWindow.webView = webView
+                                currentWindow.popupMessage?.let {
+                                    initializePopup(webView, it)
+                                }
                             }
-                        }
+                        ).also { pageOwner.register(currentWindow, it) }
                 },
             )
+        }
+    }
+}
+
+/** One composition owns every actual peer, including a popped child whose release failed. */
+private class CookieWebViewPageOwner(private val visit: eu.kanade.tachiyomi.network.AndroidCookieVisit) {
+    private val peers = java.util.IdentityHashMap<WebView, WebViewWindow>()
+    private var finished = false
+    private var returned = false
+
+    fun register(window: WebViewWindow, peer: WebView) {
+        peers[peer] = window
+    }
+
+    fun release(peer: WebView) {
+        val window = peers[peer] ?: return
+        AndroidCookieWebViewReleases.release(peer) {
+            peers.remove(peer)
+            if (window.webView === peer) window.webView = null
+            returnWhenClosed()
+        }
+    }
+
+    fun finish() {
+        finished = true
+        peers.keys.toList().forEach(::release)
+        returnWhenClosed()
+    }
+
+    private fun returnWhenClosed() {
+        if (finished && peers.isEmpty() && !returned) {
+            returned = true
+            AndroidCookieChanges.returnFromWebView(visit)
         }
     }
 }

@@ -256,21 +256,39 @@ APK 继续走 `scripts/build-android.py debug` 或已有候选的 `verify` / `in
 
 ### Android 图源系统 Cookie 属性契约
 
-`AndroidSessionCookieInstrumentationTest` 在隔离模拟器中使用真实系统CookieManager/WebView及Injekt生产NetworkHelper，执行native属性/host-only、URL覆盖、分区拒绝、真实表单401→200和受管HTTP的HttpOnly/SameSite/path回写。仅使用虚构固定Cookie和本地服务器；不登录真实站点、不读取用户profile。`AndroidNativeCookieInfoTest` 单独验证严格schema解析，不代替ART契约。先按上节核对目标AVD/serial，设置 `ANDROID_SERIAL` 为该serial；本轮创建的模拟器在结束时精确关闭，不能全局清理ADB/Java进程。
+`AndroidSessionCookieInstrumentationTest` 在隔离模拟器中使用真实系统CookieManager/WebView及Injekt生产NetworkHelper，执行native属性/host-only、URL覆盖、分区拒绝、真实表单401→200和受管HTTP的HttpOnly/SameSite/path回写。仅使用虚构固定Cookie和本地服务器；不登录真实站点、不读取用户profile。`AndroidNativeCookieInfoTest` 单独验证严格schema解析，不代替ART契约。先按上节核对目标AVD/serial；本轮创建的模拟器在结束时精确关闭，不能全局清理ADB/Java进程。设备选择不能只靠终端环境继承：2026-11-17在新worktree遗漏serial后，`connectedDebugAndroidTest` 实际同时选择了模拟器和实体设备。本功能改用仅构建的Gradle任务，再对已核验的模拟器逐条 `adb -s` 安装和运行；不能把环境变量存在当作设备边界已经生效。
 
-按验证规则设置UTF-8环境后，使用协调器串行运行以下focused范围；PowerShell必须把整个 `-P` 参数放在引号内，防止被拆分：
+按验证规则设置UTF-8环境后，使用协调器串行构建和执行focused unit范围。安装前必须确认serial以 `emulator-` 开头、该serial的 `ro.kernel.qemu` 为 `1`、`emu avd name` 与本轮指定AVD一致，再核对两APK的实际ABI、hash、签名和test target；任一不符停止，不回退到默认设备。以下host/test路径必须换成该轮核验过的真实产物：
 
 ```powershell
-python scripts/gradle-coordinator.py run --key <本轮唯一key> -- .\gradlew.bat :core:common:testDebugUnitTest --tests eu.kanade.tachiyomi.network.AndroidNativeCookieInfoTest :app:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=eu.kanade.tachiyomi.network.AndroidSessionCookieInstrumentationTest' --offline --console=plain --no-parallel
+python scripts/gradle-coordinator.py run --key <本轮唯一key> -- .\gradlew.bat :core:common:testDebugUnitTest --tests eu.kanade.tachiyomi.network.AndroidNativeCookieInfoTest :app:assembleDebug :app:assembleDebugAndroidTest --offline --console=plain --no-parallel
+$cookieAdb = 'D:/Android/Sdk/platform-tools/adb.exe'
+$cookieSerial = '<本轮已核验模拟器serial>'
+& $cookieAdb -s $cookieSerial install -r -t '<已核验host APK>'
+& $cookieAdb -s $cookieSerial install -r -t '<已核验test APK>'
+& $cookieAdb -s $cookieSerial shell am instrument -w -r -e class eu.kanade.tachiyomi.network.AndroidSessionCookieInstrumentationTest app.mihon.desktop.fork.dev.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-`AndroidHttpCookieGuardInstrumentationTest` 另测生产HTTP混合Partitioned整组零写、纯cache/304、普通redirect、并发和私有/重排/替换listener边界；仅需该变化时用同一runner参数指定此类，组合运行则以逗号连接两个类名。纯识别策略由 `AndroidCookieHttpAttributesTest` / `CookieHttpAttributesTest` 分别在Android unit/JVM执行同一个共享契约，选对应 `--tests`；Desktop真实Bridge拒收补验仍使用已有定向方法，不因此运行完整模块。
+`AndroidHttpCookieGuardInstrumentationTest` 另测生产HTTP混合Partitioned整组零写、纯cache/304、普通redirect、并发和私有/重排/替换listener边界；仅需该变化时用同一显式serial的runner参数指定此类，组合运行则以逗号连接两个类名。纯识别策略由 `AndroidCookieHttpAttributesTest` / `CookieHttpAttributesTest` 分别在Android unit/JVM执行同一个共享契约，选对应 `--tests`；Desktop真实Bridge拒收补验仍使用已有定向方法，不因此运行完整模块。
 
 这是Debug仪器测试的专项中间产物，不是用户APK交付或Release/R8证明。结果须核对runner终态、执行数、失败/跳过及生产宿主身份；端口的只读/非原子边界见[实现设计§5.1](../architecture/source-browser-and-session-sync.md#51-数据契约)。
 
+### Android 本机会话变更观察
+
+`AndroidCookieChangesInstrumentationTest` 使用生产 NetworkHelper、宿主清除 handler 和真实隐藏 WebView 表单，验证 HTTP 保存后的 dirty/原生重采、网页返回及旧采集失效、深路径页面清除声明认证 key。单独运行此类，不把它同冷导入安全类合成任意排序的 suite；进程级冷准入历史保持原有不可重置语义。沿用上节隔离 AVD、dev/test 身份和收尾规则。
+
+```powershell
+# 先按上节仅构建、核验并安装，再用同一已核验serial运行。
+& $cookieAdb -s $cookieSerial shell am instrument -w -r -e class eu.kanade.tachiyomi.network.AndroidCookieChangesInstrumentationTest app.mihon.desktop.fork.dev.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+`AndroidCookieWebViewOwnerInstrumentationTest` 验证实际 native WebChromeClient callback → 子 WebView/Close tab → 父 peer 保活及关闭失败封闭；不是 DOM 手势创建 popup 的证明。Compose输入后必须用waitForIdle/waitUntil推进测试帧，再验证同peer重新attached/shown、原DOM和零重载；普通delay/runOnMain轮询不是Compose重组帧屏障。历史夹具超时的成对归因见路线图，不删原保活要求。`AndroidCookieUnknownWriterInstrumentationTest` 必须独立新进程运行：未知完成会有意使 profile 观察 NeedsAdapter，不应与普通观察用例任意混排。`AndroidHttpCookieGuardInstrumentationTest` 的未知 writer 负例也会永久封闭该进程的观察能力；不能把普通 owner/观察正例放在它之后并期待 Busy/Observed，须采用明确分组的新进程，不能为通过测试添加 reset。注册、输入冻结、事件环和历史删除事实由 core 的 `AndroidCookieChangesContractTest` 定向验证。结果只证明声明 key 的本机操作观察与有限 native 读取，不证明跨 URL 原子快照、账号认证、远端传输或热导入。明确删除必须检查实际 native 完成及读回；401、过期与未知缺席分别保留原有事实，不按空集合生成整组撤销。修改 callback/调度时，另选既有 ABI/profile 与真实 HTTP 受影响用例，避免用观察能力替换本地保存兼容性。
+
+`AndroidCookieReleaseRecoveryInstrumentationTest` 的4项 ART 覆盖真实 composition 根退出、已 pop child 释放失败、每周期3次耗尽，以及真实 ActivityScenario 前后台切换触发 App.onStart 恢复。必须先等实际 ProcessLifecycleOwner 进入 CREATED，再恢复 RESUMED；测试手动调用 retryPending 或再次调用清理函数不能代替此接线证据。`AndroidCookieReleaseFatalInstrumentationTest` 的2项覆盖 stopLoading 致命错误传播与普通 RuntimeException 仍 destroy/完成只交付一次。仍按上述已核验模拟器serial及独立进程方式运行对应完整类名。
+
 ### Android Cookie 冷导入与跨进程恢复
 
-`AndroidCookieImportInstrumentationTest` 验证生产DI端口→真实系统CookieManager→同一HTTP客户端401到200。`AndroidCookieImportSafetyInstrumentationTest` 的方法须分别在新的真实App进程运行，不能当作一个可任意排序的普通suite：everCreated/未知调用历史有意不可reset。仍使用已核对的隔离AVD和dev/test包，先以协调器构建Debug宿主/测试APK，按实际ABI选择宿主并核对hash、签名与test target；仅做instrumentation专项，不交付这些APK。运行一个方法前可对本轮dev包精确 `am force-stop`，随后用 `am instrument -w -r -e class <类>#<方法> <testPackage>/androidx.test.runner.AndroidJUnitRunner`，核对实际runner结果而非只看adb退出码。
+`AndroidCookieImportInstrumentationTest` 验证生产DI端口→真实系统CookieManager→同一HTTP客户端401到200。`AndroidCookieImportSafetyInstrumentationTest` 的方法须分别在新的真实App进程运行，不能当作一个可任意排序的普通suite：everCreated/未知调用历史有意不可reset。仍使用已核对的隔离AVD和dev/test包，先以协调器构建Debug宿主/测试APK，按实际ABI选择宿主并核对hash、签名与test target；仅做instrumentation专项，不交付这些APK。运行一个方法前可对本轮dev包精确 `am force-stop`，随后用 `adb -s <已核验模拟器serial> shell am instrument -w -r -e class <类>#<方法> <testPackage>/androidx.test.runner.AndroidJUnitRunner`，核对实际runner结果而非只看adb退出码。
 
 重启对必须保留app data：先单独运行 `prepareRealProcessCrashCheckpoint`，等待真实encrypted Prepared、零半组读取/异步onFailure、UI pending反馈和非空密文记录检查后，它发送 `rs03_checkpoint=prepared` 与旧PID并主动结束自身进程。该阶段预期runner中断，不能误计为正常测试绿，也不能缺少checkpoint标记就忽略任意崩溃。核对旧PID已结束，再在未卸载/清数据的同包上运行 `verifyRealProcessStartupRecovery`，要求新PID、startup恢复旧权威、pending清除及实际HTTP结果；`Restored`/`NothingPending`不等于原导入Applied。此checkpoint在首次native patch写入前，不能单凭它宣称覆盖所有半写崩溃点；多key原生补偿由独立ART用例证明。
 

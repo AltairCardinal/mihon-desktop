@@ -174,32 +174,54 @@ object AndroidCookieSessions {
     internal fun nativeSettled() = synchronized(lock) { nativePending == 0 }
     internal fun markUnsafe() = synchronized(lock) { unsafe = true }
 
+    internal fun hasManagedBinding(): Boolean = bound.get() != null && engine != null
+
     internal fun save(manager: CookieManager, url: HttpUrl, cookies: List<Cookie>) = access(unknown = true) {
         markUnsafe()
-        if (bound.get() == null || engine == null) {
-            cookies.forEach { manager.setCookie(url.toString(), it.toString()) }
-        } else {
+        if (cookies.isEmpty()) return@access
+        val change = AndroidCookieChanges.start(
+            url.host,
+            AndroidCookieChangeOrigin.JarWrite,
+            limited = true,
+        )
+        if (!hasManagedBinding()) {
+            try {
+                cookies.forEach { manager.setCookie(url.toString(), it.toString()) }
+            } finally {
+                AndroidCookieChanges.unsettled(change)
+            }
+            return@access
+        }
+        run {
+            val submitted = CountDownLatch(1)
             val done = CountDownLatch(cookies.size)
+            val remaining = java.util.concurrent.atomic.AtomicInteger(cookies.size)
             cookies.forEach { nativeStart() }
             val write = Runnable {
                 cookies.forEach { cookie ->
                     try {
                         manager.setCookie(url.toString(), cookie.toString()) {
                             nativeEnd()
+                            if (remaining.decrementAndGet() == 0) AndroidCookieChanges.complete(change)
                             done.countDown()
                         }
                     } catch (_: RuntimeException) {
                         synchronized(lock) { unsafe = true }
                         nativeEnd()
+                        if (remaining.decrementAndGet() == 0) AndroidCookieChanges.complete(change)
                         done.countDown()
                     }
                 }
+                submitted.countDown()
             }
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 write.run()
             } else {
                 Handler(Looper.getMainLooper()).post(write)
-                if (!done.await(10, TimeUnit.SECONDS)) throw IOException("Cookie write completion is pending")
+                if (!submitted.await(10, TimeUnit.SECONDS)) throw IOException("Cookie write submission is pending")
+                if (bound.get() != null && engine != null && !done.await(10, TimeUnit.SECONDS)) {
+                    throw IOException("Cookie write completion is pending")
+                }
             }
         }
     }

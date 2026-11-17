@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.core.net.toUri
+import androidx.lifecycle.lifecycleScope
 import eu.kanade.presentation.webview.WebViewScreenContent
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -18,6 +19,7 @@ import eu.kanade.tachiyomi.util.system.openInBrowser
 import eu.kanade.tachiyomi.util.system.toShareIntent
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.view.setComposeContent
+import kotlinx.coroutines.launch
 import logcat.LogPriority
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import tachiyomi.core.common.util.system.logcat
@@ -31,6 +33,7 @@ class WebViewActivity : BaseActivity() {
     private val network: NetworkHelper by injectLazy()
 
     private var assistUrl: String? = null
+    private var cookieVisit: eu.kanade.tachiyomi.network.AndroidCookieVisit? = null
 
     init {
         registerSecureActivity(this)
@@ -67,6 +70,8 @@ class WebViewActivity : BaseActivity() {
             return
         }
         assistUrl = url
+        cookieVisit =
+            runCatching { eu.kanade.tachiyomi.network.AndroidCookieChanges.openWebView(url.toHttpUrl()) }.getOrNull()
 
         var headers = emptyMap<String, String>()
         (sourceManager.get(intent.extras!!.getLong(SOURCE_KEY)) as? HttpSource)?.let { source ->
@@ -83,7 +88,14 @@ class WebViewActivity : BaseActivity() {
                 initialTitle = intent.extras?.getString(TITLE_KEY),
                 url = url,
                 headers = headers,
-                onUrlChange = { assistUrl = it },
+                onUrlChange = {
+                    assistUrl = it
+                    cookieVisit?.let { visit ->
+                        runCatching {
+                            eu.kanade.tachiyomi.network.AndroidCookieChanges.webViewNavigation(visit, it.toHttpUrl())
+                        }
+                    }
+                },
                 onShare = this::shareWebpage,
                 onOpenInBrowser = this::openInBrowser,
                 onClearCookies = this::clearCookies,
@@ -97,6 +109,7 @@ class WebViewActivity : BaseActivity() {
     }
 
     override fun finish() {
+        finishCookieVisit()
         super.finish()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(
@@ -108,6 +121,16 @@ class WebViewActivity : BaseActivity() {
             @Suppress("DEPRECATION")
             overridePendingTransition(R.anim.shared_axis_x_pop_enter, R.anim.shared_axis_x_pop_exit)
         }
+    }
+
+    override fun onDestroy() {
+        finishCookieVisit()
+        super.onDestroy()
+    }
+
+    private fun finishCookieVisit() {
+        cookieVisit?.let { eu.kanade.tachiyomi.network.AndroidCookieChanges.returnFromWebView(it) }
+        cookieVisit = null
     }
 
     private fun shareWebpage(url: String) {
@@ -123,8 +146,14 @@ class WebViewActivity : BaseActivity() {
     }
 
     private fun clearCookies(url: String) {
-        val cleared = network.cookieJar.remove(url.toHttpUrl())
-        logcat { "Cleared $cleared cookies for: $url" }
+        lifecycleScope.launch {
+            try {
+                val cleared = clearSourceBrowserCookies(network, url.toHttpUrl())
+                logcat { "Cleared $cleared website cookies" }
+            } catch (_: Exception) {
+                toast(MR.strings.cache_delete_error, Toast.LENGTH_LONG)
+            }
+        }
     }
 
     companion object {
@@ -142,3 +171,8 @@ class WebViewActivity : BaseActivity() {
         }
     }
 }
+
+internal suspend fun clearSourceBrowserCookies(
+    network: NetworkHelper,
+    url: okhttp3.HttpUrl,
+): Int = network.cookieJar.clearObserved(url)

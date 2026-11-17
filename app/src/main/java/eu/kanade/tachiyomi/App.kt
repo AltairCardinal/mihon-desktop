@@ -153,6 +153,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         )
 
         val scope = ProcessLifecycleOwner.get().lifecycleScope
+        eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases.install(scope)
         tachiyomi.core.common.feedback.DiagnosticEvents.install(
             Injekt.get<tachiyomi.core.common.feedback.DiagnosticStore>(),
         )
@@ -273,6 +274,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     }
 
     override fun onStart(owner: LifecycleOwner) {
+        eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases.retryPending()
         SecureActivityDelegate.onApplicationStart()
         owner.lifecycleScope.launch { Injekt.get<InstalledAppsPermissionController>().refresh() }
         if (syncForegroundResume?.isActive != true) {

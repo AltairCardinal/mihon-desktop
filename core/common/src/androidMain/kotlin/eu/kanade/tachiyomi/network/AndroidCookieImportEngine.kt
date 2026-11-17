@@ -66,6 +66,7 @@ internal class AndroidCookieImportEngine(private val journal: AndroidCookieJourn
             }
             caller.ensureActive()
             gate.claim()?.let { return@owned it }
+            AndroidCookieChanges.authorityBoundary()
             var pending: String? = null
             try {
                 val old = read(keys) ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
@@ -117,6 +118,7 @@ internal class AndroidCookieImportEngine(private val journal: AndroidCookieJourn
             }
         }
         gate.claim(recovery = true)?.let { return@owned it }
+        AndroidCookieChanges.authorityBoundary()
         try {
             val raw = journal.read() ?: return@owned gate.repair()
             if (raw.toByteArray().size > MAX_PENDING_BYTES) return@owned gate.repair()

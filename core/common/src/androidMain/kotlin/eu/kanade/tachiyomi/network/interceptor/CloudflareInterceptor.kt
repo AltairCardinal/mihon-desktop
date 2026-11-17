@@ -9,6 +9,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import eu.kanade.tachiyomi.network.AndroidCookieJar
+import eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases
 import eu.kanade.tachiyomi.util.system.isOutdated
 import eu.kanade.tachiyomi.util.system.toast
 import okhttp3.Cookie
@@ -72,6 +73,7 @@ class CloudflareInterceptor(
     @SuppressLint("SetJavaScriptEnabled")
     private fun resolveWithWebView(originalRequest: Request, oldCookie: Cookie?) {
         if (!eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) throw CloudflareBypassException()
+        val cookieVisit = eu.kanade.tachiyomi.network.AndroidCookieChanges.openWebView(originalRequest.url)
         // We need to lock this thread until the WebView finds the challenge solution url, because
         // OkHttp doesn't support asynchronous interceptors.
         val latch = CountDownLatch(1)
@@ -86,57 +88,69 @@ class CloudflareInterceptor(
         val headers = parseHeaders(originalRequest.headers)
 
         executor.execute {
-            webview = createWebView(originalRequest)
+            try {
+                webview = createWebView(originalRequest)
 
-            webview.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String) {
-                    fun isCloudFlareBypassed(): Boolean {
-                        return cookieManager.get(origRequestUrl.toHttpUrl())
-                            .firstOrNull { it.name == "cf_clearance" }
-                            .let { it != null && it != oldCookie }
-                    }
+                webview.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        fun isCloudFlareBypassed(): Boolean {
+                            return cookieManager.get(origRequestUrl.toHttpUrl())
+                                .firstOrNull { it.name == "cf_clearance" }
+                                .let { it != null && it != oldCookie }
+                        }
 
-                    if (isCloudFlareBypassed()) {
-                        cloudflareBypassed = true
-                        latch.countDown()
-                    }
+                        if (isCloudFlareBypassed()) {
+                            cloudflareBypassed = true
+                            latch.countDown()
+                        }
 
-                    if (url == origRequestUrl && !challengeFound) {
-                        // The first request didn't return the challenge, abort.
-                        latch.countDown()
-                    }
-                }
-
-                override fun onReceivedHttpError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    errorResponse: WebResourceResponse?,
-                ) {
-                    if (request?.isForMainFrame == true) {
-                        if (errorResponse?.statusCode in ERROR_CODES) {
-                            // Found the Cloudflare challenge page.
-                            challengeFound = true
-                        } else {
-                            // Unlock thread, the challenge wasn't found.
+                        if (url == origRequestUrl && !challengeFound) {
+                            // The first request didn't return the challenge, abort.
                             latch.countDown()
                         }
                     }
-                }
-            }
 
-            webview.loadUrl(origRequestUrl, headers)
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?,
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            if (errorResponse?.statusCode in ERROR_CODES) {
+                                // Found the Cloudflare challenge page.
+                                challengeFound = true
+                            } else {
+                                // Unlock thread, the challenge wasn't found.
+                                latch.countDown()
+                            }
+                        }
+                    }
+                }
+
+                webview.loadUrl(origRequestUrl, headers)
+            } catch (_: RuntimeException) {
+                latch.countDown()
+            }
         }
 
-        latch.awaitFor30Seconds()
-
-        executor.execute {
-            if (!cloudflareBypassed) {
-                isWebViewOutdated = webview?.isOutdated() == true
-            }
-
-            webview?.run {
-                stopLoading()
-                destroy()
+        try {
+            latch.awaitFor30Seconds()
+        } finally {
+            executor.execute {
+                try {
+                    if (!cloudflareBypassed) isWebViewOutdated = webview?.isOutdated() == true
+                } catch (_: RuntimeException) {
+                    // Capability probing must not prevent native owner cleanup.
+                } finally {
+                    val owned = webview
+                    if (owned == null) {
+                        eu.kanade.tachiyomi.network.AndroidCookieChanges.returnFromWebView(cookieVisit)
+                    } else {
+                        AndroidCookieWebViewReleases.release(owned) {
+                            eu.kanade.tachiyomi.network.AndroidCookieChanges.returnFromWebView(cookieVisit)
+                        }
+                    }
+                }
             }
         }
 
