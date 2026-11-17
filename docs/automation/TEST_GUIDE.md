@@ -268,6 +268,14 @@ python scripts/gradle-coordinator.py run --key <本轮唯一key> -- .\gradlew.ba
 
 这是Debug仪器测试的专项中间产物，不是用户APK交付或Release/R8证明。结果须核对runner终态、执行数、失败/跳过及生产宿主身份；端口的只读/非原子边界见[实现设计§5.1](../architecture/source-browser-and-session-sync.md#51-数据契约)。
 
+### Android Cookie 冷导入与跨进程恢复
+
+`AndroidCookieImportInstrumentationTest` 验证生产DI端口→真实系统CookieManager→同一HTTP客户端401到200。`AndroidCookieImportSafetyInstrumentationTest` 的方法须分别在新的真实App进程运行，不能当作一个可任意排序的普通suite：everCreated/未知调用历史有意不可reset。仍使用已核对的隔离AVD和dev/test包，先以协调器构建Debug宿主/测试APK，按实际ABI选择宿主并核对hash、签名与test target；仅做instrumentation专项，不交付这些APK。运行一个方法前可对本轮dev包精确 `am force-stop`，随后用 `am instrument -w -r -e class <类>#<方法> <testPackage>/androidx.test.runner.AndroidJUnitRunner`，核对实际runner结果而非只看adb退出码。
+
+重启对必须保留app data：先单独运行 `prepareRealProcessCrashCheckpoint`，等待真实encrypted Prepared、零半组读取/异步onFailure、UI pending反馈和非空密文记录检查后，它发送 `rs03_checkpoint=prepared` 与旧PID并主动结束自身进程。该阶段预期runner中断，不能误计为正常测试绿，也不能缺少checkpoint标记就忽略任意崩溃。核对旧PID已结束，再在未卸载/清数据的同包上运行 `verifyRealProcessStartupRecovery`，要求新PID、startup恢复旧权威、pending清除及实际HTTP结果；`Restored`/`NothingPending`不等于原导入Applied。此checkpoint在首次native patch写入前，不能单凭它宣称覆盖所有半写崩溃点；多key原生补偿由独立ART用例证明。
+
+原始输出、所装宿主及test APK hash、阶段PID和有界证据保存在本轮 `.gradle-coordinator/`。测试结束仅清理本轮安装的dev/test包和自启模拟器；保留其他包和实例。格式检查只限定本批文件，原有兼容性/HTTP用例按实际影响选择，不运行完整模块。
+
 ### macOS 原生与无界面验收入口
 
 Mac 原生验收使用下文统一入口 `scripts/mac-acceptance.py`。即使通过 SSH 执行，也由 LaunchServices 启动精确隔离应用，不直接执行应用包内 launcher。只读预检中的待亮屏/待目标核对属于统一入口的后续动作，不是要求用户介入的最终结论。

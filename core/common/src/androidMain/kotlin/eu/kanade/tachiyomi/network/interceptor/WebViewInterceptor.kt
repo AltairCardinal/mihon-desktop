@@ -81,6 +81,7 @@ abstract class WebViewInterceptor(
     }
 
     fun createWebView(request: Request): WebView {
+        check(eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) { "Cookie recovery is pending" }
         return WebView(context).apply {
             setDefaultSettings()
             // Avoid sending empty User-Agent, Chromium WebView will reset to default if empty

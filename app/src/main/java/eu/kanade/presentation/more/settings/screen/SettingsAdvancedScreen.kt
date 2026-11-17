@@ -210,15 +210,22 @@ object SettingsAdvancedScreen : SearchableSettings {
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_clear_cookies),
                     onClick = {
-                        networkHelper.cookieJar.removeAll()
-                        context.toast(MR.strings.cookies_cleared)
+                        clearWebsiteCookiesForSettings(
+                            networkHelper,
+                            onCleared = { context.toast(MR.strings.cookies_cleared) },
+                            onPending = { context.toast(MR.strings.source_session_recovery_pending) },
+                        )
                     },
                 ),
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_clear_webview_data),
-                    onClick = {
+                    onClick = clearWebView@{
                         try {
                             check(eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible)
+                            if (!eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) {
+                                context.toast(MR.strings.source_session_recovery_pending)
+                                return@clearWebView
+                            }
                             WebView(context).run {
                                 setDefaultSettings()
                                 clearCache(true)
@@ -450,4 +457,19 @@ object SettingsAdvancedScreen : SearchableSettings {
             ),
         )
     }
+}
+
+/** The preference's real action; pending recovery is feedback, never an uncaught click exception. */
+internal fun clearWebsiteCookiesForSettings(
+    network: eu.kanade.tachiyomi.network.NetworkHelper,
+    onCleared: () -> Unit,
+    onPending: () -> Unit,
+) {
+    try {
+        network.cookieJar.removeAll()
+    } catch (_: java.io.IOException) {
+        onPending()
+        return
+    }
+    onCleared()
 }

@@ -1,0 +1,206 @@
+package eu.kanade.tachiyomi.network
+
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
+import okhttp3.Call
+import okhttp3.Cookie
+import okhttp3.HttpUrl
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+interface AndroidCookieJournal {
+    fun read(): String?
+    fun compareAndSet(expected: String?, value: String?): Boolean
+}
+
+enum class AndroidCookieSessionStatus { Initializing, Ready, Applying, RepairRequired }
+enum class AndroidCookieImportResult {
+    Applied,
+    Restored,
+    NothingPending,
+    Busy,
+    NeedsRestart,
+    NeedsAdapter,
+    BudgetExceeded,
+    Conflict,
+    RepairRequired,
+    StorageFailure,
+    NativeFailure,
+}
+
+/** Process/profile native authority guard. No constructor/reset can clear its history. */
+object AndroidCookieSessions {
+    private val lock = Any()
+    private var phase = AndroidCookieSessionStatus.Ready
+
+    @Volatile private var engine: AndroidCookieImportEngine? = null
+    private var everCreated = false
+    private var unsafe = false
+    private var readers = 0
+    private var nativePending = 0
+    private val calls = mutableSetOf<Call>()
+    private val denied = mutableSetOf<Call>()
+    private class Binding(val call: Call, var loads: Int = 0, var proof: Boolean = false)
+    private val bound = ThreadLocal<Binding?>()
+    val status get() = synchronized(lock) { phase }
+
+    /** The real Application closes access before importing lazy business DI. Plain ABI users stay local-only. */
+    fun beginInitialization() = synchronized(lock) {
+        check(engine == null) { "Cookie recovery owner is already initialized" }
+        phase = AndroidCookieSessionStatus.Initializing
+    }
+
+    fun initialize(journal: AndroidCookieJournal) {
+        val owner = synchronized(lock) {
+            check(engine == null) { "Cookie recovery owner is already initialized" }
+            AndroidCookieImportEngine(journal).also { engine = it }
+        }
+        owner.initialize()
+    }
+
+    fun allowWebView(): Boolean = synchronized(lock) {
+        if (phase != AndroidCookieSessionStatus.Ready ||
+            !eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible
+        ) {
+            false
+        } else {
+            everCreated = true
+            true
+        }
+    }
+
+    suspend fun applyPatch(
+        scope: CookieScope,
+        cookies: List<SessionCookie>,
+        deletes: Set<CookieKey> = emptySet(),
+        expected: List<SessionCookie> = emptyList(),
+    ): AndroidCookieImportResult =
+        engine?.apply(scope, cookies, deletes, expected) ?: AndroidCookieImportResult.NeedsAdapter
+
+    suspend fun recover(): AndroidCookieImportResult = engine?.recover() ?: AndroidCookieImportResult.RepairRequired
+
+    internal fun callStart(call: Call) = synchronized(lock) {
+        if (phase == AndroidCookieSessionStatus.Ready) calls.add(call) else denied.add(call)
+        Unit
+    }
+    internal fun callFinished(call: Call) = synchronized(lock) {
+        calls.remove(call)
+        denied.remove(call)
+        Unit
+    }
+    internal fun <T> bind(call: Call, action: () -> T): T {
+        val previous = bound.get()
+        val frame = synchronized(lock) {
+            if (call in denied) throw IOException("Cookie recovery is pending")
+            if (call in calls) {
+                readers++
+                Binding(call)
+            } else {
+                null
+            }
+        }
+        bound.set(frame)
+        return try {
+            action()
+        } finally {
+            if (frame != null) {
+                synchronized(lock) {
+                    if (frame.loads != 1 || !frame.proof) unsafe = true
+                    readers--
+                }
+            }
+            bound.set(previous)
+        }
+    }
+
+    internal fun bridgeLoad() {
+        bound.get()?.let { it.loads++ }
+    }
+    internal fun prove(call: Call) {
+        bound.get()?.takeIf { it.call === call }?.proof = true
+    }
+
+    internal fun <T> access(unknown: Boolean = false, action: () -> T): T {
+        synchronized(lock) {
+            ready()
+            if (unknown && bound.get() == null) unsafe = true
+            readers++
+        }
+        return try {
+            action()
+        } finally {
+            synchronized(lock) { readers-- }
+        }
+    }
+
+    private fun ready() {
+        if (phase != AndroidCookieSessionStatus.Ready) throw IOException("Cookie recovery is pending")
+    }
+
+    internal fun claim(recovery: Boolean = false): AndroidCookieImportResult? = synchronized(lock) {
+        when {
+            recovery && phase == AndroidCookieSessionStatus.Ready -> AndroidCookieImportResult.NothingPending
+            recovery && phase != AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.Busy
+            !recovery && phase == AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.RepairRequired
+            !recovery && phase != AndroidCookieSessionStatus.Ready -> AndroidCookieImportResult.Busy
+            calls.isNotEmpty() || readers != 0 || nativePending != 0 -> AndroidCookieImportResult.Busy
+            !recovery && everCreated -> AndroidCookieImportResult.NeedsRestart
+            !recovery && unsafe -> AndroidCookieImportResult.NeedsAdapter
+            else -> {
+                phase = AndroidCookieSessionStatus.Applying
+                null
+            }
+        }
+    }
+
+    internal fun finish(result: AndroidCookieImportResult): AndroidCookieImportResult {
+        synchronized(lock) { phase = AndroidCookieSessionStatus.Ready }
+        return result
+    }
+    internal fun repair(): AndroidCookieImportResult {
+        synchronized(lock) { phase = AndroidCookieSessionStatus.RepairRequired }
+        return AndroidCookieImportResult.RepairRequired
+    }
+    internal fun nativeStart() = synchronized(lock) {
+        nativePending++
+        Unit
+    }
+    internal fun nativeEnd() = synchronized(lock) {
+        nativePending--
+        Unit
+    }
+    internal fun nativeSettled() = synchronized(lock) { nativePending == 0 }
+    internal fun markUnsafe() = synchronized(lock) { unsafe = true }
+
+    internal fun save(manager: CookieManager, url: HttpUrl, cookies: List<Cookie>) = access(unknown = true) {
+        markUnsafe()
+        if (bound.get() == null || engine == null) {
+            cookies.forEach { manager.setCookie(url.toString(), it.toString()) }
+        } else {
+            val done = CountDownLatch(cookies.size)
+            cookies.forEach { nativeStart() }
+            val write = Runnable {
+                cookies.forEach { cookie ->
+                    try {
+                        manager.setCookie(url.toString(), cookie.toString()) {
+                            nativeEnd()
+                            done.countDown()
+                        }
+                    } catch (_: RuntimeException) {
+                        synchronized(lock) { unsafe = true }
+                        nativeEnd()
+                        done.countDown()
+                    }
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                write.run()
+            } else {
+                Handler(Looper.getMainLooper()).post(write)
+                if (!done.await(10, TimeUnit.SECONDS)) throw IOException("Cookie write completion is pending")
+            }
+        }
+    }
+}

@@ -1,0 +1,303 @@
+package eu.kanade.tachiyomi.network
+
+import android.webkit.CookieManager
+import androidx.webkit.CookieManagerCompat
+import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.coroutines.resume
+
+internal class AndroidCookieImportEngine(private val journal: AndroidCookieJournal) {
+    private val gate = AndroidCookieSessions
+    private val limits = CookieLimits(maxCookies = 16, maxCookieBytes = 1024, maxTotalBytes = 8192)
+    private val recovery = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun initialize() {
+        recovery.launch {
+            try {
+                if (journal.read() == null) {
+                    gate.finish(AndroidCookieImportResult.Applied)
+                } else {
+                    gate.repair()
+                    recover()
+                }
+            } catch (_: Exception) {
+                gate.repair()
+            }
+        }
+    }
+
+    suspend fun apply(
+        scope: CookieScope,
+        cookies: List<SessionCookie>,
+        deletes: Set<CookieKey>,
+        expected: List<SessionCookie>,
+    ): AndroidCookieImportResult =
+        owned { caller ->
+            caller.ensureActive()
+            val keys = cookies.mapTo(linkedSetOf()) { it.key } + deletes
+            if (keys.isEmpty() || keys.size > 16) return@owned AndroidCookieImportResult.BudgetExceeded
+            for (group in listOf(cookies, expected)) {
+                val validation = runCatching {
+                    SourceSessionMerge.validate(snapshot(scope, keys, group), limits = limits)
+                }.getOrNull()
+                if (validation == CookieRejection.BudgetExceeded) return@owned AndroidCookieImportResult.BudgetExceeded
+            }
+            if (!supported(scope, keys, cookies) ||
+                !supported(scope, keys, expected)
+            ) {
+                return@owned AndroidCookieImportResult.NeedsAdapter
+            }
+            caller.ensureActive()
+            gate.claim()?.let { return@owned it }
+            var pending: String? = null
+            try {
+                val old = read(keys) ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                if (!supported(scope, keys, old)) return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                if (old.associateBy { it.key } !=
+                    expected.associateBy { it.key }
+                ) {
+                    return@owned gate.finish(AndroidCookieImportResult.Conflict)
+                }
+                val next = (old.associateBy { it.key } - deletes + cookies.associateBy { it.key }).values.toList()
+                val before = snapshot(scope, keys, old)
+                if (SourceSessionMerge.validateImport(before, before.copy(cookies = next), limits = limits) != null) {
+                    return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                }
+                val record = Pending(scope, keys, old, next)
+                val raw = Json.encodeToString(record)
+                if (raw.toByteArray().size >
+                    MAX_PENDING_BYTES
+                ) {
+                    return@owned gate.finish(AndroidCookieImportResult.BudgetExceeded)
+                }
+                pending = raw
+                if (!journal.compareAndSet(null, raw)) return@owned gate.repair()
+                if (write(record, next) &&
+                    journal.compareAndSet(raw, null)
+                ) {
+                    gate.finish(AndroidCookieImportResult.Applied)
+                } else {
+                    if (gate.nativeSettled() && write(record, old) && journal.compareAndSet(raw, null)) {
+                        gate.finish(AndroidCookieImportResult.NativeFailure)
+                    } else {
+                        gate.repair()
+                    }
+                }
+            } catch (_: Exception) {
+                if (pending == null) gate.finish(AndroidCookieImportResult.StorageFailure) else gate.repair()
+            }
+        }
+
+    suspend fun recover(): AndroidCookieImportResult = owned { caller ->
+        caller.ensureActive()
+        if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) {
+            return@owned if (gate.status ==
+                AndroidCookieSessionStatus.Ready
+            ) {
+                AndroidCookieImportResult.NeedsAdapter
+            } else {
+                gate.repair()
+            }
+        }
+        gate.claim(recovery = true)?.let { return@owned it }
+        try {
+            val raw = journal.read() ?: return@owned gate.repair()
+            if (raw.toByteArray().size > MAX_PENDING_BYTES) return@owned gate.repair()
+            val record = Json.decodeFromString<Pending>(raw)
+            if (record.version != 1 || !supported(record.scope, record.keys, record.old, expired = true) ||
+                !supported(record.scope, record.keys, record.next, expired = true)
+            ) {
+                return@owned gate.repair()
+            }
+            if (write(record, record.old) &&
+                journal.compareAndSet(raw, null)
+            ) {
+                gate.finish(AndroidCookieImportResult.Restored)
+            } else {
+                gate.repair()
+            }
+        } catch (_: Exception) {
+            gate.repair()
+        }
+    }
+
+    private fun supported(
+        scope: CookieScope,
+        keys: Set<CookieKey>,
+        cookies: List<SessionCookie>,
+        expired: Boolean = false,
+    ): Boolean =
+        runCatching { supportedNative(scope, keys, cookies, expired) }.getOrDefault(false)
+
+    private fun supportedNative(
+        scope: CookieScope,
+        keys: Set<CookieKey>,
+        cookies: List<SessionCookie>,
+        expired: Boolean,
+    ): Boolean {
+        if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible ||
+            scope.allowedHosts.any { SourceSessionMerge.canonicalCookieDomain(it) != it }
+        ) {
+            return false
+        }
+        val host = scope.allowedHosts.singleOrNull() ?: return false
+        if (':' in host) return false
+        val tail = host.substringAfterLast('.')
+        if (tail.all { it in '0'..'9' } || tail.startsWith("0x", ignoreCase = true)) {
+            val parts = host.split('.')
+            if (parts.size != 4 || parts.any { part ->
+                    part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' } ||
+                        (part.length > 1 && part.startsWith('0')) || part.toInt() !in 0..255
+                }
+            ) {
+                return false
+            }
+        }
+        if (scope.allowedHosts.size != 1 || keys.isEmpty() || keys.size > 16 || keys.any {
+                it.canonicalDomain !in scope.allowedHosts || it.partitionKey != null ||
+                    SourceSessionMerge.canonicalCookieDomain(it.canonicalDomain) != it.canonicalDomain ||
+                    it.path.length > 2048 ||
+                    !it.name.matches(Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")) ||
+                    !it.path.startsWith('/') || it.path.any { c -> c <= ' ' || c >= '\u007f' || c in ";?#\\" } ||
+                    url(it).encodedPath != it.path
+            }
+        ) {
+            return false
+        }
+        if (cookies.any {
+                !it.hostOnly || it.key !in keys || it.expiresAt == null || it.expiresAt % 1000 != 0L ||
+                    (!expired && it.expiresAt <= System.currentTimeMillis()) ||
+                    it.partitionKnowledge != CookiePartitionKnowledge.UNPARTITIONED ||
+                    it.sameSite == SessionCookieSameSite.UNKNOWN ||
+                    it.value.any { c -> c <= ' ' || c >= '\u007f' || c in "\",;\\" }
+            }
+        ) {
+            return false
+        }
+        val view = snapshot(scope, keys, cookies).copy(explicitDeletes = keys - cookies.map { it.key }.toSet())
+        return SourceSessionMerge.validate(view, limits = limits) == null
+    }
+
+    private fun snapshot(scope: CookieScope, keys: Set<CookieKey>, cookies: List<SessionCookie>) = CookieSnapshot(
+        scope,
+        0,
+        "native-patch-validation-only",
+        System.currentTimeMillis(),
+        cookies,
+        CookieCoverage.Urls(keys.mapTo(linkedSetOf(), ::url)),
+    )
+
+    private fun read(keys: Set<CookieKey>): List<SessionCookie>? {
+        if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return null
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return null
+        val found = linkedMapOf<CookieKey, SessionCookie>()
+        for (key in keys) {
+            if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return null
+            val target = url(key)
+            for (raw in CookieManagerCompat.getCookieInfo(CookieManager.getInstance(), target.toString())) {
+                val cookie = AndroidNativeCookieInfo.parse(target, raw) ?: return null
+                if (cookie.key in keys) {
+                    val previous = found.put(cookie.key, cookie)
+                    if (previous != null && previous != cookie) return null
+                }
+            }
+        }
+        return found.values.toList()
+    }
+
+    private suspend fun write(record: Pending, target: List<SessionCookie>): Boolean {
+        if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
+        val desired = target.filter { checkNotNull(it.expiresAt) > System.currentTimeMillis() }.associateBy { it.key }
+        for (key in record.keys) {
+            val cookie = desired[key]
+            val line = if (cookie == null) "${key.name}=; Path=${key.path}; Max-Age=0" else serialize(cookie)
+            val accepted = withTimeout(10_000) {
+                withContext(Dispatchers.Main.immediate) {
+                    suspendCancellableCoroutine { continuation ->
+                        if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) {
+                            continuation.resume(false)
+                            return@suspendCancellableCoroutine
+                        }
+                        gate.nativeStart()
+                        try {
+                            CookieManager.getInstance().setCookie(url(key).toString(), line) {
+                                gate.nativeEnd()
+                                if (continuation.isActive) continuation.resume(it)
+                            }
+                        } catch (_: RuntimeException) {
+                            gate.nativeEnd()
+                            if (continuation.isActive) continuation.resume(false)
+                        }
+                    }
+                }
+            }
+            if (!accepted) return false
+        }
+        if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
+        CookieManager.getInstance().flush()
+        return read(record.keys)?.associateBy { it.key } == desired
+    }
+
+    private fun serialize(cookie: SessionCookie): String = buildString {
+        append(cookie.name).append('=').append(cookie.value).append("; Path=").append(cookie.path)
+        val date = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).apply {
+            timeZone =
+                TimeZone.getTimeZone("GMT")
+        }
+        append("; Expires=").append(date.format(Date(checkNotNull(cookie.expiresAt))))
+        if (cookie.secure) append("; Secure")
+        if (cookie.httpOnly) append("; HttpOnly")
+        when (cookie.sameSite) {
+            SessionCookieSameSite.LAX -> append("; SameSite=Lax")
+            SessionCookieSameSite.STRICT -> append("; SameSite=Strict")
+            SessionCookieSameSite.NONE -> append("; SameSite=None")
+            else -> {}
+        }
+    }
+
+    private fun url(key: CookieKey): HttpUrl = HttpUrl.Builder().scheme(
+        "https",
+    ).host(key.canonicalDomain).encodedPath(key.path).build()
+
+    @Serializable
+    private data class Pending(
+        val scope: CookieScope,
+        val keys: Set<CookieKey>,
+        val old: List<SessionCookie>,
+        val next: List<SessionCookie>,
+        val version: Int = 1,
+    ) {
+        override fun toString() = "Pending(<redacted>)"
+    }
+    private suspend fun owned(
+        action: suspend (kotlin.coroutines.CoroutineContext) -> AndroidCookieImportResult,
+    ): AndroidCookieImportResult {
+        val caller = currentCoroutineContext()
+        return withContext(NonCancellable) {
+            withContext(Dispatchers.IO) {
+                caller.ensureActive()
+                action(caller)
+            }
+        }
+    }
+    private companion object {
+        const val MAX_PENDING_BYTES = 24 * 1024
+    }
+}

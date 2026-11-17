@@ -143,10 +143,14 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
         // Avoid potential crashes
         eu.kanade.tachiyomi.data.sync.AndroidRecoveryProfile.configureWebView(this, currentProcessName() ?: packageName)
+        eu.kanade.tachiyomi.network.AndroidCookieSessions.beginInitialization()
 
         Injekt.importModule(PreferenceModule(this))
         Injekt.importModule(AppModule(this))
         Injekt.importModule(DomainModule())
+        eu.kanade.tachiyomi.network.AndroidCookieSessions.initialize(
+            eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal(Injekt.get()),
+        )
 
         val scope = ProcessLifecycleOwner.get().lifecycleScope
         tachiyomi.core.common.feedback.DiagnosticEvents.install(

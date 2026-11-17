@@ -94,13 +94,23 @@ Android 优先经 `CookieManagerCompat.getCookieInfo()` 并检测 GET_COOKIE_INF
 
 先检测 `GET_COOKIE_INFO`，严格解析系统属性字符串，缺字段、陌生属性、无法表示的分区或同key读取冲突整组返回 `NeedsAdapter`，不影响既有本地网页登录。native序列化的domain无前导点代表host-only，有点代表domain Cookie，不能直接套用HTTP头的Domain语义。依据[当前实测WebView 133的查询实现](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/android_webview/browser/cookie_manager.cc)、[精确分区查找](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/net/cookies/cookie_monster.cc)和[包含nonce的key比较](https://chromium.googlesource.com/chromium/src/%2B/refs/tags/133.0.6943.137/net/cookies/cookie_partition_key.cc)，该URL查询不返回nonce分区，返回的普通分区有标志但没有完整key，须拒绝导出；无标志成员的未分区知识仅限该查询，不证明profile不存在其他分区。更新WebView/AndroidX后须复验相同ART契约。
 
-本批结果是有界系统视图，不是跨URL原子快照；revision=0和随机epoch仅标识reader生命周期，不能作为native变更版本或导入CAS凭据。导入尚不开放；后续须完成系统即时变更观察、scope应用屏障、journal/补偿、异步回调及重启恢复后，才可被正式交换端口用于应用远端会话。当前OkHttp 5.3.2的既有 `Cookie.toString()` 回写已由真实HTTP响应验证保留HttpOnly、SameSite=Strict和path，无需为此新增拦截器。当前同版本API探针证实 `Partitioned` 在既有HTTP解析/重建中不保留，故系统当前属性准确不等于原响应材料完整；本端口尚未接入交换。受管HTTP的Bridge前拒收见下一节；若后续需要更完整的属性来源接线，仍须在Bridge保存时单次消费可信exchange，不能在返回后第二次写值覆盖更新的Cookie。
+本批结果是有界系统视图，不是跨URL原子快照；revision=0和随机epoch仅标识reader生命周期，不能作为native变更版本或导入CAS凭据。正式交换尚未开放；冷生命周期的持久patch及恢复门禁见下节，其余本机变更观察和平台能力仍须完成后再接正式交换。当前OkHttp 5.3.2的既有 `Cookie.toString()` 回写已由真实HTTP响应验证保留HttpOnly、SameSite=Strict和path，无需为此新增拦截器。当前同版本API探针证实 `Partitioned` 在既有HTTP解析/重建中不保留，故系统当前属性准确不等于原响应材料完整；本端口尚未接入交换。受管HTTP的Bridge前拒收见下一节；若后续需要更完整的属性来源接线，仍须在Bridge保存时单次消费可信exchange，不能在返回后第二次写值覆盖更新的Cookie。
 
 #### RS-03 Android 受管 HTTP 的原始属性检查
 
 `NetworkHelper` 的两个生产客户端共用同一 `AndroidCookieHttpGuard`、原Jar和EventListener.Factory：首位network interceptor检查最终返回的原始Set-Cookie，cacheHit检查纯缓存及304合并头，均在Bridge保存前执行。任一属性名为Partitioned时关闭响应并抛出不含站点或材料的固定IOException，整组不写入系统CookieManager；普通响应沿既有Bridge单次保存链，不在响应返回后再次覆盖Cookie。Android与Desktop使用同一个纯属性识别策略，并分别保留平台HTTP接线验证；不将Desktop的receipt/清除事务搬入Android。
 
-来源判定限定当前OkHttp5.3.2的精确RealCall类及其公开getClient getter，核对实际Jar、首位guard与同一factory。私有Jar、重排网络拦截器、替换listener及未知调用实现离开这项受管保证，保持原有本地兼容行为；不能据此授予跨端导出能力。此处不保存Cookie值、跨Call receipt或持久taint，不证明历史已扁平化材料和所有插件自建客户端完整，也不补足native只读视图的原子版本。Android反射入口依赖现有app规则 `-dontobfuscate` 及 `-keep,allowoptimization class okhttp3.** { public protected *; }` 保留精确类名与公开getter；本批未增加保留规则，Debug实测不替代Release/R8运行证明。更新OkHttp或改动客户端构造/保留规则时必须复验真实network/redirect/cache/304与派生边界；导入及其持久门禁仍待后续任务完成。
+来源判定限定当前OkHttp5.3.2的精确RealCall类及其公开getClient getter，核对实际Jar、首位guard与同一factory。私有Jar、重排网络拦截器、替换listener及未知调用实现离开这项受管保证，保持原有本地兼容行为；不能据此授予跨端导出能力。此处不保存Cookie值、跨Call receipt或持久taint，不证明历史已扁平化材料和所有插件自建客户端完整，也不补足native只读视图的原子版本。检查对象限network/cache响应头；[OkHttp5.3.2的CookieJar契约](https://raw.githubusercontent.com/square/okhttp/parent-5.3.2/okhttp/src/commonJvmAndroid/kotlin/okhttp3/CookieJar.kt)允许trailer再次保存，[HTTP1正文结束实现](https://raw.githubusercontent.com/square/okhttp/parent-5.3.2/okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/http1/Http1ExchangeCodec.kt)会在EOF/close时直接写入这些Cookie。当前raw guard不提供trailer完整属性保证，不能据响应头检查通过授予全部回调来源知识；导入门禁必须另外覆盖这一迟到写入边界。Android反射入口依赖现有app规则 `-dontobfuscate` 及 `-keep,allowoptimization class okhttp3.** { public protected *; }` 保留精确类名与公开getter；本批未增加保留规则，Debug实测不替代Release/R8运行证明。更新OkHttp或改动客户端构造/保留规则时必须复验真实network/redirect/cache/304与派生边界；正式交换与其余导入能力仍待后续任务完成。
+
+#### RS-03 Android 冷生命周期的持久 Cookie patch
+
+`AndroidCookieSessions` 是同一进程/native profile 的唯一协调者；新建Helper/Jar、销毁网页或退出页面都不能重置其历史。真实App在lazy业务DI前执行 `beginInitialization` 关闭门禁，再以 `AndroidCookieSessionJournal` 适配既有 `AndroidSyncSecureStore`；异步读取/恢复完成后才开放。未注册App恢复owner的普通ABI调用只保持本地兼容，不因此取得导入能力。普通Cookie值仍只由系统CookieManager权威保存，pending是加密操作日志而非第二普通Jar，跟随实际Context的noBackup/profile隔离。
+
+本批只支持从未尝试创建宿主WebView的冷生命周期。Activity、ScreenContent保活窗口及popup、隐藏CF和临时WebView都必须在构造前准入；调用destroy不证明整个Cookie store静止，不能解除everCreated。曾尝试创建返回NeedsRestart；Ready期间公开Jar读取、未证明绑定的请求读取以及任意普通Jar保存/删除保持本地行为，但不可逆地使本进程后续导入NeedsAdapter。仅存在外层受管调用不能授予嵌套客户端身份；绑定帧须同时证明单次Bridge读取和对应network/cache来源，缺失或多次读取保守失效；帧本身保留预约至校验完成，并在同一锁内失效及释放，不能因空正文提前callEnd留下准入窗口。普通保存即使发生在受管Call内也不获得导入资格，后续若要放开须另以真实exchange/receipt覆盖迟到trailer等来源；此限制不改变既有本地保存内容。导入、初始化或修复期间真实Jar读取、写入、删除及新网页构造均受阻，UI给出安全反馈。完整受管Call的预约持续到callEnd/callFailed，包含未读body与trailer；未知迟到写入不能借已经结束的响应头重新获得准入。拒绝通过正常IO错误链传递，不能从EventListener提前抛错跳过异步onFailure。
+
+patch限定规范ASCII单host、host-only、非分区、expiry整秒且属性完整的持久Cookie，最多16个显式key、每组8KiB材料（单Cookie最多1KiB）及24KiB序列化pending；超限/不支持在native写入前整组拒绝。被触碰的旧或新材料为session-only时拒绝，不持久化其秘密，也不清除未触碰的本地session。只修改显式key，未知path和未列入的Cookie不作为删除依据。必须拒绝会被URL/native规范化改变身份的域或路径，包括大小写别名、numeric IPv4别名及当前未证明支持的IPv6；不能在读不到旧值后错误补偿为空组。隔离profile若既有 `WebViewUtil.storageAccessible` 为false，端口禁止任何native读写，不能绕过旧Jar的null-manager去访问默认profile；有pending则继续封闭。调用方提供expected native preimage，协调者在真实预约内重读并比较，不同即Conflict零写；这是有限key的值条件，不是将reader的revision0升级为全profile CAS或账号授权。
+
+先耐久Prepared，再在MainLooper等待逐项setCookie完成，flush并读回核验。明确失败且旧native操作已settled时补偿原组；完成新写或补偿都须核验并CAS清除同一pending，不确定则保持RepairRequired，禁止半组会话继续发出。重启恢复旧权威的结果须与原导入Applied区分。调用取消在claim前零写，claim后的有限提交收尾返回实际结果。此端口尚未接正式跨端交换；热网页、domain/multihost、通用session转交、本机mutation/revoke观察及账号组策略仍按RS-03/后续任务收口，不能把本批cold patch说成完整站点同步。
 
 ### 5.2 合并算法
 

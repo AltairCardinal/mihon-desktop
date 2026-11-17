@@ -71,6 +71,7 @@ class CloudflareInterceptor(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun resolveWithWebView(originalRequest: Request, oldCookie: Cookie?) {
+        if (!eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) throw CloudflareBypassException()
         // We need to lock this thread until the WebView finds the challenge solution url, because
         // OkHttp doesn't support asynchronous interceptors.
         val latch = CountDownLatch(1)

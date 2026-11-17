@@ -61,6 +61,11 @@ class WebViewActivity : BaseActivity() {
         }
 
         val url = intent.extras?.getString(URL_KEY) ?: return
+        if (!network.sessions.allowWebView()) {
+            toast(MR.strings.source_session_recovery_pending, Toast.LENGTH_LONG)
+            finish()
+            return
+        }
         assistUrl = url
 
         var headers = emptyMap<String, String>()

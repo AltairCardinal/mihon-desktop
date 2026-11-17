@@ -76,6 +76,10 @@ fun WebViewScreenContent(
     headers: Map<String, String> = emptyMap(),
     onUrlChange: (String) -> Unit = {},
 ) {
+    if (!eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) {
+        WarningBanner(textRes = MR.strings.source_session_recovery_pending)
+        return
+    }
     val coroutineScope = rememberCoroutineScope()
 
     val windowStack = remember {

@@ -21,6 +21,10 @@ class AndroidCookieJar : CookieJar {
      * native mutation version. Unknown paths never imply deletion.
      */
     fun exportSession(scope: CookieScope, urls: Set<HttpUrl>): AndroidCookieExportResult {
+        return AndroidCookieSessions.access { exportNative(scope, urls) }
+    }
+
+    private fun exportNative(scope: CookieScope, urls: Set<HttpUrl>): AndroidCookieExportResult {
         val native = manager ?: return AndroidCookieExportResult.NeedsAdapter
         if (urls.size > MAX_URLS || urls.any {
                 it.host !in scope.allowedHosts || it.username.isNotEmpty() || it.password.isNotEmpty() ||
@@ -74,14 +78,24 @@ class AndroidCookieJar : CookieJar {
         observe(url, cookies.map { it.path })
         val urlString = url.toString()
 
-        cookies.forEach { manager?.setCookie(urlString, it.toString()) }
+        if (manager != null) AndroidCookieSessions.save(manager, url, cookies)
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        return get(url)
+        return AndroidCookieSessions.access(unknown = true) {
+            AndroidCookieSessions.bridgeLoad()
+            getNative(url)
+        }
     }
 
     fun get(url: HttpUrl): List<Cookie> {
+        return AndroidCookieSessions.access(unknown = true) {
+            AndroidCookieSessions.markUnsafe()
+            getNative(url)
+        }
+    }
+
+    private fun getNative(url: HttpUrl): List<Cookie> {
         observe(url)
         val cookies = manager?.getCookie(url.toString())
 
@@ -93,6 +107,13 @@ class AndroidCookieJar : CookieJar {
     }
 
     fun remove(url: HttpUrl, cookieNames: List<String>? = null, maxAge: Int = -1): Int {
+        return AndroidCookieSessions.access(unknown = true) {
+            AndroidCookieSessions.markUnsafe()
+            removeNative(url, cookieNames, maxAge)
+        }
+    }
+
+    private fun removeNative(url: HttpUrl, cookieNames: List<String>?, maxAge: Int): Int {
         val urlString = url.toString()
         val cookies = manager?.getCookie(urlString) ?: return 0
 
@@ -112,7 +133,10 @@ class AndroidCookieJar : CookieJar {
     }
 
     fun removeAll() {
-        manager?.removeAllCookies {}
+        AndroidCookieSessions.access(unknown = true) {
+            AndroidCookieSessions.markUnsafe()
+            manager?.removeAllCookies {}
+        }
     }
 
     private fun observe(url: HttpUrl, paths: List<String> = emptyList()) = synchronized(observationLock) {
