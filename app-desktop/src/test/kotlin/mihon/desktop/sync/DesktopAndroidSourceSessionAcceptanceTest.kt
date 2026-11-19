@@ -1,10 +1,16 @@
 package mihon.desktop.sync
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.window.launchApplication
+import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.source.online.HttpSource
 import fixtures.sourcesession.signedCookieFixture
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -19,14 +25,21 @@ import mihon.data.sync.runtime.SyncRuntime
 import mihon.data.sync.runtime.SyncSetupStep
 import mihon.data.sync.session.AuthConflictChoice
 import mihon.data.sync.session.AuthScopeDeliveryState
-import mihon.data.sync.session.AuthSessionStore
 import mihon.data.sync.session.AuthSourceSessionExchangePort
 import mihon.data.sync.transport.GitHubSyncTransport
+import mihon.desktop.DesktopUiDependencies
+import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.extension.DesktopExtensionManager
 import mihon.desktop.extension.IsolatedDesktopPreferenceStore
+import mihon.desktop.network.SourceBrowserNetworkContext
+import mihon.desktop.network.SourceBrowserRoute
 import mihon.desktop.platform.CredentialBackend
 import mihon.desktop.platform.DesktopNetworkHelper
+import mihon.desktop.platform.browser.DesktopSourceBrowserController
+import mihon.desktop.security.DesktopAppLock
+import mihon.desktop.settings.DesktopAppPreferences
+import mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost
 import mihon.domain.extension.model.ExtensionArtifact
 import mihon.domain.extension.model.ExtensionSourceDescriptor
 import mihon.domain.extension.model.RepositoryIdentity
@@ -43,10 +56,13 @@ import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
 import mihon.domain.sync.transport.SyncInitializationResult
 import mockwebserver3.MockResponse
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
@@ -68,12 +84,19 @@ class DesktopAndroidSourceSessionAcceptanceTest {
     lateinit var tempDir: File
 
     @Test
-    fun `exchange a protected session through cold Android and the Windows conflict action`() = runBlocking<Unit> {
+    fun `exchange a protected session through cold Android and the Windows conflict action`() = runExchange(false)
+
+    @Test
+    @Tag("native-window")
+    fun `Windows browser return publishes a protected session through the scheduler`() = runExchange(true)
+
+    private fun runExchange(windowsBrowser: Boolean) = runBlocking<Unit> {
         val exchange = System.getProperty("mihon.b3.exchangeDir")?.let(::File)
         assumeTrue(exchange?.isDirectory == true, "Requires the isolated B3 two-peer runner")
         val exchangeDir = requireNotNull(exchange)
-        val dirtyPublish = System.getenv("MIHON_H2_DIRTY_PUBLISH") == "true"
+        val dirtyPublish = windowsBrowser || System.getenv("MIHON_H2_DIRTY_PUBLISH") == "true"
         val dirtySnapshotFailure = System.getenv("MIHON_H2_DIRTY_SNAPSHOT_FAILURE") == "true"
+        val staleWindowsBrowser = windowsBrowser && System.getenv("MIHON_H2_STALE_WINDOWS_BROWSER") == "true"
         val (jar, signer) = signedCookieFixture(tempDir)
         val contract = SourceSessionCookieContract(
             "b3-loopback-sid",
@@ -181,10 +204,28 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                             assertEquals(beforeUnmanagedWrite, fixture.gitRequests.size)
                         }
                         if (dirtySnapshotFailure) fixture.git.nextReadFailure = MockResponse(code = 500)
-                        assertEquals(204, get(source, site, "/login/alice").first)
+                        val beforeBrowser = runtime.sourceSessionWake.value
+                        if (windowsBrowser) {
+                            browseAndReturn(source, site, "alice", fixture) {
+                                if (staleWindowsBrowser) {
+                                    runtime.preferences.sourceSessions.setGlobal(false)
+                                    runtime.preferences.sourceSessions.setGlobal(true)
+                                }
+                            }
+                        } else {
+                            assertEquals(204, get(source, site, "/login/alice").first)
+                        }
                         assertEquals(200 to "alice|dark", get(source, site, "/protected"))
+                        if (staleWindowsBrowser) {
+                            delay(1_500)
+                            assertEquals(beforeBrowser, runtime.sourceSessionWake.value)
+                            assertEquals(0, authPathWrites())
+                            return@runBlocking
+                        }
                         if (dirtyPublish) {
-                            repeat(3) { assertEquals(204, get(source, site, "/login/alice").first) }
+                            if (!windowsBrowser) {
+                                repeat(3) { assertEquals(204, get(source, site, "/login/alice").first) }
+                            }
                             val published = withTimeoutOrNull(if (dirtySnapshotFailure) 25_000 else 8_000) {
                                 while (authPathWrites() == 0) delay(50)
                                 true
@@ -285,6 +326,17 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                                     bob.materials.single().value == "session-bob",
                                     "Android Worker must publish Bob",
                                 )
+                                if (windowsBrowser) {
+                                    scheduler.stop()
+                                    scheduler.awaitStopped()
+                                    assertEquals(204, get(source, site, "/login/alice-refresh").first)
+                                    consumeOnDesktopPeriod(runtime)
+                                    assertEquals(
+                                        200 to "session-alice-refresh,unmanaged",
+                                        get(source, site, "/local/check"),
+                                    )
+                                    applyWindowsConflict(runtime, port, source, site, bob.recordId)
+                                }
                                 return@runBlocking
                             }
                             assertEquals(initialAuthWrites, authPathWrites())
@@ -310,28 +362,8 @@ class DesktopAndroidSourceSessionAcceptanceTest {
 
                         val exchanged = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
                         assertEquals(SyncRunStatus.SUCCESS, exchanged.status, exchanged.toString())
-                        assertEquals(200 to "alice|dark", get(source, site, "/protected"))
-                        val conflict = requireNotNull(port.scopeStates.value[SOURCE_ID])
-                        val inbox = Injekt.get<AuthSessionStore>()
-                            .inboxForScope(connection.spaceId, connection.generation, bob.opaqueScopeId)
-                            .singleOrNull { it.recordId == bob.recordId }
-                        assertEquals(
-                            AuthScopeDeliveryState.CONFLICT,
-                            conflict.deliveryState,
-                            "Bob inbox=${inbox?.status}",
-                        )
+                        applyWindowsConflict(runtime, port, source, site, bob.recordId)
                         val panel = runtime.panel as SyncPanelController
-                        panel.dispatch(
-                            SyncPanelAction.ResolveSourceSessionConflict(
-                                SOURCE_ID,
-                                AuthConflictChoice.UseRemote(conflict.conflictOptions.single().recordId),
-                            ),
-                        )
-                        withTimeout(10_000) {
-                            port.scopeStates.first { it[SOURCE_ID]?.deliveryState == AuthScopeDeliveryState.APPLIED }
-                        }
-                        assertEquals(200 to "bob|dark", get(source, site, "/protected"))
-                        assertEquals(200 to "session-bob,unmanaged", get(source, site, "/local/check"))
                         panel.dispatch(SyncPanelAction.RevokeSourceSessionAcrossDevices(SOURCE_ID))
                         withTimeout(10_000) {
                             port.scopeStates.first { it[SOURCE_ID]?.deliveryState == AuthScopeDeliveryState.REVOKED }
@@ -349,6 +381,101 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                 }
                 credentials.values.forEach { it.fill(' ') }
             }
+        }
+    }
+
+    private suspend fun consumeOnDesktopPeriod(runtime: SyncRuntime) {
+        runtime.preferences.setInterval(15)
+        val due = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(16)
+        val receiver = DesktopSyncScheduler(
+            runtime.coordinator,
+            runtime.preferences,
+            resumeIfNeeded = runtime::resumeIfNeeded,
+            scheduledRecoveryDelayMillis = runtime::scheduledRecoveryDelayMillis,
+            clock = { due },
+        )
+        val before = runtime.coordinator.activity.value.completion
+        receiver.start()
+        try {
+            val completed = withTimeout(10_000) {
+                runtime.coordinator.activity.first {
+                    it.completion > before && it.completedTrigger == SyncTrigger.PERIODIC
+                }
+            }
+            assertEquals(SyncRunStatus.SUCCESS, completed.result?.status)
+        } finally {
+            receiver.stop()
+            receiver.awaitStopped()
+        }
+    }
+
+    private suspend fun applyWindowsConflict(
+        runtime: SyncRuntime,
+        port: AuthSourceSessionExchangePort,
+        source: HttpSource,
+        site: String,
+        recordId: String,
+    ) {
+        assertEquals(200 to "alice|dark", get(source, site, "/protected"))
+        val conflict = requireNotNull(port.scopeStates.value[SOURCE_ID])
+        assertEquals(AuthScopeDeliveryState.CONFLICT, conflict.deliveryState)
+        assertEquals(recordId, conflict.conflictOptions.single().recordId)
+        val panel = runtime.panel as SyncPanelController
+        panel.dispatch(SyncPanelAction.ResolveSourceSessionConflict(SOURCE_ID, AuthConflictChoice.UseRemote(recordId)))
+        withTimeout(10_000) {
+            port.scopeStates.first { it[SOURCE_ID]?.deliveryState == AuthScopeDeliveryState.APPLIED }
+        }
+        assertEquals(200 to "bob|dark", get(source, site, "/protected"))
+        assertEquals(200 to "session-bob,unmanaged", get(source, site, "/local/check"))
+    }
+
+    private suspend fun browseAndReturn(
+        source: HttpSource,
+        site: String,
+        account: String,
+        fixture: SourceSessionCrossDeviceFixture,
+        beforeReturn: () -> Unit,
+    ) {
+        val controller = Injekt.get<DesktopSourceBrowserController>()
+        val dependencies = DesktopUiDependencies.fromInjekt()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val app = scope.launchApplication {
+            CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
+                DesktopSourceBrowserRuntimeHost(
+                    controller,
+                    Injekt.get<DesktopAppLock>(),
+                    Injekt.get<SecurityPreferences>(),
+                    Injekt.get<DesktopAppPreferences>(),
+                    visible = false,
+                )
+            }
+        }
+        try {
+            val origin = "$site/".toHttpUrl()
+            fixture.verifiedBrowserAccounts.clear()
+            val opened = withTimeout(25_000) {
+                controller.open(
+                    source.id,
+                    source,
+                    checkNotNull(origin.resolve("/browser/login/$account")),
+                    SourceBrowserNetworkContext(
+                        "Mihon test",
+                        Headers.headersOf(),
+                        setOf(origin),
+                        SourceBrowserRoute.Direct,
+                    ),
+                )
+            }
+            assertTrue(opened.isSuccess, opened.exceptionOrNull()?.message)
+            withTimeout(10_000) { while (account !in fixture.verifiedBrowserAccounts) delay(25) }
+            beforeReturn()
+            controller.returnToApp()
+            withTimeout(20_000) { while (controller.activeSession.value != null) delay(25) }
+        } finally {
+            controller.closeAndJoin()
+            app.cancel()
+            withTimeout(10_000) { app.join() }
+            scope.cancel()
         }
     }
 

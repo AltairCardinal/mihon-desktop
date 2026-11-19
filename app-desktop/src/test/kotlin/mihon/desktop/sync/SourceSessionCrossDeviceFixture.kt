@@ -25,6 +25,7 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
     val gitRequests = ConcurrentLinkedQueue<String>()
     val androidReadyForWarmRevoke = AtomicBoolean()
     val windowsRevokePublished = AtomicBoolean()
+    val verifiedBrowserAccounts = ConcurrentLinkedQueue<String>()
 
     init {
         val gitDispatch = git.server.dispatcher
@@ -58,13 +59,15 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
                     .body(Buffer().write(signedExtension.readBytes()))
                     .build()
                 "/login/alice" -> session("alice")
+                "/login/alice-refresh" -> session("alice-refresh")
                 "/login/bob" -> session("bob")
-                "/browser/login/bob" -> MockResponse.Builder()
-                    .code(200)
-                    .addHeader("Content-Type", "text/html; charset=utf-8")
-                    .addHeader("Set-Cookie", "sid=session-bob; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600")
-                    .body("<!doctype html><title>Fixture sign-in</title><p>Signed in</p>")
-                    .build()
+                "/browser/login/alice" -> browserSession("alice")
+                "/browser/login/bob" -> browserSession("bob")
+                "/browser/confirmed" -> {
+                    cookieValues(request, "sid").singleOrNull()?.removePrefix("session-")
+                        ?.takeIf { it in setOf("alice", "bob") }?.let(verifiedBrowserAccounts::add)
+                    MockResponse(code = 204)
+                }
                 "/local/preferences" -> MockResponse.Builder()
                     .code(204)
                     .addHeader("Set-Cookie", "theme=dark; Path=/; SameSite=Lax; Max-Age=3600")
@@ -74,7 +77,7 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
                     val auth = cookieValues(request, "sid").singleOrNull()
                     val theme = cookieValues(request, "theme").singleOrNull().orEmpty()
                     when (auth) {
-                        "session-alice" -> MockResponse(code = 200, body = "alice|$theme")
+                        "session-alice", "session-alice-refresh" -> MockResponse(code = 200, body = "alice|$theme")
                         "session-bob" -> MockResponse(code = 200, body = "bob|$theme")
                         else -> MockResponse(code = 401, body = "signed-out|$theme")
                     }
@@ -107,6 +110,13 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
     private fun session(account: String): MockResponse = MockResponse.Builder()
         .code(204)
         .addHeader("Set-Cookie", "sid=session-$account; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600")
+        .build()
+
+    private fun browserSession(account: String): MockResponse = MockResponse.Builder()
+        .code(200)
+        .addHeader("Content-Type", "text/html; charset=utf-8")
+        .addHeader("Set-Cookie", "sid=session-$account; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600")
+        .body("<!doctype html><title>Fixture sign-in</title><script>fetch('/browser/confirmed')</script>")
         .build()
 
     private fun cookieValues(request: RecordedRequest, key: String): List<String> =

@@ -58,6 +58,23 @@ class DesktopCookieJar(
     private val cookieStore = ConcurrentHashMap<String, MutableMap<CookieIdentity, Cookie>>()
     private val mutationLock = Any()
     val localChanges = LocalCookieChanges()
+
+    inner class BrowserChanges internal constructor(private val authorization: LocalCookieChanges.Authorization) {
+        fun committed(base: CookieSnapshot, web: CookieSnapshot, applied: CookieSnapshot) {
+            if (authorization.byObserver.isEmpty() || base.scope != web.scope || base.scope != applied.scope) return
+            val before = base.cookies.associateBy(SessionCookie::key)
+            val after = applied.cookies.associateBy(SessionCookie::key)
+            val changed = web.cookies.asSequence()
+                .filter { cookie ->
+                    cookie.expiresAt != null && localChanges.watches(cookie.key) &&
+                        before[cookie.key] != cookie && after[cookie.key] == cookie
+                }
+                .mapTo(mutableSetOf(), SessionCookie::key)
+            localChanges.record(changed, authorization = authorization)
+        }
+    }
+
+    fun observeBrowserChanges(): BrowserChanges = BrowserChanges(localChanges.authorization())
     private val incarnation = UUID.randomUUID().toString()
 
     private val cookieAttributes = mutableMapOf<CookieIdentity, CookieAttributes>()

@@ -114,6 +114,10 @@ H2 发布截止证据（2026-11-20）：`h2-auth-egress-optout-red` 在待发记
 
 `b3-e2e-h2-auth-egress-native-regression` 在同一源码候选复验 Windows 自动发布、Android 暖进程网页登录与前台消费，核对签名、两份 APK 安装摘要及专属设备进程退出。
 
+H2 Windows 原生网页证据（2026-11-20）：`h2-dirty-windows-browser-red` 在实际离屏 WebView2 写入并归还 Cookie 后，受管 HTTP 为 Alice 200，Git 没有自动发布。`h2-dirty-windows-browser-green` 原生用例通过，之后 `h2-dirty-windows-browser-stale` 复验归还前关闭再开启授权，本机登录保留且唤醒和 Git 写入均为零，定向格式通过。`b3-e2e-h2-windows-browser-bidirectional` 和 `b3-e2e-h2-windows-browser-newer-local` 使用真实 Windows WebView2、Android WebView 和受管 HTTP，同一签名图源和加密 Git 仓库。Android 收到 Windows Alice，随后真实网页登入 Bob 并经前台恢复发布。Windows 在同一进程的定期同步接收 Bob，保留先前已刷新为不同 SID 的本机 Alice，用户明确选择后才更新到 Bob，`/local` 同名 Cookie 保持。核对签名、安装摘要及独立设备进程退出。
+
+`h2-windows-browser-regressions` 的 18 项定向测试及格式通过，覆盖原生归还期间并发受管 HTTP、终止的登录恢复、Cookie 提交和观察。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

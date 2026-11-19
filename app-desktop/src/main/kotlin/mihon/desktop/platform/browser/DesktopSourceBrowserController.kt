@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.network.CookieApplyStatus
 import eu.kanade.tachiyomi.network.CookieProjectionResult
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.CookieSnapshot
+import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
@@ -89,6 +90,7 @@ class DesktopSourceBrowserController(
         val sourceId: Long,
         val source: Source,
         val target: HttpUrl,
+        val browserChanges: DesktopCookieJar.BrowserChanges,
     ) {
         val cancelled = AtomicBoolean()
         val imported = AtomicBoolean()
@@ -330,6 +332,7 @@ class DesktopSourceBrowserController(
             sourceId,
             source,
             url,
+            helper.cookieJar.observeBrowserChanges(),
         )
         if (!current.compareAndSet(null, owned)) return failure(DesktopSourceBrowserFailure.Busy)
         feedbackState.value = null
@@ -442,6 +445,9 @@ class DesktopSourceBrowserController(
                 val result = withContext(NonCancellable) { helper.sourceSessionApplier.retry() }
                 owned.result = result
                 if (result !is CookieApplyResult.Applied) throw failWork(reason(result))
+                val base = owned.base
+                val web = owned.webProof
+                if (base != null && web != null) owned.browserChanges.committed(base, web, result.snapshot)
                 owned.imported.set(true)
                 return
             } finally {
@@ -462,6 +468,7 @@ class DesktopSourceBrowserController(
             }
             owned.result = result
             if (result is CookieApplyResult.Applied) {
+                owned.browserChanges.committed(base, captured.snapshot, result.snapshot)
                 owned.imported.set(true)
                 BrowserCommitResult.Applied(
                     result.snapshot.cookies.mapTo(linkedSetOf()) {
