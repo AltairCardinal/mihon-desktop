@@ -124,6 +124,7 @@ class SourceSessionExchangeStage(
         }
         val decisions = catalog.map { evaluate(it, descriptor, stillConnected) }.toMutableList()
         mutableDecisions.value = decisions.toList()
+        if (decisions.none { it.effective }) return
         port.withExecutionContext(exchangeContext) {
             for ((index, candidate) in catalog.withIndex()) {
                 val initial = decisions[index]

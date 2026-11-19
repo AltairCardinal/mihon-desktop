@@ -42,6 +42,7 @@ import mihon.domain.sync.auth.GitHubDeviceAuthResult
 import mihon.domain.sync.auth.GitHubDeviceCode
 import mihon.domain.sync.crypto.SyncSpaceMaterial
 import mihon.domain.sync.crypto.SyncSpaceProtection
+import mihon.domain.sync.runtime.SourceSessionPolicyStorageException
 import mihon.domain.sync.runtime.SyncRunProblem
 import mihon.domain.sync.runtime.SyncRunStatus
 import mihon.domain.sync.runtime.SyncTrigger
@@ -3143,14 +3144,20 @@ class SyncPanelController(
             mutableState.update { it.copy(passwordProblem = problem) }
             return
         }
+        try {
+            runtime.preferences.sourceSessions.commitGlobalForSetup(action.sourceSessionsEnabled)
+        } catch (_: SourceSessionPolicyStorageException) {
+            mutableState.update { it.copy(sourceSessionsPreferenceError = true) }
+            return
+        }
+        mutableState.update {
+            it.copy(sourceSessionsEnabled = action.sourceSessionsEnabled, sourceSessionsPreferenceError = false)
+        }
         submittedCreateTarget = candidate.account.id to candidate.repositoryId
         invalidateCreateContext()
         val submittedPassword = action.password
-        val requestedSourceSessions = action.sourceSessionsEnabled
         val prepare: suspend () -> StoredSyncSetup = {
-            runtime.onboarding.create(candidate, submittedPassword, switchIntent).also {
-                runCatching { runtime.preferences.sourceSessions.setGlobal(requestedSourceSessions) }
-            }
+            runtime.onboarding.create(candidate, submittedPassword, switchIntent)
         }
         if (switchIntent != null) prepareSwitchTarget(prepare) else runSetup(prepare)
     }

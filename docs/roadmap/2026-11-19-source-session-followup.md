@@ -11,13 +11,15 @@
 - [x] **A1 · 确定谁可同步、哪些键可写（3–5 h，含 0.5–1 h 核对信任与旧格式；05A/B）**。修改双端平台 adapter、DI、scope 命名及本地精确 patch，首批只接一份明确的单 host 持久 Cookie 声明。共享别名、缺签名、替换同 ID 插件以及旧宽范围记录按设计处理。验收用真实 Desktop Jar 与 Android ART：受管 SID 更新/退出、同站无关 Cookie 及同名不同路径保留；不受信源与旧记录零读出/零应用。复用 DesktopSourceSessionWiringTest 与 AndroidSourceSessionBidirectionalInstrumentationTest。
 - [x] **A2 · 乱序记录收敛（1.5–2.5 h；04A）**。修正 AuthScopeCausalState 与必要的持久摘要，兼容已有能识别的记录。共享协议契约按 B→A、A→B（B 为 A 后继）、重复及并发兄弟分别入库并重启；得到相同合法 heads，撤销仍拒收旧 epoch。超上限可见并暂停，不截断。此项只改变因果与恢复表示。
 - [ ] **A3 · Git 读写有界（2–3 h；04B）**。在 AuthGitChannel 和现有 transport 实现索引驱动读取、并发合并与当前树清理，承接 A2 的支配判定。扩充 AuthGitChannelTest：连续更新只留下有效头，竞争提交保留双方并发头、撤销水位及普通文件；超过每轮字节/数量预算时不继续下载，后续可推进；旧格式、超限和坏 blob 有明确结果，书架继续同步。
-- [ ] **B1 · 用户选关即生效（1–1.5 h；06）**。从 SyncPanelController.submitCreateSpace 修复选择落盘与首次调度的先后。用已有 SyncSourceSessionSettingsIntegrationTest 操作配置界面，选择关闭并注入写失败；断言出现恢复反馈，首次同步/重启均无 auth I/O，重试复用原空间并保存关闭。覆盖正常默认开启及取消草稿。
+- [x] **B1 · 用户选关即生效（1–1.5 h；06）**。从 SyncPanelController.submitCreateSpace 修复选择落盘与首次调度的先后。用已有 SyncSourceSessionSettingsIntegrationTest 操作配置界面，选择关闭并注入写失败；断言出现恢复反馈，首次同步/重启均无 auth I/O，重试复用原空间并保存关闭。覆盖正常默认开启及取消草稿。
 - [ ] **B2 · 真实账号、退出与恢复事件（2–3 h；03D、05A/B）**。在 Android 正式插件绑定/销毁、受保护请求和双端采集接线，消费已验证退出；从真实启动解锁/同步入口恢复冷 inbox。复用再漫画 1.6.2 及冷导入夹具。通过真实改账号、取消、错误凭据、成功重登和源内退出驱动 epoch，验证过期/401/仅本机清除零撤销；排队后关开关或本机改账号，重启不覆盖。正常恢复无需测试主动注册观察器、通知认证成功或直接调用 retryPendingApplies。
 - [ ] **B3 · 首条 Windows ↔ Android 冷同步用户验收（1.5–3 h，含双进程夹具联通；05A/B、06）**。运行设计中的双向 A/B 场景，复用同一 Git fixture、两个正式 adapter 和真实受保护 HTTP。覆盖关开、冲突整组选择与跨端退出，收录一份双向 HTTP 身份与无关 Cookie 保留的脱敏证据，写明 Android 冷窗口。发现生产缺口归入对应 A/B 项；通过后可独立交付受限体验候选。
 
 A1 证据（2026-11-19）：`a1-desktop-host-green` 通过 7 项 Desktop 定向测试及本批 ktlint。真实已签名、由生产安装器加载的 Jar 经图源客户端验证未登录 401、SID 采集、精确清除、远端应用 200 及退出后 401。`a1-data-green-desktop-ui-red` 的数据层 11 项通过，覆盖旧 scope 远端 blob 未下载、SQLite 待应用隔离和未授权入口拒绝。Android 两项定向 JVM 测试通过，API 36 隔离 ART 中 SID 精确更新/退出、热进程保留加密待重启记录、冷进程恢复 HTTP 200 以及正式 DI 无默认声明四项通过。ART 证据保存在 `.gradle-coordinator/h0-art-final`、`.gradle-coordinator/h0-art-final-resume` 和 `.gradle-coordinator/a1-art-di`，宿主固定，DI 项使用更新的 test APK。应用默认声明表为空，首份单 host SID 声明仅用于签名测试夹具。真实双向共用 Git 验收留在 B3。
 
 A2 证据（2026-11-19）：`a2-causal-final` 通过 Desktop JVM 与 Android JVM 共享协议契约各 11 项，覆盖乱序、重复、兄弟节点、跨 epoch 撤销和预算。最终旧待应用行补验 `a2-legacy-pending-green` 通过 SQLite 7 项和 HTTP 运行时集成 6 项及定向 ktlint。复验包含重启、旧因果 JSON、同 ID 不同摘要、真实 HTTP 恢复只消费有效头、已撤销材料重放和超限不写 outbox。代码经未参与实施的代理复核及修复复核。
+
+B1 证据（2026-11-19）：真实 Compose 选择关闭并注入持久写失败，`b1-create-policy-red-compilefix` 复现旧实现继续进入创建。修复后 `b1-create-policy-green` 通过 5 项 Compose、9 项持久偏好、11 项运行时定向用例与 ktlint。创建前先提交偏好，失败保留仓库和草稿并显示可重试反馈；重建运行时后依然未连接，复用原仓库只写入一次空间引导记录。首次同步及再次重建运行时后的启动同步均未进入会话 I/O，持续读回关闭。默认开启、取消草稿及普通书架同步通过。
 
 ## 第二阶段 · Android 日常使用
 

@@ -48,6 +48,11 @@ class SyncPanelUiFixture(
 
     fun newMemorySecureStore(): mihon.domain.sync.security.SyncSecureStore = MemorySyncSecureStore()
 
+    fun recreateRuntime(
+        preferences: tachiyomi.core.common.preference.PreferenceStore,
+        exchange: mihon.data.sync.runtime.SourceSessionExchangePort,
+    ): SyncRuntime = fixture.runtime(preferenceStore = preferences, exchange = exchange)
+
     suspend fun authorize() = fixture.authorize()
     suspend fun existing(password: String) {
         fixture.existing(password)

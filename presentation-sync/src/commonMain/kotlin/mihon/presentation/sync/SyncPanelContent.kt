@@ -2532,6 +2532,14 @@ private fun SetupPage(
                                 modifier = Modifier.testTag("sync-setup-source-sessions"),
                             )
                         }
+                        if (state.sourceSessionsPreferenceError) {
+                            Text(
+                                syncString(MR.strings.sync_source_sessions_save_error),
+                                Modifier.testTag("sync-setup-source-sessions-pref-error")
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                         if (sourceSessionsDraft && !passwordEnabled) {
                             Text(
                                 syncString(MR.strings.sync_source_sessions_requires_password_hint),

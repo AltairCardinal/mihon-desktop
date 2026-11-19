@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import eu.kanade.tachiyomi.network.CookieCommitResult
 import eu.kanade.tachiyomi.network.CookieDelta
@@ -25,6 +26,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import mihon.data.sync.SyncPanelUiFixture
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.runtime.SourceSessionExchangeContext
+import mihon.data.sync.runtime.SourceSessionExchangePort
 import mihon.data.sync.runtime.SyncPanelAction
 import mihon.data.sync.runtime.SyncPanelController
 import mihon.data.sync.runtime.SyncPanelPage
@@ -80,12 +83,116 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalComposeUiApi::class)
 class SyncSourceSessionSettingsIntegrationTest {
 
     @TempDir
     lateinit var tempDir: File
+
+    @Test
+    fun `create with sessions off recovers from a failed policy write before sync and restart`() = runBlocking<Unit> {
+        val durable = inMemoryCommittedPrefs()
+        val committed = durable as CommittedPreferenceStore
+        val failCommit = AtomicBoolean(false)
+        val globalKey = Preference.appStateKey("sync_source_sessions")
+        fun preferences() = object : CommittedPreferenceStore, PreferenceStore by durable {
+            override fun readStringUnrepaired(key: String) = committed.readStringUnrepaired(key)
+            override fun readBooleanUnrepaired(key: String) = committed.readBooleanUnrepaired(key)
+            override fun putCommittedString(key: String, value: String) {
+                if (key == globalKey && failCommit.get()) throw IOException("simulated policy commit failure")
+                committed.putCommittedString(key, value)
+            }
+        }
+
+        val authRuns = AtomicInteger()
+        fun exchange(handler: tachiyomi.data.DatabaseHandler): SourceSessionExchangePort {
+            val jar = DesktopCookieJar(File(tempDir, "b1-cookies.json"))
+            val adapter = SimpleCookieAdapter(jar, SOURCE_ID, ALIAS_ID, "http://127.0.0.1")
+            val port = AuthSourceSessionExchangePort(AuthSessionStore(handler), adapter)
+            return object : SourceSessionExchangePort by port {
+                override suspend fun withExecutionContext(
+                    context: SourceSessionExchangeContext?,
+                    block: suspend () -> Unit,
+                ) {
+                    if (context != null) authRuns.incrementAndGet()
+                    port.withExecutionContext(context, block)
+                }
+            }
+        }
+
+        SyncPanelUiFixture(preferenceStore = preferences(), sourceSessionExchange = ::exchange).use { f ->
+            f.authorize()
+            val scene = ImageComposeScene(width = 900, height = 1500)
+            try {
+                scene.setContent { MaterialTheme { SyncPanelContent(f.panel, onOpenBrowser = {}, onCopyCode = {}) } }
+                f.panel.dispatch(SyncPanelAction.Open)
+                f.panel.dispatch(SyncPanelAction.BeginSetup)
+                val ready = withTimeout(5_000) {
+                    f.panel.state.first { it.setupStep == SyncSetupStep.NEW_PASSWORD && !it.setupBusy }
+                }
+                suspend fun click(tag: String) =
+                    requireNotNull(awaitNode(scene, tag).config[SemanticsActions.OnClick].action).invoke()
+                suspend fun submit() {
+                    val edit = awaitNode(scene, "sync-password-input").config[SemanticsActions.SetText]
+                    requireNotNull(edit.action).invoke(AnnotatedString("b1-fixture-password"))
+                    click("sync-password-ack")
+                    click("sync-create-space")
+                }
+                click("sync-setup-source-sessions")
+                click("sync-password-enabled")
+                failCommit.set(true)
+                submit()
+
+                val failed = withTimeout(10_000) {
+                    f.panel.state.first { it.sourceSessionsPreferenceError || it.setupStep == SyncSetupStep.COMPLETE }
+                }
+                assertEquals(SyncSetupStep.NEW_PASSWORD, failed.setupStep)
+                assertEquals(ready.createContextId, failed.createContextId)
+                assertEquals(ready.setupRepository, failed.setupRepository)
+                assertNotNull(awaitNode(scene, "sync-setup-source-sessions-pref-error"))
+                assertEquals(0, f.bootstrapWrites)
+                assertEquals(0, authRuns.get())
+
+                val beforeRetry = f.recreateRuntime(preferences(), exchange(f.handler))
+                try {
+                    beforeRetry.coordinator.synchronize(SyncTrigger.STARTUP)
+                    assertNull(beforeRetry.connection())
+                    assertEquals(0, authRuns.get())
+                } finally {
+                    beforeRetry.stopPanel()
+                }
+
+                failCommit.set(false)
+                assertEquals(
+                    ToggleableState.Off,
+                    awaitNode(scene, "sync-setup-source-sessions").config[SemanticsProperties.ToggleableState],
+                )
+                submit()
+                withTimeout(10_000) { f.panel.state.first { it.setupStep == SyncSetupStep.COMPLETE } }
+                assertEquals(1, f.bootstrapWrites)
+                assertFalse(f.runtime.preferences.sourceSessions.global().requested)
+                val connection = requireNotNull(f.runtime.connection())
+                assertEquals("password", connection.protectionMode)
+                assertEquals(ready.setupRepository, connection.repository)
+                assertEquals(0, authRuns.get())
+
+                val restarted = f.recreateRuntime(preferences(), exchange(f.handler))
+                try {
+                    restarted.coordinator.synchronize(SyncTrigger.STARTUP)
+                    assertEquals(connection.spaceId, restarted.connection()?.spaceId)
+                    assertFalse(restarted.preferences.sourceSessions.global().requested)
+                    assertEquals(0, authRuns.get())
+                } finally {
+                    restarted.stopPanel()
+                }
+            } finally {
+                scene.close()
+            }
+        }
+    }
 
     @Test
     fun `setup draft defaults to enabled, shows None warning, cancel does not persist, and settings toggle persists`() =
@@ -476,6 +583,12 @@ class SyncSourceSessionSettingsIntegrationTest {
         private val baseUrl: String,
     ) : SourceSessionPlatformAdapter {
         override val supportsHotApply: Boolean = true
+
+        override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
+            candidates("", 0).any {
+                it.scope.source == candidate.scope.source &&
+                    it.scope.adapter == candidate.scope.adapter
+            }
 
         override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> {
             val url = baseUrl.toHttpUrl()

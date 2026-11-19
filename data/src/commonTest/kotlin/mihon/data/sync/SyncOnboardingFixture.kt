@@ -161,16 +161,18 @@ internal class SyncOnboardingFixture(
         persistentObjectCacheDirectory: Path? = null,
         progressTelemetryEnabled: Boolean = true,
         failureLogDirectory: Path? = null,
+        preferenceStore: PreferenceStore = preferences,
+        exchange: SourceSessionExchangePort = sourceSessionExchange,
     ): SyncRuntime = SyncRuntime(
         storage.handler, storage.bootstrap, storage.creators, storage.creators, { sourceAvailable(it) }, secure,
-        preferences, client, endpoints, clock = { now },
+        preferenceStore, client, endpoints, clock = { now },
         persistentObjectCacheDirectory = persistentObjectCacheDirectory,
         failureLogDirectory = failureLogDirectory,
         diagnosticDirectory = diagnosticDirectory,
         syncMetrics = metrics,
         progressTelemetryEnabled = progressTelemetryEnabled,
         repositoryScope = repositoryScope,
-        sourceSessionExchange = sourceSessionExchange,
+        sourceSessionExchange = exchange,
     )
 
     suspend fun authorize(token: String = "synthetic-token") {

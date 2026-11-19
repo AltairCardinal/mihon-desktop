@@ -35,16 +35,19 @@ class SourceSessionPreferences(private val store: PreferenceStore) {
 
     fun setGlobal(enabled: Boolean) = write(GLOBAL_KEY, enabled)
 
+    /** A new setup submission may retry its own failed durable global write. */
+    fun commitGlobalForSetup(enabled: Boolean) = write(GLOBAL_KEY, enabled, retryFailedWrite = true)
+
     fun source(key: SourceKey): Flag = read(key(key))
 
     fun setSource(key: SourceKey, enabled: Boolean) = write(key(key), enabled)
 
     private fun read(key: String): Flag = synchronized(authority) {
-        if (authority.failed) throw SourceSessionPolicyStorageException()
+        if (authority.failure != null) throw SourceSessionPolicyStorageException()
         try {
             readRecord(key)
         } catch (_: Exception) {
-            authority.failed = true
+            authority.failure = Failure.READ
             throw SourceSessionPolicyStorageException()
         }
     }
@@ -73,16 +76,20 @@ class SourceSessionPreferences(private val store: PreferenceStore) {
         }
     }
 
-    private fun write(key: String, enabled: Boolean) = synchronized(authority) {
+    private fun write(key: String, enabled: Boolean, retryFailedWrite: Boolean = false) = synchronized(authority) {
         // One atomic preference value binds intent to its admission revision. A Boolean and a
         // separate revision would permit torn reads; deleting it would reintroduce an ABA stamp.
-        if (authority.failed) throw SourceSessionPolicyStorageException()
+        val failure = authority.failure
+        if (failure != null && !(retryFailedWrite && failure == Failure.GLOBAL_WRITE)) {
+            throw SourceSessionPolicyStorageException()
+        }
         try {
             val committed = store as? CommittedPreferenceStore ?: throw SourceSessionPolicyStorageException()
             committed.putCommittedString(key, "v1|${if (enabled) 1 else 0}|${UUID.randomUUID()}")
+            authority.failure = null
         } catch (_: Exception) {
             // Commit failure can leave a changed in-memory value. Never grant admission from it.
-            authority.failed = true
+            authority.failure = if (key == GLOBAL_KEY) Failure.GLOBAL_WRITE else Failure.SOURCE_WRITE
             throw SourceSessionPolicyStorageException()
         }
     }
@@ -98,7 +105,13 @@ class SourceSessionPreferences(private val store: PreferenceStore) {
     }
 
     private companion object {
-        class Authority(var failed: Boolean = false)
+        enum class Failure {
+            READ,
+            GLOBAL_WRITE,
+            SOURCE_WRITE,
+        }
+
+        class Authority(var failure: Failure? = null)
         val authorities = WeakHashMap<PreferenceStore, Authority>()
         val GLOBAL_KEY = Preference.appStateKey("sync_source_sessions")
         val REVISION = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
