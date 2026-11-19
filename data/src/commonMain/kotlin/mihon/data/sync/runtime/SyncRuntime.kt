@@ -780,7 +780,15 @@ class SyncRuntime(
     }
 
     private suspend fun recoverPersistedSourceSessions(connection: SyncConnection) {
-        if (connection.enabled && !connection.unsupportedFormat) {
+        if (!connection.enabled || connection.unsupportedFormat) return
+        connectionMutex.withLock {
+            val current = rawConnection()
+            if (current?.enabled != true || current.spaceId != connection.spaceId ||
+                current.generation != connection.generation || current.repository != connection.repository
+            ) {
+                return@withLock
+            }
+            val authorizationEpoch = credentials.authorizationEpoch.value
             val stored = onboarding.storage.connection(connection.spaceId, connection.generation)
             val actor = handler.await {
                 sync_journalQueries.getCurrentActor(connection.spaceId, connection.generation).executeAsOneOrNull()
@@ -789,10 +797,11 @@ class SyncRuntime(
                 actor?.actor_id == stored.actorId && actor.epoch == stored.epoch
             ) {
                 val material = stored.material.material()
-                sourceSessions.run(material, localOnly = true) {
+                sourceSessions.run(material, localOnly = true, nativeCommitUnderConnectionLock = true) {
                     val current = rawConnection()
                     current?.enabled == true && current.spaceId == connection.spaceId &&
                         current.generation == connection.generation && current.repository == connection.repository &&
+                        credentials.authorizationEpoch.value == authorizationEpoch &&
                         onboarding.storage.connection(connection.spaceId, connection.generation) == stored &&
                         handler.await {
                             sync_journalQueries.getCurrentActor(connection.spaceId, connection.generation)

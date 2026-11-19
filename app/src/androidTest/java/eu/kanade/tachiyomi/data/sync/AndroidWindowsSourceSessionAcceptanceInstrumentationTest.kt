@@ -43,6 +43,7 @@ import mihon.domain.sync.auth.GitHubAccessToken
 import mihon.domain.sync.auth.GitHubAuthEndpoints
 import mihon.domain.sync.runtime.SyncRunStatus
 import mihon.domain.sync.runtime.SyncTrigger
+import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
 import okhttp3.Request
@@ -263,6 +264,54 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
         assertEquals(401 to "signed-out|dark", request(source, "/protected"))
         assertEquals(200 to "unmanaged", request(source, "/local/check"))
         assertTrue(!CookieManager.getInstance().getCookie("$site/").orEmpty().contains("sid=session-alice"))
+    }
+
+    @Test
+    fun joinWhileWarmAndReserveForOfflineRecovery() = runBlocking<Unit> {
+        assumeTrue(args.getString("b3HotAndroid") == "true")
+        awaitCookieRecovery()
+        val source = installLoopbackSource()
+        val runtime = runtime()
+        try {
+            runtime.preferences.startup.set(false)
+            assertEquals(204, request(source, "/local/preferences").first)
+            openAndReleaseSourceBrowser("$site/local/check")
+            joinProtectedSpace(runtime)
+            val port = requireNotNull(runtime.authSourceSessionPort)
+            assertEquals(AuthScopeDeliveryState.NEEDS_RESTART, port.scopeStates.value[SOURCE_ID]?.deliveryState)
+            val connection = requireNotNull(runtime.connection())
+            val inbox = Injekt.get<AuthSessionStore>().pendingPersistentInbox(connection.spaceId, connection.generation)
+            assertEquals(AuthInboxStatus.NEEDS_RESTART, inbox.single().status)
+            assertTrue(Injekt.get<SyncSecureStore>().read("source-session.android.activation.v2") != null)
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            assertTrue(receipts.edit().putInt("recoverWarmFromPID", Process.myPid()).commit())
+        } finally {
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun recoverPersistedWindowsSessionOfflineAfterRealBrowserAndHttp() = runBlocking<Unit> {
+        assumeTrue(args.getString("b3HotAndroid") == "true")
+        awaitCookieRecovery()
+        val queuedFrom = receipts.getInt("recoverWarmFromPID", -1)
+        assertTrue(queuedFrom > 0)
+        assertNotEquals(queuedFrom, Process.myPid())
+        val pid = Process.myPid()
+        val source = awaitInstalledSource()
+        val runtime = runtime()
+        try {
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            openAndReleaseSourceBrowser("$site/local/check")
+            runtime.recoverPersistedSourceSessions()
+            val port = requireNotNull(runtime.authSourceSessionPort)
+            assertEquals(AuthScopeDeliveryState.APPLIED, port.scopeStates.value[SOURCE_ID]?.deliveryState)
+            assertEquals(200 to "alice|dark", request(source, "/protected"))
+            assertEquals(200 to "session-alice,unmanaged", request(source, "/local/check"))
+            assertEquals(pid, Process.myPid())
+        } finally {
+            runtime.stopPanel()
+        }
     }
 
     @Test
