@@ -67,6 +67,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -158,7 +159,10 @@ import mihon.data.sync.runtime.SyncRunPhase
 import mihon.data.sync.runtime.SyncRunSnapshot
 import mihon.data.sync.runtime.SyncRunState
 import mihon.data.sync.runtime.SyncSetupStep
+import mihon.data.sync.runtime.SyncSourceSessionSummary
 import mihon.data.sync.runtime.SyncSpaceRecoveryReason
+import mihon.data.sync.session.AuthConflictChoice
+import mihon.data.sync.session.AuthScopeDeliveryState
 import mihon.domain.sync.SyncCancellationDecision
 import mihon.domain.sync.SyncObjectType
 import mihon.domain.sync.auth.GitHubAuthFailureReason
@@ -1857,6 +1861,7 @@ private fun SettingsPage(
     val connection = state.connection
     val passwordProtected = connection?.enabled == true &&
         connection.protectionMode == "password" && !connection.unsupportedFormat
+    var pendingRevokeSourceId by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(restoreHelpFocus) {
         if (restoreHelpFocus && passwordProtected) {
             listState.scrollToItem(1)
@@ -1936,6 +1941,67 @@ private fun SettingsPage(
                 }
             }
         }
+        item("source-sessions") {
+            SettingsGroup(MR.strings.sync_source_sessions_group, "sync-settings-source-sessions-group") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(syncString(MR.strings.sync_source_sessions_title), Modifier.weight(1f))
+                    Switch(
+                        checked = state.sourceSessionsEnabled,
+                        onCheckedChange = { dispatch(SyncPanelAction.SetSourceSessionsEnabled(it)) },
+                        modifier = Modifier.testTag("sync-source-sessions-toggle"),
+                    )
+                }
+                if (state.sourceSessionsPreferenceError) {
+                    Text(
+                        syncString(MR.strings.sync_source_sessions_save_error),
+                        Modifier.testTag("sync-source-sessions-pref-error"),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (state.connection?.protectionMode == "none") {
+                    Text(
+                        syncString(MR.strings.sync_source_sessions_none_banner),
+                        Modifier.testTag("sync-source-sessions-none-banner"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Action("sync-source-sessions-switch-space", MR.strings.sync_source_sessions_switch_protected) {
+                        dispatch(SyncPanelAction.Ask(SyncPanelQuestion.SWITCH_SPACE))
+                    }
+                }
+                val hasColdOnly = state.sourceSessionsStates.any { !it.supportsHotApply }
+                if (hasColdOnly) {
+                    Text(
+                        syncString(MR.strings.sync_source_sessions_cold_apply_note),
+                        Modifier.testTag("sync-source-sessions-cold-note"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                for (session in state.sourceSessionsStates) {
+                    SourceSessionSummaryRow(
+                        session = session,
+                        busy = state.sourceSessionActionBusy,
+                        onKeepLocal = {
+                            dispatch(
+                                SyncPanelAction.ResolveSourceSessionConflict(
+                                    session.sourceId,
+                                    AuthConflictChoice.KeepLocal,
+                                ),
+                            )
+                        },
+                        onUseRemote = { recordId ->
+                            dispatch(
+                                SyncPanelAction.ResolveSourceSessionConflict(
+                                    session.sourceId,
+                                    AuthConflictChoice.UseRemote(recordId),
+                                ),
+                            )
+                        },
+                        onRequestRevoke = { pendingRevokeSourceId = session.sourceId },
+                    )
+                }
+            }
+        }
         item("more") {
             SettingsGroup(MR.strings.sync_more_group, "sync-settings-more-group") {
                 Action("sync-settings-history", MR.strings.sync_records) {
@@ -1956,6 +2022,84 @@ private fun SettingsPage(
                 dispatch(SyncPanelAction.Ask(SyncPanelQuestion.SWITCH_SPACE))
             }
         }
+    }
+    pendingRevokeSourceId?.let { revokeSourceId ->
+        AlertDialog(
+            onDismissRequest = { pendingRevokeSourceId = null },
+            title = { Text(syncString(MR.strings.sync_source_sessions_revoke_confirm_title)) },
+            text = { Text(syncString(MR.strings.sync_source_sessions_revoke_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRevokeSourceId = null
+                        dispatch(SyncPanelAction.RevokeSourceSessionAcrossDevices(revokeSourceId))
+                    },
+                    modifier = Modifier.testTag("sync-session-revoke-confirm"),
+                ) { Text(syncString(MR.strings.sync_source_sessions_revoke_action)) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRevokeSourceId = null },
+                    modifier = Modifier.testTag("sync-session-revoke-cancel"),
+                ) { Text(syncString(MR.strings.action_cancel)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SourceSessionSummaryRow(
+    session: SyncSourceSessionSummary,
+    busy: Boolean,
+    onKeepLocal: () -> Unit,
+    onUseRemote: (String) -> Unit,
+    onRequestRevoke: () -> Unit,
+) {
+    val statusRes = when (session.deliveryState) {
+        AuthScopeDeliveryState.READY -> MR.strings.sync_source_sessions_status_ready
+        AuthScopeDeliveryState.RECEIVED_PENDING -> MR.strings.sync_source_sessions_status_pending
+        AuthScopeDeliveryState.NEEDS_RESTART -> MR.strings.sync_source_sessions_status_needs_restart
+        AuthScopeDeliveryState.NEEDS_ADAPTER -> MR.strings.sync_source_sessions_status_needs_adapter
+        AuthScopeDeliveryState.APPLIED -> MR.strings.sync_source_sessions_status_applied
+        AuthScopeDeliveryState.CONFLICT -> MR.strings.sync_source_sessions_status_conflict
+        AuthScopeDeliveryState.REVOKED -> MR.strings.sync_source_sessions_status_revoked
+        AuthScopeDeliveryState.PAUSED_BUDGET -> MR.strings.sync_source_sessions_status_paused_budget
+        AuthScopeDeliveryState.REPAIR_REQUIRED -> MR.strings.sync_source_sessions_status_repair
+        AuthScopeDeliveryState.FAILED -> MR.strings.sync_source_sessions_status_failed
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("sync-session-row-${session.sourceId}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "#${session.sourceId} · ${syncString(statusRes)}",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.testTag("sync-session-status-${session.sourceId}"),
+        )
+        if (session.deliveryState == AuthScopeDeliveryState.CONFLICT) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onKeepLocal,
+                    enabled = !busy,
+                    modifier = Modifier.testTag("sync-session-keep-local-${session.sourceId}"),
+                ) { Text(syncString(MR.strings.sync_source_sessions_keep_local)) }
+                for (option in session.conflictOptions) {
+                    OutlinedButton(
+                        onClick = { onUseRemote(option.recordId) },
+                        enabled = !busy,
+                        modifier = Modifier.testTag("sync-session-use-remote-${session.sourceId}-${option.recordId}"),
+                    ) { Text("${syncString(MR.strings.sync_source_sessions_use_remote)} (${option.actorId.take(8)})") }
+                }
+            }
+        }
+        TextButton(
+            onClick = onRequestRevoke,
+            enabled = !busy,
+            modifier = Modifier.testTag("sync-session-revoke-${session.sourceId}"),
+        ) { Text(syncString(MR.strings.sync_source_sessions_revoke_action)) }
     }
 }
 
@@ -2190,6 +2334,7 @@ private fun SetupPage(
     // Session-local text only: closing or leaving this step discards unsubmitted input.
     var password by remember(state.visible, state.setupStep, state.createContextId) { mutableStateOf(TextFieldValue()) }
     var passwordEnabled by remember(state.visible, state.setupStep, state.createContextId) { mutableStateOf(false) }
+    var sourceSessionsDraft by remember(state.visible, state.setupStep, state.createContextId) { mutableStateOf(true) }
     var riskAcknowledged by remember(state.visible, state.setupStep, state.createContextId) { mutableStateOf(false) }
     var showPassword by remember(state.visible, state.setupStep, state.createContextId) { mutableStateOf(false) }
     val passwordFocus = remember { FocusRequester() }
@@ -2350,6 +2495,7 @@ private fun SetupPage(
                                 if (passwordEnabled) SyncCreateProtection.PASSWORD else SyncCreateProtection.NONE,
                                 password.text,
                                 riskAcknowledged,
+                                sourceSessionsEnabled = sourceSessionsDraft,
                             )
                         } else {
                             SyncPanelAction.SubmitPassword(password.text)
@@ -2377,6 +2523,23 @@ private fun SetupPage(
                 }
                 if (creating) {
                     item {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(syncString(MR.strings.sync_source_sessions_title), Modifier.weight(1f))
+                            Switch(
+                                checked = sourceSessionsDraft,
+                                onCheckedChange = { sourceSessionsDraft = it },
+                                enabled = !state.setupBusy,
+                                modifier = Modifier.testTag("sync-setup-source-sessions"),
+                            )
+                        }
+                        if (sourceSessionsDraft && !passwordEnabled) {
+                            Text(
+                                syncString(MR.strings.sync_source_sessions_requires_password_hint),
+                                Modifier.testTag("sync-setup-source-sessions-none-warning"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                         Text(syncString(MR.strings.sync_create_unencrypted_boundary))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(syncString(MR.strings.sync_create_password_optional), Modifier.weight(1f))

@@ -20,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -39,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -47,6 +49,7 @@ import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.PreferenceScreen
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourcePreferenceScreenSetup
+import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.preference.CheckBoxPreference
 import eu.kanade.tachiyomi.source.preference.EditTextPreference
 import eu.kanade.tachiyomi.source.preference.JvmPreferenceItem
@@ -56,9 +59,13 @@ import eu.kanade.tachiyomi.source.preference.PreferenceCategoryItem
 import eu.kanade.tachiyomi.source.preference.SwitchPreference
 import mihon.desktop.extension.DesktopSourcePreferenceContextFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.core.common.preference.DesktopPreferenceStore
 import tachiyomi.i18n.MR
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.util.prefs.Preferences as JvmPrefs
 
 internal sealed interface SourcePreferencesState {
@@ -170,6 +177,7 @@ data class SourcePreferencesScreen(
                 }
             },
         ) { padding ->
+            val httpSource = source as? HttpSource
             when (val currentState = state) {
                 SourcePreferencesState.Loading -> SourcePreferencesStatus(
                     MR.strings.loading.localized(),
@@ -180,15 +188,52 @@ data class SourcePreferencesScreen(
                     Modifier.padding(padding),
                 )
                 SourcePreferencesState.Missing -> SourcePreferencesStatus(MR.strings.desktop_source_preferences_missing.localized(), Modifier.padding(padding))
-                SourcePreferencesState.NonConfigurable -> SourcePreferencesStatus(MR.strings.desktop_source_preferences_non_configurable.localized(), Modifier.padding(padding))
+                SourcePreferencesState.NonConfigurable -> if (httpSource != null) {
+                    LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+                        item("host-source-session-sync") {
+                            DesktopSourceSessionHostSection(source = httpSource)
+                        }
+                        item("non-configurable-note") {
+                            Text(
+                                MR.strings.desktop_source_preferences_non_configurable.localized(),
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    SourcePreferencesStatus(MR.strings.desktop_source_preferences_non_configurable.localized(), Modifier.padding(padding))
+                }
                 is SourcePreferencesState.SetupFailure -> SourcePreferencesStatus(
                     MR.strings.desktop_source_preferences_setup_failed.localized(),
                     Modifier.padding(padding),
                 )
-                SourcePreferencesState.Empty -> SourcePreferencesStatus(MR.strings.desktop_source_preferences_empty.localized(), Modifier.padding(padding))
+                SourcePreferencesState.Empty -> if (httpSource != null) {
+                    LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+                        item("host-source-session-sync") {
+                            DesktopSourceSessionHostSection(source = httpSource)
+                        }
+                        item("empty-note") {
+                            Text(
+                                MR.strings.desktop_source_preferences_empty.localized(),
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    SourcePreferencesStatus(MR.strings.desktop_source_preferences_empty.localized(), Modifier.padding(padding))
+                }
                 is SourcePreferencesState.Content -> LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding),
                 ) {
+                    if (httpSource != null) {
+                        item("host-source-session-sync") {
+                            DesktopSourceSessionHostSection(source = httpSource)
+                        }
+                    }
                     items(currentState.items, key = { "${it::class.simpleName}:${it.key}:${it.title}" }) { item ->
                         if (item.binding != null) {
                             SourcePreferenceBindingRow(item, runtime)
@@ -199,6 +244,175 @@ data class SourcePreferencesScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DesktopSourceSessionHostSection(source: HttpSource) {
+    val syncRuntime = remember { runCatching { Injekt.get<mihon.data.sync.runtime.SyncRuntime>() }.getOrNull() }
+        ?: return
+    val networkHelper = remember { runCatching { Injekt.get<mihon.desktop.platform.DesktopNetworkHelper>() }.getOrNull() }
+    val extensionManager = remember { runCatching { Injekt.get<mihon.desktop.extension.DesktopExtensionManager>() }.getOrNull() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val panelState by syncRuntime.panel.state.collectAsState()
+    val scopeStatesFlow = syncRuntime.authSourceSessionPort?.scopeStates
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<Map<Long, mihon.data.sync.session.AuthScopeRuntimeProjection>>(emptyMap()) }
+    val scopeStates by scopeStatesFlow.collectAsState()
+    val connection = panelState.connection
+    val identity = remember(source.id) {
+        mihon.desktop.sync.DesktopSourceSessionPlatformAdapter.defaultTrustResolver(
+            packageLookup = { extensionManager?.getExtensionPackage(it) },
+        )(source).first
+    }
+    val sourceKey = remember(connection?.spaceId, connection?.generation, identity) {
+        connection?.let {
+            mihon.domain.sync.runtime.SourceSessionPreferences.SourceKey(
+                spaceId = it.spaceId,
+                generation = it.generation,
+                sourceId = identity.sourceId,
+                ownerPackage = identity.ownerPackage,
+                signer = identity.signerSha256,
+            )
+        }
+    }
+    var enabled by remember(sourceKey) {
+        mutableStateOf(
+            sourceKey?.let { key ->
+                runCatching { syncRuntime.preferences.sourceSessions.source(key).requested }.getOrDefault(true)
+            } ?: true,
+        )
+    }
+    var saveError by remember(sourceKey) { mutableStateOf(false) }
+    var showRevokeConfirm by remember { mutableStateOf(false) }
+    var localClearNotice by remember { mutableStateOf(false) }
+    val projection = scopeStates[source.id]
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("source-session-host-section-${source.id}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = MR.strings.sync_source_sessions_group.localized(),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = MR.strings.sync_source_sessions_per_source_title.localized(),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Switch(
+                checked = enabled,
+                onCheckedChange = { next ->
+                    val key = sourceKey
+                    if (key == null) {
+                        enabled = next
+                    } else {
+                        val ok = runCatching {
+                            syncRuntime.preferences.sourceSessions.setSource(key, next)
+                            true
+                        }.getOrDefault(false)
+                        if (ok) {
+                            enabled = next
+                            saveError = false
+                        } else {
+                            saveError = true
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("source-session-sync-toggle-${source.id}"),
+            )
+        }
+        if (saveError) {
+            Text(
+                text = MR.strings.sync_source_sessions_save_error.localized(),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        val statusText = when {
+            !panelState.sourceSessionsEnabled -> MR.strings.sync_source_sessions_per_source_global_off.localized()
+            connection?.protectionMode == "none" -> MR.strings.sync_source_sessions_requires_password_hint.localized()
+            projection != null -> when (projection.deliveryState) {
+                mihon.data.sync.session.AuthScopeDeliveryState.READY -> MR.strings.sync_source_sessions_status_ready.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.RECEIVED_PENDING -> MR.strings.sync_source_sessions_status_pending.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.NEEDS_RESTART -> MR.strings.sync_source_sessions_status_needs_restart.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.NEEDS_ADAPTER -> MR.strings.sync_source_sessions_status_needs_adapter.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.APPLIED -> MR.strings.sync_source_sessions_status_applied.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.CONFLICT -> MR.strings.sync_source_sessions_status_conflict.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.REVOKED -> MR.strings.sync_source_sessions_status_revoked.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.PAUSED_BUDGET -> MR.strings.sync_source_sessions_status_paused_budget.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.REPAIR_REQUIRED -> MR.strings.sync_source_sessions_status_repair.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.FAILED -> MR.strings.sync_source_sessions_status_failed.localized()
+            }
+            else -> MR.strings.sync_source_sessions_status_ready.localized()
+        }
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("source-session-status-${source.id}"),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val host = runCatching { source.baseUrl.toHttpUrlOrNull()?.host }.getOrNull()
+                    if (host != null && networkHelper != null) {
+                        scope.launch(Dispatchers.IO) {
+                            networkHelper.cookieJar.clearDomains(setOf(host))
+                            localClearNotice = true
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("source-session-local-clear-${source.id}"),
+            ) {
+                Text(MR.strings.sync_source_sessions_local_clear.localized())
+            }
+            if (connection?.protectionMode == "password") {
+                TextButton(
+                    onClick = { showRevokeConfirm = true },
+                    modifier = Modifier.testTag("source-session-cross-revoke-${source.id}"),
+                ) {
+                    Text(MR.strings.sync_source_sessions_revoke_action.localized())
+                }
+            }
+        }
+        if (localClearNotice) {
+            Text(
+                text = MR.strings.sync_source_sessions_local_clear_summary.localized(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+    }
+
+    if (showRevokeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRevokeConfirm = false },
+            title = { Text(MR.strings.sync_source_sessions_revoke_confirm_title.localized()) },
+            text = { Text(MR.strings.sync_source_sessions_revoke_confirm_body.localized()) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRevokeConfirm = false
+                        syncRuntime.panel.dispatch(
+                            mihon.data.sync.runtime.SyncPanelAction.RevokeSourceSessionAcrossDevices(source.id),
+                        )
+                    },
+                    modifier = Modifier.testTag("source-session-cross-revoke-confirm"),
+                ) { Text(MR.strings.sync_source_sessions_revoke_action.localized()) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showRevokeConfirm = false },
+                ) { Text(MR.strings.action_cancel.localized()) }
+            },
+        )
     }
 }
 

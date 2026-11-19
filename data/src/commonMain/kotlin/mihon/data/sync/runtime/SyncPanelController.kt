@@ -715,6 +715,24 @@ class SyncPanelController(
                     startup = prefs.startup.get(),
                     periodMinutes = period,
                     deviceName = prefs.deviceName.get(),
+                    sourceSessionsEnabled = runCatching { prefs.sourceSessions.global().requested }
+                        .getOrElse { _ -> it.sourceSessionsEnabled },
+                    sourceSessionsPreferenceError = runCatching {
+                        prefs.sourceSessions.global()
+                        false
+                    }.getOrElse { _ -> true },
+                    sourceSessionsStates = runtime.authSourceSessionPort?.scopeStates?.value?.values
+                        ?.sortedBy { p -> p.sourceId }
+                        ?.map { p ->
+                            SyncSourceSessionSummary(
+                                sourceId = p.sourceId,
+                                deliveryState = p.deliveryState,
+                                supportsHotApply = p.supportsHotApply,
+                                conflictOptions = p.conflictOptions,
+                                lastError = p.lastError,
+                            )
+                        }
+                        .orEmpty(),
                     lastSuccessMillis = prefs.lastSuccess.get(),
                     nowMillis = clock(),
                     nextSyncAtMillis = if (recovery != null) 0L else next,
@@ -1187,6 +1205,66 @@ class SyncPanelController(
             is SyncPanelAction.SetStartup -> {
                 runtime.preferences.startup.set(action.enabled)
                 refresh()
+            }
+            is SyncPanelAction.SetSourceSessionsEnabled -> {
+                val saved = runCatching {
+                    runtime.preferences.sourceSessions.setGlobal(action.enabled)
+                    true
+                }.getOrElse { false }
+                if (!saved) {
+                    mutableState.update { it.copy(sourceSessionsPreferenceError = true) }
+                } else {
+                    mutableState.update {
+                        it.copy(
+                            sourceSessionsEnabled = action.enabled,
+                            sourceSessionsPreferenceError = false,
+                        )
+                    }
+                    refresh()
+                }
+            }
+            is SyncPanelAction.ResolveSourceSessionConflict -> {
+                val port = runtime.authSourceSessionPort ?: return
+                val ctx = runtime.activeAuthExchangeContext() ?: return
+                val candidate = port.candidates(
+                    ctx.material.descriptor.spaceId,
+                    ctx.material.descriptor.generation,
+                ).firstOrNull { it.scope.source.sourceId == action.sourceId } ?: return
+                mutableState.update { it.copy(sourceSessionActionBusy = true) }
+                try {
+                    port.resolveConflict(
+                        material = ctx.material,
+                        repository = ctx.repository,
+                        transport = ctx.transport,
+                        actorId = ctx.actorId,
+                        candidate = candidate,
+                        choice = action.choice,
+                    )
+                } finally {
+                    mutableState.update { it.copy(sourceSessionActionBusy = false) }
+                    refresh()
+                }
+            }
+            is SyncPanelAction.RevokeSourceSessionAcrossDevices -> {
+                val port = runtime.authSourceSessionPort ?: return
+                val ctx = runtime.activeAuthExchangeContext() ?: return
+                val candidate = port.candidates(
+                    ctx.material.descriptor.spaceId,
+                    ctx.material.descriptor.generation,
+                ).firstOrNull { it.scope.source.sourceId == action.sourceId } ?: return
+                mutableState.update { it.copy(sourceSessionActionBusy = true) }
+                try {
+                    port.revokeScopeAcrossDevices(
+                        material = ctx.material,
+                        repository = ctx.repository,
+                        transport = ctx.transport,
+                        actorId = ctx.actorId,
+                        candidate = candidate,
+                    )
+                } finally {
+                    mutableState.update { it.copy(sourceSessionActionBusy = false) }
+                    refresh()
+                }
             }
             is SyncPanelAction.SetDeviceName -> {
                 runtime.preferences.deviceName.set(action.name.take(80))
@@ -3068,8 +3146,11 @@ class SyncPanelController(
         submittedCreateTarget = candidate.account.id to candidate.repositoryId
         invalidateCreateContext()
         val submittedPassword = action.password
+        val requestedSourceSessions = action.sourceSessionsEnabled
         val prepare: suspend () -> StoredSyncSetup = {
-            runtime.onboarding.create(candidate, submittedPassword, switchIntent)
+            runtime.onboarding.create(candidate, submittedPassword, switchIntent).also {
+                runCatching { runtime.preferences.sourceSessions.setGlobal(requestedSourceSessions) }
+            }
         }
         if (switchIntent != null) prepareSwitchTarget(prepare) else runSetup(prepare)
     }

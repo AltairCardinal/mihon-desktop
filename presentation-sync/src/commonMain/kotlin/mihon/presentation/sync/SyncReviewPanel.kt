@@ -139,6 +139,7 @@ class SyncReviewPanel(scenario: SyncReviewScenario) : SyncPanel {
                 }
                 is SyncPanelAction.SetPeriod -> current.copy(periodMinutes = action.minutes)
                 is SyncPanelAction.SetStartup -> current.copy(startup = action.enabled)
+                is SyncPanelAction.SetSourceSessionsEnabled -> current.copy(sourceSessionsEnabled = action.enabled)
                 is SyncPanelAction.SetDeviceName -> current.copy(deviceName = action.name.take(80))
                 is SyncPanelAction.Ask -> current.copy(question = action.question)
                 SyncPanelAction.CancelQuestion -> current.copy(question = null)

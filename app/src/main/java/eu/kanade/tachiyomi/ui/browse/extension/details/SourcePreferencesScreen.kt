@@ -174,7 +174,136 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
             is SourcePreferenceScreenSetup.Failure -> throw setup.error
         }
 
+        if (source is eu.kanade.tachiyomi.source.online.HttpSource) {
+            attachHostSourceSessionPreferences(source, sourceScreen)
+        }
+
         return sourceScreen
+    }
+
+    private fun attachHostSourceSessionPreferences(
+        source: eu.kanade.tachiyomi.source.online.HttpSource,
+        sourceScreen: PreferenceScreen,
+    ) {
+        val syncRuntime = runCatching { Injekt.get<mihon.data.sync.runtime.SyncRuntime>() }.getOrNull() ?: return
+        val ctx = requireContext()
+        val extensions = runCatching { Injekt.get<eu.kanade.tachiyomi.extension.ExtensionManager>() }.getOrNull()
+        val networkHelper = runCatching { Injekt.get<eu.kanade.tachiyomi.network.NetworkHelper>() }.getOrNull()
+        val panelState = syncRuntime.panel.state.value
+        val connection = panelState.connection
+        val identity = eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter.defaultTrustResolver(
+            packageLookup = { extensions?.getExtensionPackage(it) },
+        )(source).first
+        val sourceKey = connection?.let {
+            mihon.domain.sync.runtime.SourceSessionPreferences.SourceKey(
+                spaceId = it.spaceId,
+                generation = it.generation,
+                sourceId = identity.sourceId,
+                ownerPackage = identity.ownerPackage,
+                signer = identity.signerSha256,
+            )
+        }
+
+        val category = androidx.preference.PreferenceCategory(ctx).apply {
+            title = tachiyomi.i18n.MR.strings.sync_source_sessions_group.getString(ctx)
+            isIconSpaceReserved = false
+            order = -100
+        }
+        sourceScreen.addPreference(category)
+
+        val togglePref = androidx.preference.SwitchPreferenceCompat(ctx).apply {
+            key = "mihon_host_source_session_sync_${source.id}"
+            title = tachiyomi.i18n.MR.strings.sync_source_sessions_per_source_title.getString(ctx)
+            isPersistent = false
+            isIconSpaceReserved = false
+            val initial = sourceKey?.let { key ->
+                runCatching { syncRuntime.preferences.sourceSessions.source(key).requested }.getOrDefault(true)
+            } ?: true
+            isChecked = initial
+            val projection = syncRuntime.authSourceSessionPort?.scopeStates?.value?.get(source.id)
+            summary = when {
+                !panelState.sourceSessionsEnabled ->
+                    tachiyomi.i18n.MR.strings.sync_source_sessions_per_source_global_off.getString(ctx)
+                connection?.protectionMode == "none" ->
+                    tachiyomi.i18n.MR.strings.sync_source_sessions_requires_password_hint.getString(ctx)
+                projection != null -> when (projection.deliveryState) {
+                    mihon.data.sync.session.AuthScopeDeliveryState.READY ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_ready.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.RECEIVED_PENDING ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_pending.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.NEEDS_RESTART ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_needs_restart.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.NEEDS_ADAPTER ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_needs_adapter.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.APPLIED ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_applied.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.CONFLICT ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_conflict.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.REVOKED ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_revoked.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.PAUSED_BUDGET ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_paused_budget.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.REPAIR_REQUIRED ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_repair.getString(ctx)
+                    mihon.data.sync.session.AuthScopeDeliveryState.FAILED ->
+                        tachiyomi.i18n.MR.strings.sync_source_sessions_status_failed.getString(ctx)
+                }
+                else -> tachiyomi.i18n.MR.strings.sync_source_sessions_status_ready.getString(ctx)
+            }
+            setOnPreferenceChangeListener { _, newValue ->
+                val enabled = newValue as? Boolean ?: return@setOnPreferenceChangeListener false
+                val key = sourceKey ?: return@setOnPreferenceChangeListener true
+                runCatching {
+                    syncRuntime.preferences.sourceSessions.setSource(key, enabled)
+                    true
+                }.getOrElse {
+                    summary = tachiyomi.i18n.MR.strings.sync_source_sessions_save_error.getString(ctx)
+                    false
+                }
+            }
+        }
+        category.addPreference(togglePref)
+
+        val localClearPref = androidx.preference.Preference(ctx).apply {
+            key = "mihon_host_source_session_local_clear_${source.id}"
+            title = tachiyomi.i18n.MR.strings.sync_source_sessions_local_clear.getString(ctx)
+            summary = tachiyomi.i18n.MR.strings.sync_source_sessions_local_clear_summary.getString(ctx)
+            isPersistent = false
+            isIconSpaceReserved = false
+            setOnPreferenceClickListener {
+                val url = okhttp3.HttpUrl.Companion.run { source.baseUrl.toHttpUrlOrNull() }
+                if (url != null && networkHelper != null) {
+                    networkHelper.cookieJar.remove(url)
+                }
+                true
+            }
+        }
+        category.addPreference(localClearPref)
+
+        if (connection?.protectionMode == "password") {
+            val revokePref = androidx.preference.Preference(ctx).apply {
+                key = "mihon_host_source_session_revoke_${source.id}"
+                title = tachiyomi.i18n.MR.strings.sync_source_sessions_revoke_action.getString(ctx)
+                isPersistent = false
+                isIconSpaceReserved = false
+                setOnPreferenceClickListener {
+                    androidx.appcompat.app.AlertDialog.Builder(ctx)
+                        .setTitle(tachiyomi.i18n.MR.strings.sync_source_sessions_revoke_confirm_title.getString(ctx))
+                        .setMessage(tachiyomi.i18n.MR.strings.sync_source_sessions_revoke_confirm_body.getString(ctx))
+                        .setPositiveButton(
+                            tachiyomi.i18n.MR.strings.sync_source_sessions_revoke_action.getString(ctx),
+                        ) { _, _ ->
+                            syncRuntime.panel.dispatch(
+                                mihon.data.sync.runtime.SyncPanelAction.RevokeSourceSessionAcrossDevices(source.id),
+                            )
+                        }
+                        .setNegativeButton(tachiyomi.i18n.MR.strings.action_cancel.getString(ctx), null)
+                        .show()
+                    true
+                }
+            }
+            category.addPreference(revokePref)
+        }
     }
 
     companion object {

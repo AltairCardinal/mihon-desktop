@@ -344,7 +344,7 @@ data class ExtensionDetailsScreen(val jarPath: String) : Screen {
                                     )
                                 }
                             }
-                            if (source is ConfigurableSource) {
+                            if (source is ConfigurableSource || source is HttpSource) {
                                 IconButton(onClick = { onSettings(navigator, descriptor.id, descriptor.name) }) {
                                     Icon(
                                         Icons.Default.Settings,

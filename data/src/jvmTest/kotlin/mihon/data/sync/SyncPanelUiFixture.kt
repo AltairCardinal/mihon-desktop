@@ -1,6 +1,7 @@
 package mihon.data.sync
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import kotlinx.coroutines.flow.first
 import mihon.data.sync.runtime.SyncPanel
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.domain.sync.crypto.SyncSpaceDescriptor
@@ -14,7 +15,12 @@ import tachiyomi.data.StringListColumnAdapter
 import tachiyomi.data.UpdateStrategyColumnAdapter
 
 /** Narrow test-only bridge to the existing real onboarding server/storage fixtures. */
-class SyncPanelUiFixture : AutoCloseable {
+class SyncPanelUiFixture(
+    preferenceStore: tachiyomi.core.common.preference.PreferenceStore? = null,
+    sourceSessionExchange: (tachiyomi.data.DatabaseHandler) -> mihon.data.sync.runtime.SourceSessionExchangePort = {
+        mihon.data.sync.runtime.SourceSessionExchangePort.Unsupported
+    },
+) : AutoCloseable {
     private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
     private val database = run {
         Database.Schema.create(driver)
@@ -25,14 +31,22 @@ class SyncPanelUiFixture : AutoCloseable {
         )
     }
     private val storage = SyncRuntimeStorageContract.Storage(driver, JvmDatabaseHandler(database, driver))
-    private val fixture = SyncOnboardingFixture(storage)
+    val handler: tachiyomi.data.DatabaseHandler get() = storage.handler
+    private val fixture = SyncOnboardingFixture(
+        storage = storage,
+        preferenceStore = preferenceStore,
+        sourceSessionExchange = sourceSessionExchange(storage.handler),
+    )
     private var reopenedPanel: mihon.data.sync.runtime.SyncPanelController? = null
     private var connectionCheckRelease: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     val panel: SyncPanel get() = reopenedPanel ?: fixture.panel
     val runtime: SyncRuntime get() = fixture.runtime
+    val endpoints: mihon.domain.sync.auth.GitHubAuthEndpoints get() = fixture.endpoints
     val writes: Int get() = fixture.repositoryWrites
     val bootstrapWrites: Int get() = fixture.git.contentsPutBodies.size
     val requestCount: Int get() = fixture.git.server.requestCount
+
+    fun newMemorySecureStore(): mihon.domain.sync.security.SyncSecureStore = MemorySyncSecureStore()
 
     suspend fun authorize() = fixture.authorize()
     suspend fun existing(password: String) {
@@ -46,6 +60,17 @@ class SyncPanelUiFixture : AutoCloseable {
         fixture.existing("")
         fixture.authorize()
         fixture.begin()
+        fixture.panel.awaitIdle()
+    }
+
+    suspend fun connectExistingPassword(password: String) {
+        fixture.existing(password)
+        fixture.authorize()
+        fixture.begin()
+        fixture.panel.act(mihon.data.sync.runtime.SyncPanelAction.SubmitPassword(password))
+        kotlinx.coroutines.withTimeout(10_000) {
+            fixture.panel.state.first { it.setupStep == mihon.data.sync.runtime.SyncSetupStep.COMPLETE }
+        }
         fixture.panel.awaitIdle()
     }
 

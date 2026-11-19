@@ -163,7 +163,7 @@ RS-03C 已完成；RS-03E 原批准上限3小时45分钟，按本批结论提前
 
 ### RS-06 — 配置、设置与图源开关
 
-- [ ] **结果**：两端用户都能控制登录态同步，并知道该源当前是否真的可以同步。
+- [x] **结果**：两端用户都能控制登录态同步，并知道该源当前是否真的可以同步。
 - **输入**：RS-01持久化偏好、RS-05A/B真实消费者、共享SyncPanel UI；原 SB-13/14。
 - **工作**：同步首次配置和设置都提供默认开启总开关；图源宿主设置提供默认开启每源开关，无插件设置页的源也可进入。展示保护、锁定、能力、冲突和传输结果，明确区分已接收/待重启/需适配/已应用；保留本机清除/跨端退出的区别。
 - **验证**：真实Compose/Android UI操作→controller→偏好→实际exchange门禁：默认true、取消配置、保存失败、关闭与重开、None空间提示且书架继续；共享别名关闭对上传和应用均生效。冲突选择及退出确认验证实际会话结果。
@@ -377,3 +377,15 @@ RS-03C 从现有 Android Cookie instrumentation、真实 WebView/HTTP 与清除�
   - Desktop DI 接线 `DesktopSourceSessionWiringTest`（1 项：真实 `initDesktopDIForTest` 注册 `AuthSessionStore`/`AuthSourceSessionExchangePort`/`SyncRuntime`，`DesktopSourceSessionPlatformAdapter` 驱动真实 `DesktopNetworkHelper.client` 401→200 及清除后恢复 401）通过（`rs05ab-desktop-and-apks`）。
   - 隔离 AVD `mihon-api36-task20`（`emulator-5560`，API 36 x86_64，未触碰实体设备）上，`AndroidSourceSessionBidirectionalInstrumentationTest` 两阶段真实进程重启验证通过：Phase 1（3.103s）验证 Android 真实受管 HTTP 登录 401→200→采集→AES-GCM 加密→对端解密，以及调用 `allowWebView()` 后接收远端会话返回 `NeedsRestart` 并在 SQLite 持久化保留加密 `NEEDS_RESTART` inbox；`am force-stop app.mihon.desktop.fork.dev` 保留 app data 重启后，Phase 2（3.17s）在冷进程解锁描述符并执行 `retryPendingApplies` 返回 `Applied`，真实生产 `NetworkHelper.client` 立即从 401 恢复为 `200 user:peer-bob`。随后卸载测试包并正常关闭 `emulator-5560`。
 - 剩余边界：Android 当前仍为冷端口（已打开 WebView 后需重启应用才可导入，待 RS-03F 恢复闸门实证）；完整确认/开关 UI 在 RS-06；站点多域/插件令牌/站点存储分别在 RS-07A/B/C。下一项 RS-06。
+
+### RS-06 — 配置、设置与图源开关（2026-11-19）
+
+- 基线 `8f53e864ab`。
+- 实现：
+  - 共享状态与控制器（`SyncPanel` / `SyncPanelController` / `SyncRuntime`）：在首次创建空间 `SubmitCreateSpace` 增加默认 `true` 的 `sourceSessionsEnabled` 草稿提交（取消配置绝不写入偏好）；在同步设置页新增即时保存总开关 `SetSourceSessionsEnabled`（写入失败明确标错不假称已保存）、非密文每源交付状态投影（清晰区分 `RECEIVED_PENDING` / `NEEDS_RESTART` / `NEEDS_ADAPTER` / `APPLIED` / `CONFLICT` / `REVOKED` / `REPAIR_REQUIRED` / `FAILED`）、冲突显式选择 `ResolveSourceSessionConflict(KeepLocal/UseRemote)` 与跨端退出 `RevokeSourceSessionAcrossDevices`。
+  - 共享 Compose UI（`presentation-sync` `SyncPanelContent` + `i18n` base / `zh-rCN`）：首次创建空间展示默认开启总开关与 None 空间提示；同步设置页展示总开关、None 空间说明与既有新建/切换保护空间入口、Android 冷应用说明、冲突整组选择按钮与跨端退出确认弹窗。
+  - 双端每源宿主设置（Desktop `ExtensionDetailsScreen` / `SourcePreferencesScreen`、Android `BrowseSourceToolbar` / `ExtensionDetailsScreen` / `SourcePreferencesFragment`）：放开全部 `HttpSource`（含无插件设置页的非 `ConfigurableSource` 图源）进入宿主设置页，顶部展示默认开启每源开关、同步状态，并将“仅清除本机登录”与带确认弹窗的“跨端退出此图源”明确区分。
+- 定向验证：
+  - `SyncSourceSessionSettingsIntegrationTest`（3 项真实 `ImageComposeScene` Compose UI → `SyncPanelController` → `SyncPreferences` → `AuthSourceSessionExchangePort` 端到端测试：首次配置默认 `true` / None 提示 / 取消不落盘、None 空间提示且书架继续同步与设置即时开关、偏好持久化失败报错不假称保存、真实冲突点击 `UseRemote` 切换 HTTP 身份 `bob→alice`、跨端退出确认取消保留与确认后 HTTP 降为 401、共享别名源关闭阻断远端应用）全部通过。
+  - Android Robolectric `AndroidSourceSessionHostSettingsTest`（非 `ConfigurableSource` `HttpSource` 挂载真实 `SourcePreferencesFragment` 验证默认开启每源开关落盘与本机清除/跨端退出分离）+ `AndroidPluginAccountSessionsTest` + Desktop `DesktopSourceSessionWiringTest` 全部通过（`rs06-final-verify`）。
+- 剩余边界：Android 仍为冷应用模式，热应用待 RS-03F 恢复闸门实证；站点特殊材料在 RS-07A/B/C。下一项 RS-03F 恢复闸门。

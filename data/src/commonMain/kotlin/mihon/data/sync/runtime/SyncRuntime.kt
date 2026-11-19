@@ -91,6 +91,38 @@ class SyncRuntime(
 ) : SyncRunPort {
     val preferences = SyncPreferences(preferenceStore)
     val sourceSessions = SourceSessionExchangeStage(preferences.sourceSessions, sourceSessionExchange, clock)
+    val authSourceSessionPort: mihon.data.sync.session.AuthSourceSessionExchangePort? =
+        sourceSessionExchange as? mihon.data.sync.session.AuthSourceSessionExchangePort
+
+    suspend fun activeAuthExchangeContext(): SourceSessionExchangeContext? {
+        val connection = connection() ?: return null
+        if (!connection.enabled) return null
+        val stored = onboarding.storage.connection(connection.spaceId, connection.generation) ?: return null
+        val material = stored.material.material()
+        if (material.descriptor.protection !is mihon.domain.sync.crypto.SyncSpaceProtection.Password) return null
+        val session = try {
+            onboarding.session(stored.accountId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return null
+        }
+        val transport = onboarding.transport(
+            session.accessToken,
+            material,
+            repositoryId = stored.repositoryId,
+            manifestStore = SyncSnapshotManifestStore(handler),
+            manifestBinding = stored.snapshotManifestBinding(),
+            persistentObjectCacheDirectory = persistentObjectCacheDirectory,
+            requestGate = accountHttpRequestGate(stored.accountId),
+        )
+        return SourceSessionExchangeContext(
+            repository = connection.repository,
+            actorId = stored.actorId,
+            material = material,
+            transport = transport,
+        )
+    }
     val credentials = PersistentGitHubCredentialStore(secureStore)
     private val authorizationGate = SyncProfileAuthorizationGate(preferenceStore, clock) {
         try {
