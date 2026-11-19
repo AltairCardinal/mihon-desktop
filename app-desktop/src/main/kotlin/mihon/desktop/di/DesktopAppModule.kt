@@ -361,6 +361,8 @@ internal suspend fun initDesktopDIForTest(
     syncRepositoryScope: mihon.data.sync.auth.SyncRepositoryScope = mihon.data.sync.auth.SyncRepositoryScope.Default,
     sourceSessionCookieContracts: mihon.domain.sync.session.SourceSessionCookieContracts =
         mihon.domain.sync.session.SourceSessionCookieContracts(),
+    sourceSessionLogoutContracts: mihon.desktop.sync.DesktopSourceLogoutContracts =
+        mihon.desktop.sync.DesktopSourceLogoutContracts(),
 ): DesktopTestDIContext {
     activeDesktopTestDIContext?.closeAndJoin()
     patchInjekt()
@@ -373,7 +375,7 @@ internal suspend fun initDesktopDIForTest(
     initExtensionLayer(paths, networkHelper, handler, artifactAuthenticator, trackerServiceRegistry, builtInSources)
     // Tests need a deterministic set of sources, so the background load is awaited.
     Injekt.get<DesktopExtensionManager>().awaitInitialized()
-    initDomainLayer(handler, sourceSessionCookieContracts)
+    initDomainLayer(handler, sourceSessionCookieContracts, sourceSessionLogoutContracts)
     try {
         initUILayer(
             paths,
@@ -880,8 +882,11 @@ internal fun initDomainLayer(
     handler: DatabaseHandler,
     sourceSessionCookieContracts: mihon.domain.sync.session.SourceSessionCookieContracts =
         mihon.domain.sync.session.SourceSessionCookieContracts(),
+    sourceSessionLogoutContracts: mihon.desktop.sync.DesktopSourceLogoutContracts =
+        mihon.desktop.sync.DesktopSourceLogoutContracts(),
 ) {
     Injekt.addSingleton(sourceSessionCookieContracts)
+    Injekt.addSingleton(sourceSessionLogoutContracts)
     val mangaRepository = Injekt.get<MangaRepository>()
     val chapterRepository = Injekt.get<ChapterRepository>()
     val categoryRepository = Injekt.get<CategoryRepository>()
@@ -1556,6 +1561,7 @@ internal suspend fun initUILayer(
             trustResolver = Injekt.get<DesktopExtensionManager>()::sourceSessionTrust,
             contracts = Injekt.get(),
             registrationRevision = Injekt.get<DesktopExtensionManager>()::sourceSessionCatalogRevision,
+            logoutContracts = Injekt.get(),
         )
         Injekt.addSingleton<mihon.data.sync.session.SourceSessionPlatformAdapter>(desktopSourceSessionAdapter)
         val authSessionExchangePort = mihon.data.sync.session.AuthSourceSessionExchangePort(

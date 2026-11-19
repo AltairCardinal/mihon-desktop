@@ -14,7 +14,7 @@ class DeclaredCookieFixtureSource : HttpSource() {
     override val id: Long = 7771L
     override val name = "Declared Cookie fixture"
     override val lang = "en"
-    override val baseUrl = "http://127.0.0.1:80"
+    override val baseUrl = System.getProperty("mihon.fixture.source-session.base-url", "http://127.0.0.1:80")
     override val supportsLatest = false
     override fun popularMangaRequest(page: Int): Request = error("unused")
     override fun popularMangaParse(response: Response): MangasPage = error("unused")

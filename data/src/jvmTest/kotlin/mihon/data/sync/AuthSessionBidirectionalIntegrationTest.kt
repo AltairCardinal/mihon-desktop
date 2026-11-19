@@ -85,6 +85,191 @@ class AuthSessionBidirectionalIntegrationTest {
     lateinit var tempDir: File
 
     @Test
+    fun `durable source logout retries identical ciphertext after Git failure without recapture`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "logout-queue-retry",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                val (material, repository, actor) = peer.connectionInfo()
+                val candidate = peer.adapter.candidates(
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).single()
+                val key = peer.adapter.canonicalScopeKey(candidate)
+                val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+                    AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+                    key,
+                )
+                val record =
+                    AuthSessionRecord(
+                        recordId = "confirmed-logout-fixed", opaqueScopeId = opaque, scopeId = key,
+                        adapterId = candidate.scope.adapter.id, adapterVersion = candidate.scope.adapter.version,
+                        accountIdentity = SourceSessionAccountIdentity.Unknown, loginEpoch = "", actorId = actor,
+                        seq = 1, parentRefs = listOf("local-published-a"), kind = AuthRecordKind.REVOKE,
+                        revokedEpochs = setOf("epoch-local-a"), revocationWatermark = 1, materials = emptyList(),
+                    )
+                val unconfirmed = record.copy(
+                    recordId = "unconfirmed-old-session",
+                    kind = AuthRecordKind.SESSION,
+                    loginEpoch = "unconfirmed-old-epoch",
+                    parentRefs = emptyList(),
+                    revokedEpochs = emptySet(),
+                    revocationWatermark = 0,
+                    materials = listOf(
+                        AuthMaterialItem(
+                            kind = AuthMaterialKind.PERSISTENT_COOKIE,
+                            name = "sid",
+                            value = "unconfirmed",
+                            domain = peer.host,
+                            hostOnly = true,
+                            path = "/",
+                            expiresAtMillis = System.currentTimeMillis() + 3600000,
+                        ),
+                    ),
+                )
+                peer.store.enqueueOutbox(material, unconfirmed)
+                val queued = peer.store.enqueueOutbox(material, record.copy(seq = 2))
+                peer.adapter.captureUnavailable = true
+                val context = mihon.data.sync.runtime.SourceSessionExchangeContext(
+                    repository,
+                    actor,
+                    material,
+                    peer.transport(material),
+                )
+                fun lease() = mihon.data.sync.runtime.SourceSessionExchangeLease(
+                    mihon.domain.sync.session.SourceSessionPolicyStamp("retry-durable"),
+                ) {
+                        _,
+                        _,
+                    ->
+                    true
+                }
+                peer.ownerFixture!!.git.nextCreateBlobResponse = MockResponse(code = 500)
+                peer.port.withExecutionContext(context) { peer.port.exchange(candidate, lease()) }
+                val pending = peer.store.queuedOutbox(
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).single { it.kind == AuthRecordKind.REVOKE }
+                assertEquals(record.recordId, pending.recordId)
+                assertTrue(pending.wireEnvelope.contentEquals(queued.wireEnvelope))
+                peer.port.withExecutionContext(context) { peer.port.exchange(candidate, lease()) }
+                assertEquals(
+                    listOf(unconfirmed.recordId),
+                    peer.store.queuedOutbox(material.descriptor.spaceId, material.descriptor.generation).map {
+                        it.recordId
+                    },
+                )
+                val snapshot = context.transport.readSnapshot(
+                    repository,
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).getOrThrow()
+                val remote = mihon.data.sync.transport.AuthGitChannel(context.transport)
+                    .receive(repository, material, snapshot)
+                assertEquals(listOf(record.recordId), remote.records.map { it.recordId })
+                val index = remote.index!!.scopes.getValue(opaque)
+                assertTrue(unconfirmed.recordId !in index.headRecordIds)
+                assertTrue(unconfirmed.recordId !in index.parentRefsByRecord)
+                assertTrue(unconfirmed.recordId !in index.recordEpochs)
+                val published = peer.store.outboxRecord(
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                    opaque,
+                    record.recordId,
+                )!!
+                assertEquals(mihon.data.sync.session.AuthOutboxStatus.PUBLISHED, published.status)
+                assertTrue(published.wireEnvelope.contentEquals(queued.wireEnvelope))
+            }
+        }
+    }
+
+    @Test
+    fun `native clear without a verified local logout cannot revoke an unapplied remote epoch`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "unproven-logout",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                peer.login("alice")
+                val (material, repository, actor) = peer.connectionInfo()
+                val candidate = peer.adapter.candidates(
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).single()
+                val key = peer.adapter.canonicalScopeKey(candidate)
+                val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+                    AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+                    key,
+                )
+                val remote = AuthSessionRecord(
+                    recordId = "unapplied-b", opaqueScopeId = opaque, scopeId = key,
+                    adapterId = candidate.scope.adapter.id, adapterVersion = candidate.scope.adapter.version,
+                    accountIdentity = SourceSessionAccountIdentity.Known("bob"), loginEpoch = "epoch-remote-b",
+                    actorId = "remote", seq = 1, parentRefs = emptyList(), kind = AuthRecordKind.SESSION,
+                    materials = listOf(
+                        AuthMaterialItem(
+                            kind = AuthMaterialKind.PERSISTENT_COOKIE,
+                            name = "sid",
+                            value = "tok-bob",
+                            domain = peer.host,
+                            hostOnly = true,
+                            path = "/",
+                            expiresAtMillis =
+                            System.currentTimeMillis() + 3600000,
+                        ),
+                    ),
+                )
+                val aead = SyncAeadEngineFactory.create()
+                peer.store.ingestInbox(
+                    material,
+                    AuthSessionCryptoCodec.encodeWireEnvelope(AuthSessionCryptoCodec.encrypt(aead, material, remote)),
+                )
+                peer.store.recordApplyOutcome(
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                    opaque,
+                    remote.recordId,
+                    mihon.data.sync.session.AuthInboxStatus.REJECTED,
+                )
+                peer.cookieJar.clearDomains(setOf(peer.host))
+                // A finite native deletion observation is deliberately insufficient user/HTTP proof.
+                peer.adapter.explicitDelete = true
+                peer.port.withExecutionContext(
+                    mihon.data.sync.runtime.SourceSessionExchangeContext(
+                        repository,
+                        actor,
+                        material,
+                        peer.transport(material),
+                    ),
+                ) {
+                    peer.port.exchange(
+                        candidate,
+                        mihon.data.sync.runtime.SourceSessionExchangeLease(
+                            mihon.domain.sync.session.SourceSessionPolicyStamp("test-native-clear"),
+                        ) {
+                                _,
+                                _,
+                            ->
+                            true
+                        },
+                    )
+                }
+                val scope = peer.store.scope(material.descriptor.spaceId, material.descriptor.generation, opaque)!!
+                assertEquals(setOf("unapplied-b"), scope.causalState.heads.keys)
+                assertTrue(scope.causalState.revokedEpochs.isEmpty())
+                assertTrue(
+                    peer.store.queuedOutbox(material.descriptor.spaceId, material.descriptor.generation).none {
+                        it.kind == AuthRecordKind.REVOKE
+                    },
+                )
+            }
+        }
+    }
+
+    @Test
     fun `legacy index watermarks reject replay without revoke body or native logout`() = runBlocking {
         startAuthServer().use { server ->
             createPrimaryProfile(
@@ -908,6 +1093,7 @@ class AuthSessionBidirectionalIntegrationTest {
     ) : SourceSessionPlatformAdapter {
         override val supportsHotApply: Boolean = true
         var captureUnavailable = false
+        var explicitDelete = false
 
         override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
             candidates("", 0).any {
@@ -990,7 +1176,7 @@ class AuthSessionBidirectionalIntegrationTest {
                 host = host,
                 account = candidate.scope.account,
                 localOperationGeneration = snapshot.revision,
-                explicitDelete = false,
+                explicitDelete = explicitDelete,
                 cookies = portable,
                 rawPreimageCookies = snapshot.cookies,
             )

@@ -127,6 +127,26 @@ WHERE space_id = :spaceId AND generation = :generation AND opaque_scope_id = :sc
 ORDER BY created_at DESC, record_id DESC
 LIMIT 257;
 
+getAuthOutboxRecord:
+SELECT * FROM sync_auth_outbox
+WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND record_id = ?;
+
+latestPublishedLocalSession:
+SELECT * FROM sync_auth_outbox
+WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND actor_id = ?
+  AND status = 'PUBLISHED' AND record_kind = 'SESSION'
+ORDER BY seq DESC, record_id DESC LIMIT 1;
+
+getAppliedAuthInboxRecord:
+SELECT * FROM sync_auth_inbox
+WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND record_id = ?
+  AND status = 'APPLIED' AND record_kind = 'SESSION';
+
+listQueuedAuthOutboxForScope:
+SELECT * FROM sync_auth_outbox
+WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND status = 'QUEUED'
+ORDER BY created_at, record_id;
+
 markAuthOutboxStatus:
 UPDATE sync_auth_outbox
 SET status = ?

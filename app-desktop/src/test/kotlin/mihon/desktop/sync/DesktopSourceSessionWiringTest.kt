@@ -17,10 +17,8 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
-import fixtures.sourcesession.DeclaredCookieFixtureSource
 import io.mockk.every
 import io.mockk.mockk
-import jdk.security.jarsigner.JarSigner
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,11 +71,6 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.get
 import java.io.File
-import java.security.KeyStore
-import java.security.MessageDigest
-import java.util.jar.JarEntry
-import java.util.jar.JarOutputStream
-import java.util.zip.ZipFile
 
 @Isolated
 class DesktopSourceSessionWiringTest {
@@ -487,33 +480,7 @@ class DesktopSourceSessionWiringTest {
             setOf(CookieKey("sid", source.baseUrl.toHttpUrl().host, "/")),
         )
 
-    private fun signedFixture(): Pair<File, String> {
-        val raw = File(tempDir, "fixture-unsigned.jar")
-        JarOutputStream(raw.outputStream()).use { output ->
-            val name = DeclaredCookieFixtureSource::class.java.name.replace('.', '/') + ".class"
-            output.putNextEntry(JarEntry(name))
-            DeclaredCookieFixtureSource::class.java.classLoader.getResourceAsStream(name)!!.use { it.copyTo(output) }
-            output.closeEntry()
-            output.putNextEntry(JarEntry("META-INF/services/eu.kanade.tachiyomi.source.Source"))
-            output.write(DeclaredCookieFixtureSource::class.java.name.encodeToByteArray())
-            output.closeEntry()
-        }
-        val store = KeyStore.getInstance("PKCS12").apply {
-            DesktopSourceSessionWiringTest::class.java.getResourceAsStream(
-                "/extensions/real/sb07-loopback-fixture.p12",
-            )!!.use {
-                load(it, "sb07-public-test-fixture".toCharArray())
-            }
-        }
-        val entry = store.getEntry("fixture", KeyStore.PasswordProtection("sb07-public-test-fixture".toCharArray()))
-            as KeyStore.PrivateKeyEntry
-        val signed = File(tempDir, "fixture-signed.jar")
-        ZipFile(raw).use { zip -> signed.outputStream().use { JarSigner.Builder(entry).build().sign(zip, it) } }
-        val fingerprint = MessageDigest.getInstance("SHA-256").digest(entry.certificate.encoded).joinToString("") {
-            "%02x".format(it)
-        }
-        return signed to fingerprint
-    }
+    private fun signedFixture(): Pair<File, String> = fixtures.sourcesession.signedCookieFixture(tempDir)
 
     private class StubHttpSource(override val id: Long, override val baseUrl: String) : HttpSource() {
         override val name = "Declared Cookie stub"

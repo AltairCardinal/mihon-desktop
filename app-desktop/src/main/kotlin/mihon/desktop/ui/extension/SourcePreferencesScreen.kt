@@ -56,8 +56,12 @@ import eu.kanade.tachiyomi.source.preference.MultiSelectListPreference
 import eu.kanade.tachiyomi.source.preference.PreferenceCategoryItem
 import eu.kanade.tachiyomi.source.preference.SwitchPreference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import mihon.data.sync.runtime.enqueueSourceLogout
+import mihon.data.sync.runtime.prepareSourceLogout
+import mihon.data.sync.runtime.sourceLogoutStillAllowed
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.extension.DesktopSourcePreferenceContextFactory
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -306,6 +310,28 @@ private fun DesktopSourceSessionHostSection(source: HttpSource) {
     var saveError by remember(sourceKey) { mutableStateOf(false) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
     var localClearNotice by remember { mutableStateOf(false) }
+    val logoutAdapter = remember {
+        runCatching {
+            Injekt.get<mihon.data.sync.session.SourceSessionPlatformAdapter>()
+                as? mihon.desktop.sync.DesktopSourceSessionPlatformAdapter
+        }.getOrNull()
+    }
+    val logoutContract = candidate?.let { logoutAdapter?.logoutContract(it) }
+    var logoutDialog by remember {
+        mutableStateOf<
+            Triple<
+                mihon.data.sync.runtime.SourceSessionExchangeCandidate,
+                mihon.domain.sync.session.SourceSessionLogoutTicket,
+                mihon.domain.sync.session.SourceSessionLogoutProof?,
+                >?,
+            >(null)
+    }
+    var logoutBusy by remember { mutableStateOf(false) }
+    var logoutNotice by remember { mutableStateOf<String?>(null) }
+    val logoutFailed = MR.strings.source_session_site_logout_failed.localized()
+    val logoutQueued = MR.strings.source_session_site_logout_queued.localized()
+    val logoutRetry = MR.strings.source_session_site_logout_retry.localized()
+
     val projection = scopeStates[source.id]
 
     Column(
@@ -389,6 +415,46 @@ private fun DesktopSourceSessionHostSection(source: HttpSource) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.testTag("source-session-status-${source.id}"),
         )
+        if (logoutContract != null && candidate != null && logoutAdapter != null &&
+            connection?.protectionMode == "password"
+        ) {
+            TextButton(
+                enabled = supported && enabled && panelState.sourceSessionsEnabled && !logoutBusy,
+                onClick = {
+                    if (!logoutBusy) {
+                        val frozen = candidate
+                        logoutBusy = true
+                        logoutNotice = null
+                        scope.launch {
+                            try {
+                                val retry = logoutAdapter.pendingLogout(frozen)
+                                val ticket =
+                                    retry?.ticket ?: syncRuntime.prepareSourceLogout(frozen, scope.coroutineContext.job)
+                                if (ticket != null && syncRuntime.sourceLogoutStillAllowed(frozen, ticket)) {
+                                    logoutDialog = Triple(frozen, ticket, retry)
+                                } else {
+                                    logoutNotice = logoutFailed
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                logoutNotice = logoutFailed
+                            } finally {
+                                logoutBusy = false
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("source-session-account-logout-${source.id}"),
+            ) { Text(MR.strings.source_session_site_logout_action.localized()) }
+        }
+        logoutNotice?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("source-session-account-logout-result"),
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
@@ -421,6 +487,59 @@ private fun DesktopSourceSessionHostSection(source: HttpSource) {
             )
         }
         HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+    }
+
+    logoutDialog?.let { (frozen, ticket, retry) ->
+        fun dismissLogout() {
+            logoutDialog = null
+            scope.launch { syncRuntime.authSourceSessionPort?.cancelSourceLogout(ticket) }
+        }
+        AlertDialog(
+            onDismissRequest = ::dismissLogout,
+            title = { Text(MR.strings.source_session_site_logout_title.localized()) },
+            text = { Text(MR.strings.source_session_site_logout_body.localized()) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        logoutDialog = null
+                        logoutBusy = true
+                        scope.launch {
+                            try {
+                                val result = retry?.let { mihon.desktop.sync.DesktopSourceLogoutResult.Verified(it) }
+                                    ?: logoutAdapter?.executeLogout(frozen, ticket) {
+                                        syncRuntime.sourceLogoutStillAllowed(frozen, ticket)
+                                    }
+                                if (result is mihon.desktop.sync.DesktopSourceLogoutResult.Verified) {
+                                    logoutNotice = when (syncRuntime.enqueueSourceLogout(frozen, result.proof)) {
+                                        is mihon.data.sync.session.SourceLogoutEnqueueResult.Queued -> logoutQueued
+                                        mihon.data.sync.session.SourceLogoutEnqueueResult.StorageFailure -> logoutRetry
+                                        mihon.data.sync.session.SourceLogoutEnqueueResult.Stale -> logoutFailed
+                                    }
+                                } else {
+                                    logoutNotice = logoutFailed
+                                    syncRuntime.authSourceSessionPort?.cancelSourceLogout(ticket)
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                logoutNotice = logoutFailed
+                            } finally {
+                                logoutBusy = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("source-session-account-logout-confirm"),
+                ) { Text(MR.strings.source_session_site_logout_action.localized()) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = ::dismissLogout,
+                    modifier = Modifier.testTag("source-session-account-logout-cancel"),
+                ) {
+                    Text(MR.strings.action_cancel.localized())
+                }
+            },
+        )
     }
 
     if (showRevokeConfirm) {

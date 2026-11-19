@@ -2740,4 +2740,10 @@
     <string name="desktop_source_browser_clear_cookies_failed_kept">Cookie clearing could not be confirmed complete. Current local cookies are kept. Close this window and confirm again if needed.</string>
     <string name="desktop_source_browser_clear_cookies_pending">Cookie cleanup has not finished. Retry to finish the same operation.</string>
     <string name="desktop_source_browser_clear_cookies_close_failed">Close (not completed)</string>
+    <string name="source_session_site_logout_action">Sign out this account and sync</string>
+    <string name="source_session_site_logout_title">Sign out this account?</string>
+    <string name="source_session_site_logout_body">This source will sign out locally and queue sign-out of the same previously synced account. Other accounts are preserved.</string>
+    <string name="source_session_site_logout_queued">Signed out locally. Account sign-out is queued for the next sync.</string>
+    <string name="source_session_site_logout_failed">Sign-out could not be confirmed or saved. Check the current login and try again.</string>
+    <string name="source_session_site_logout_retry">Signed out locally. Saving the synced sign-out failed; retry without signing out again.</string>
 </resources>

@@ -8,6 +8,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
@@ -45,6 +46,39 @@ import tachiyomi.data.StringListColumnAdapter
 import tachiyomi.data.UpdateStrategyColumnAdapter
 
 class SourceSessionExchangeRuntimeTest {
+    @Test
+    fun `confirmed action rejects oversized catalog initially and after admission`() = runBlocking {
+        val port = RecordingPort()
+        withFixture("fixture-password", port) { setup ->
+            val descriptor = requireNotNull(
+                setup.runtime.onboarding.storage.connection("space", 1),
+            ).material.material().descriptor
+            val candidate = port.candidates("space", 1).single()
+            val owner = currentCoroutineContext().job
+            port.extraCandidates = 128
+            assertTrue(
+                setup.runtime.sourceSessions.confirmedActionLease(descriptor, candidate, {
+                    true
+                }, owner) == null,
+            )
+            port.extraCandidates = 0
+            val lease =
+                requireNotNull(
+                    setup.runtime.sourceSessions.confirmedActionLease(descriptor, candidate, {
+                        true
+                    }, owner),
+                )
+            assertTrue(lease.canTransfer(SourceSessionDirection.PUBLISH))
+            port.extraCandidates = 128
+            assertFalse(lease.canTransfer(SourceSessionDirection.PUBLISH))
+            port.extraCandidates = 0
+            assertFalse(
+                lease.canTransfer(SourceSessionDirection.PUBLISH),
+                "Oversized catalog invalidates this confirmation",
+            )
+        }
+    }
+
     @Test
     fun `unprotected space synchronizes books without touching the source session port`() = runBlocking<Unit> {
         val port = RecordingPort()
@@ -325,6 +359,7 @@ class SourceSessionExchangeRuntimeTest {
         val leases = mutableListOf<SourceSessionExchangeLease>()
         var enabled = false
         var candidateCalls = 0
+        var extraCandidates = 0
         var catalogRevision = "catalog-1"
         var declaration = SourceSessionPortabilityDeclaration()
         var extraMaterials = emptyList<SourceSessionMaterialMetadata>()
@@ -365,7 +400,23 @@ class SourceSessionExchangeRuntimeTest {
                     ) + extraMaterials,
                     declaration = declaration,
                 ),
-            )
+            ).let { base ->
+                base + (1..extraCandidates).map { index ->
+                    val identity = SOURCE.copy(sourceId = SOURCE.sourceId + index)
+                    base.single().copy(
+                        scope = SourceSessionScope(
+                            identity,
+                            base.single().scope.adapter,
+                            base.single().scope.origins,
+                            setOf(identity),
+                            true,
+                            ACCOUNT,
+                            "epoch-1",
+                        ),
+                        trustedSources = setOf(identity),
+                    )
+                }
+            }
         }
 
         override suspend fun reconcile(

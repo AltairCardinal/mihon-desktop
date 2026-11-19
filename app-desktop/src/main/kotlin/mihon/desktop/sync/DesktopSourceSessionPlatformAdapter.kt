@@ -32,9 +32,35 @@ class DesktopSourceSessionPlatformAdapter(
     contracts: SourceSessionCookieContracts = SourceSessionCookieContracts(),
     private val registrationRevision: () -> String = { "" },
     processEpoch: String = UUID.randomUUID().toString(),
+    private val logoutContracts: DesktopSourceLogoutContracts = DesktopSourceLogoutContracts(),
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
     override val supportsHotApply: Boolean = true
+    private val logout = DesktopSourceLogoutCoordinator(cookieJar, clock)
+
+    fun logoutContract(candidate: SourceSessionExchangeCandidate): DesktopSourceLogoutContract? =
+        authorized(candidate)?.let(logoutContracts::find)
+
+    fun pendingLogout(candidate: SourceSessionExchangeCandidate): mihon.domain.sync.session.SourceSessionLogoutProof? =
+        if (authorized(candidate) != null) logout.peek(candidate) else null
+
+    override fun acknowledgeLogout(
+        candidate: SourceSessionExchangeCandidate,
+        proof: mihon.domain.sync.session.SourceSessionLogoutProof,
+    ) {
+        if (candidate.scope.source == proof.ticket.source) logout.acknowledge(proof)
+    }
+
+    suspend fun executeLogout(
+        candidate: SourceSessionExchangeCandidate,
+        ticket: mihon.domain.sync.session.SourceSessionLogoutTicket,
+        permitted: suspend () -> Boolean,
+    ): DesktopSourceLogoutResult {
+        val contract = logoutContract(candidate) ?: return DesktopSourceLogoutResult.Stale
+        val source = sourceProvider().singleOrNull { it.id == candidate.scope.source.sourceId }
+            ?: return DesktopSourceLogoutResult.Stale
+        return logout.execute(source, candidate, contract, ticket, { authorized(candidate) != null }, permitted)
+    }
 
     override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean = authorized(candidate) != null
 
@@ -67,6 +93,7 @@ class DesktopSourceSessionPlatformAdapter(
             explicitDelete = false,
             cookies = managed,
             rawPreimageCookies = managed,
+            logoutProof = logout.peek(candidate),
         )
     }
 

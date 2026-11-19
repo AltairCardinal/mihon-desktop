@@ -105,6 +105,12 @@ data class AuthInboxIngestResult(
     val scope: AuthScopeSnapshot,
 )
 
+internal data class AuthLocalLogoutBinding(
+    val record: AuthSessionRecord,
+    val plaintextSha256: String,
+    val appliedInbox: Boolean,
+)
+
 internal class AuthScopePausedException(val status: AuthScopeCausalStatus) : SyncCryptoException(status.name)
 
 /**
@@ -170,6 +176,21 @@ class AuthSessionStore(
         record: AuthSessionRecord,
         afterWriteHook: (() -> Unit)? = null,
     ): StoredAuthOutboxEntry {
+        return enqueueOutboxChecked(material, record, afterWriteHook, null)
+    }
+
+    internal suspend fun enqueueBoundLogout(
+        material: SyncSpaceMaterial,
+        record: AuthSessionRecord,
+        binding: AuthLocalLogoutBinding,
+    ): StoredAuthOutboxEntry = enqueueOutboxChecked(material, record, null, binding)
+
+    private suspend fun enqueueOutboxChecked(
+        material: SyncSpaceMaterial,
+        record: AuthSessionRecord,
+        afterWriteHook: (() -> Unit)?,
+        binding: AuthLocalLogoutBinding?,
+    ): StoredAuthOutboxEntry {
         val encrypted = AuthSessionCryptoCodec.encrypt(aeadEngine, material, record)
         val wire = AuthSessionCryptoCodec.encodeWireEnvelope(encrypted)
         val now = clock()
@@ -182,6 +203,30 @@ class AuthSessionStore(
                 .executeAsOneOrNull()
                 ?.let(::toScopeSnapshot)
             val currentCausal = existing?.causalState ?: AuthScopeCausalState()
+            if (binding != null) {
+                val matches = if (binding.appliedInbox) {
+                    val row = sync_authQueries.getAppliedAuthInboxRecord(
+                        spaceId,
+                        generation,
+                        record.opaqueScopeId,
+                        binding.record.recordId,
+                    ).executeAsOneOrNull()
+                    existing?.appliedHeadId == binding.record.recordId &&
+                        row?.plaintext_sha256 == binding.plaintextSha256
+                } else {
+                    val row = sync_authQueries.latestPublishedLocalSession(
+                        spaceId,
+                        generation,
+                        record.opaqueScopeId,
+                        binding.record.actorId,
+                    ).executeAsOneOrNull()
+                    row != null && row.record_id == binding.record.recordId &&
+                        row.plaintext_sha256 == binding.plaintextSha256
+                }
+                if (!matches || binding.record.loginEpoch in currentCausal.revokedEpochs) {
+                    throw SyncCryptoException("local sign-out binding changed")
+                }
+            }
             val (nextCausal, outcome) = currentCausal.ingest(record, now)
             if (outcome == AuthIngestOutcome.REJECTED_REVOKED_EPOCH ||
                 outcome == AuthIngestOutcome.REJECTED_EPHEMERAL_EXPIRED ||
@@ -251,6 +296,56 @@ class AuthSessionStore(
             createdAtMillis = now,
         )
     }
+
+    internal suspend fun localLogoutBindings(
+        material: SyncSpaceMaterial,
+        opaqueScopeId: String,
+        actorId: String,
+    ): List<AuthLocalLogoutBinding> {
+        val space = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val records = handler.await(inTransaction = true) {
+            val current = sync_authQueries.getAuthScope(space, generation, opaqueScopeId).executeAsOneOrNull()
+            val published = sync_authQueries.latestPublishedLocalSession(space, generation, opaqueScopeId, actorId)
+                .executeAsOneOrNull()
+            val applied = current?.applied_head_id?.let { id ->
+                sync_authQueries.getAppliedAuthInboxRecord(space, generation, opaqueScopeId, id).executeAsOneOrNull()
+            }
+            buildList {
+                applied?.let { add(Triple(it.ciphertext_blob, it.plaintext_sha256, true)) }
+                published?.let { add(Triple(it.ciphertext_blob, it.plaintext_sha256, false)) }
+            }
+        }
+        return records.map { (wire, digest, inbox) ->
+            val envelope = AuthSessionCryptoCodec.decodeWireEnvelope(wire)
+            val record = AuthSessionCryptoCodec.decrypt(aeadEngine, material, envelope)
+            if (envelope.plaintextSha256Hex != digest || record.opaqueScopeId != opaqueScopeId ||
+                record.kind != AuthRecordKind.SESSION
+            ) {
+                throw SyncCryptoException("invalid local sign-out binding")
+            }
+            AuthLocalLogoutBinding(record, digest, inbox)
+        }
+    }
+
+    internal suspend fun outboxRecord(
+        space: String,
+        generation: Long,
+        scope: String,
+        id: String,
+    ): StoredAuthOutboxEntry? =
+        handler.awaitOneOrNull {
+            sync_authQueries.getAuthOutboxRecord(space, generation, scope, id)
+        }?.let(::toOutboxEntry)
+
+    internal suspend fun queuedOutboxForScope(
+        space: String,
+        generation: Long,
+        scope: String,
+    ): List<StoredAuthOutboxEntry> =
+        handler.awaitList {
+            sync_authQueries.listQueuedAuthOutboxForScope(space, generation, scope)
+        }.map(::toOutboxEntry)
 
     suspend fun queuedOutbox(spaceId: String, generation: Long): List<StoredAuthOutboxEntry> =
         handler.awaitList {

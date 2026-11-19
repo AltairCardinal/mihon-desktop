@@ -36,6 +36,8 @@ import mihon.domain.sync.session.AuthSessionCryptoCodec
 import mihon.domain.sync.session.AuthSessionRecord
 import mihon.domain.sync.session.SourceSessionAccountIdentity
 import mihon.domain.sync.session.SourceSessionDirection
+import mihon.domain.sync.session.SourceSessionLogoutProof
+import mihon.domain.sync.session.SourceSessionLogoutTicket
 import mihon.domain.sync.session.SourceSessionPolicyStamp
 import mihon.domain.sync.transport.SyncRepository
 import okio.ByteString.Companion.toByteString
@@ -50,6 +52,7 @@ data class PlatformSessionCapture(
     val cookies: List<SessionCookie>,
     val extraMaterials: List<AuthMaterialItem> = emptyList(),
     val rawPreimageCookies: List<SessionCookie> = cookies,
+    val logoutProof: SourceSessionLogoutProof? = null,
 ) {
     override fun toString(): String =
         "PlatformSessionCapture(opGen=$localOperationGeneration, explicitDelete=$explicitDelete, cookies=${cookies.size})"
@@ -76,6 +79,8 @@ interface SourceSessionPlatformAdapter {
         "source:${candidate.scope.source.sourceId}:${candidate.scope.origins.sorted().joinToString(",")}"
 
     suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture?
+
+    fun acknowledgeLogout(candidate: SourceSessionExchangeCandidate, proof: SourceSessionLogoutProof) = Unit
 
     suspend fun isLocalGenerationCurrent(candidate: SourceSessionExchangeCandidate, expectedGen: Long): Boolean
 
@@ -125,6 +130,12 @@ sealed interface AuthConflictChoice {
     data class UseRemote(val recordId: String) : AuthConflictChoice
 }
 
+sealed interface SourceLogoutEnqueueResult {
+    data class Queued(val recordId: String) : SourceLogoutEnqueueResult
+    data object Stale : SourceLogoutEnqueueResult
+    data object StorageFailure : SourceLogoutEnqueueResult
+}
+
 class AuthSourceSessionExchangePort(
     private val store: AuthSessionStore,
     private val platformAdapter: SourceSessionPlatformAdapter,
@@ -144,6 +155,176 @@ class AuthSourceSessionExchangePort(
     // Non-secret digests per opaqueScopeId to suppress duplicate writes and remote-apply reverse uploads.
     private val syncedMaterialDigests = mutableMapOf<String, String>()
     private val activeEpochs = mutableMapOf<String, String>()
+
+    private class LogoutConfirmation(
+        val ticket: SourceSessionLogoutTicket,
+        val context: SourceSessionExchangeContext,
+        val binding: AuthLocalLogoutBinding,
+        val lease: SourceSessionExchangeLease,
+    )
+    private val logoutConfirmations = java.util.concurrent.ConcurrentHashMap<String, LogoutConfirmation>()
+
+    suspend fun prepareSourceLogout(
+        context: SourceSessionExchangeContext,
+        candidate: SourceSessionExchangeCandidate,
+        lease: SourceSessionExchangeLease,
+    ): SourceSessionLogoutTicket? = runMutex.withLock {
+        logoutConfirmations.entries.removeAll { it.value.ticket.expiresAtMillis <= clock() }
+        if (context.material.descriptor.protection !is mihon.domain.sync.crypto.SyncSpaceProtection.Password ||
+            candidate.cookieContract == null || logoutConfirmations.size >= 32 || !canUseCandidate(candidate) ||
+            !lease.canTransfer(SourceSessionDirection.PUBLISH)
+        ) {
+            return@withLock null
+        }
+        val capture = platformAdapter.capture(candidate) ?: return@withLock null
+        if (capture.cookies.isEmpty() || capture.extraMaterials.isNotEmpty() ||
+            capture.explicitDelete
+        ) {
+            return@withLock null
+        }
+        val descriptor = context.material.descriptor
+        val key = platformAdapter.canonicalScopeKey(candidate)
+        val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+            AuthSessionCryptoCodec.deriveSubkeys(context.material).namingKey,
+            key,
+        )
+        val scope = store.scope(descriptor.spaceId, descriptor.generation, opaque)
+        if (scope?.status?.paused == true) return@withLock null
+        val digest = captureDigestHex(capture)
+        val matches = store.localLogoutBindings(context.material, opaque, context.actorId)
+            .filter {
+                it.record.loginEpoch !in scope?.causalState?.revokedEpochs.orEmpty() &&
+                    materialsDigestHex(it.record.materials) == digest
+            }
+        if (matches.map { it.record.loginEpoch }.distinct().size != 1) return@withLock null
+        val binding = matches.firstOrNull() ?: return@withLock null
+        if (!lease.canTransfer(SourceSessionDirection.PUBLISH) || !canUseCandidate(candidate) ||
+            !platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)
+        ) {
+            return@withLock null
+        }
+        val now = clock()
+        val ticket = SourceSessionLogoutTicket(
+            UUID.randomUUID().toString(), descriptor.spaceId, descriptor.generation,
+            key, candidate.scope.source, candidate.catalogRevision, binding.record.recordId, binding.record.loginEpoch,
+            digest, capture.localOperationGeneration, now, now + 120_000L,
+        )
+        logoutConfirmations[ticket.id] = LogoutConfirmation(ticket, context, binding, lease)
+        ticket
+    }
+
+    suspend fun cancelSourceLogout(ticket: SourceSessionLogoutTicket) = runMutex.withLock {
+        if (logoutConfirmations[ticket.id]?.ticket === ticket) logoutConfirmations.remove(ticket.id)
+    }
+
+    suspend fun sourceLogoutStillAllowed(
+        candidate: SourceSessionExchangeCandidate,
+        ticket: SourceSessionLogoutTicket,
+    ): Boolean {
+        val confirmation = logoutConfirmations[ticket.id] ?: return false
+        return confirmation.ticket === ticket && ticket.expiresAtMillis > clock() &&
+            confirmation.lease.canTransfer(SourceSessionDirection.PUBLISH) && canUseCandidate(candidate) &&
+            ticket.registrationId == candidate.catalogRevision && ticket.source == candidate.scope.source
+    }
+
+    suspend fun enqueueSourceLogout(
+        context: SourceSessionExchangeContext,
+        candidate: SourceSessionExchangeCandidate,
+        proof: SourceSessionLogoutProof,
+    ): SourceLogoutEnqueueResult = runMutex.withLock {
+        val ticket = proof.ticket
+        val descriptor = context.material.descriptor
+        if (!canUseCandidate(candidate) || descriptor.spaceId != ticket.spaceId ||
+            descriptor.generation != ticket.generation ||
+            ticket.canonicalScopeKey != platformAdapter.canonicalScopeKey(candidate) ||
+            ticket.source != candidate.scope.source ||
+            ticket.registrationId != candidate.catalogRevision
+        ) {
+            return@withLock SourceLogoutEnqueueResult.Stale
+        }
+        val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+            AuthSessionCryptoCodec.deriveSubkeys(context.material).namingKey,
+            ticket.canonicalScopeKey,
+        )
+        val recordId = "logout-${ticket.id}"
+        val existing = store.outboxRecord(descriptor.spaceId, descriptor.generation, opaque, recordId)
+        if (existing != null && existing.kind == AuthRecordKind.REVOKE) {
+            val stored = AuthSessionCryptoCodec.decrypt(
+                aeadEngine,
+                context.material,
+                AuthSessionCryptoCodec.decodeWireEnvelope(existing.wireEnvelope),
+            )
+            if (stored.parentRefs != listOf(ticket.recordId) || stored.revokedEpochs != setOf(ticket.loginEpoch) ||
+                stored.actorId != context.actorId
+            ) {
+                return@withLock SourceLogoutEnqueueResult.Stale
+            }
+            platformAdapter.acknowledgeLogout(candidate, proof)
+            logoutConfirmations.remove(ticket.id)
+            return@withLock SourceLogoutEnqueueResult.Queued(recordId)
+        }
+        val confirmation = logoutConfirmations[ticket.id] ?: return@withLock SourceLogoutEnqueueResult.Stale
+        if (confirmation.ticket !== ticket || confirmation.context.actorId != context.actorId ||
+            confirmation.context.repository != context.repository ||
+            confirmation.context.material.descriptor != descriptor ||
+            ticket.expiresAtMillis <= clock() || proof.completedAtMillis !in ticket.issuedAtMillis..clock() ||
+            proof.verifiedCookieKeys != candidate.cookieContract?.cookieKeys ||
+            !confirmation.lease.canTransfer(SourceSessionDirection.PUBLISH) || !canUseCandidate(candidate) ||
+            !platformAdapter.isLocalGenerationCurrent(candidate, proof.localOperationGeneration)
+        ) {
+            return@withLock SourceLogoutEnqueueResult.Stale
+        }
+        val capture = platformAdapter.capture(candidate) ?: return@withLock SourceLogoutEnqueueResult.Stale
+        if (capture.logoutProof !== proof || capture.cookies.isNotEmpty() || capture.extraMaterials.isNotEmpty() ||
+            capture.localOperationGeneration != proof.localOperationGeneration
+        ) {
+            return@withLock SourceLogoutEnqueueResult.Stale
+        }
+        val scope = store.scope(descriptor.spaceId, descriptor.generation, opaque)
+        if (scope?.status?.paused == true || !confirmation.lease.canTransfer(SourceSessionDirection.PUBLISH) ||
+            !canUseCandidate(candidate) ||
+            !platformAdapter.isLocalGenerationCurrent(candidate, proof.localOperationGeneration)
+        ) {
+            return@withLock SourceLogoutEnqueueResult.Stale
+        }
+        val causal = scope?.causalState ?: AuthScopeCausalState()
+        val record = AuthSessionRecord(
+            recordId = recordId, opaqueScopeId = opaque, scopeId = ticket.canonicalScopeKey,
+            adapterId = candidate.scope.adapter.id, adapterVersion = candidate.scope.adapter.version,
+            accountIdentity = SourceSessionAccountIdentity.Unknown, loginEpoch = "", actorId = context.actorId,
+            seq = (causal.actorWatermarks[context.actorId] ?: 0L) + 1L,
+            // A source-local sign-out is narrower than the separate whole-scope user command.
+            parentRefs = listOf(
+                ticket.recordId,
+            ),
+            kind = AuthRecordKind.REVOKE, revokedEpochs = setOf(ticket.loginEpoch),
+            revocationWatermark = causal.scopeRevocationWatermark + 1L,
+            recordedAtMillis = clock(),
+            materials = emptyList(),
+        )
+        try {
+            store.enqueueBoundLogout(context.material, record, confirmation.binding)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            updateProjection(
+                candidate.scope.source.sourceId,
+                opaque,
+                AuthScopeDeliveryState.FAILED,
+                lastError = "site signed out; sign-out record is not yet stored",
+            )
+            return@withLock SourceLogoutEnqueueResult.StorageFailure
+        }
+        platformAdapter.acknowledgeLogout(candidate, proof)
+        logoutConfirmations.remove(ticket.id)
+        updateProjection(
+            candidate.scope.source.sourceId,
+            opaque,
+            AuthScopeDeliveryState.RECEIVED_PENDING,
+            lastError = "site signed out; sign-out is queued for synchronization",
+        )
+        SourceLogoutEnqueueResult.Queued(recordId)
+    }
 
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         platformAdapter.candidates(spaceId, generation)
@@ -323,6 +504,53 @@ class AuthSourceSessionExchangePort(
         val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
         val sourceId = candidate.scope.source.sourceId
 
+        if (lease.canTransfer(SourceSessionDirection.PUBLISH)) {
+            val pending = store.queuedOutboxForScope(spaceId, generation, opaqueScopeId)
+                .filter { it.kind == AuthRecordKind.REVOKE }
+            if (pending.isNotEmpty()) {
+                val currentScope = store.scope(spaceId, generation, opaqueScopeId) ?: return
+                if (reportPausedScope(sourceId, opaqueScopeId, currentScope.status)) return
+                if (!lease.canTransfer(SourceSessionDirection.PUBLISH) || !canUseCandidate(candidate)) return
+                val records = pending.map { entry ->
+                    val record = AuthSessionCryptoCodec.decrypt(
+                        aeadEngine,
+                        material,
+                        AuthSessionCryptoCodec.decodeWireEnvelope(entry.wireEnvelope),
+                    )
+                    AuthGitPublishRecord(
+                        record,
+                        entry.wireEnvelope,
+                        // Only the durable Revoke is authorized for this retry. The channel
+                        // merges its own authenticated body into the existing remote index.
+                        AuthRemoteScopeIndex(adapterVersion = candidate.scope.adapter.version),
+                    )
+                }
+                val published = AuthGitChannel(ctx.transport, aeadEngine).publish(ctx.repository, material, records)
+                if (published.status == AuthGitPublishStatus.PUBLISHED) {
+                    pending.forEach {
+                        store.markOutboxStatus(
+                            spaceId,
+                            generation,
+                            opaqueScopeId,
+                            it.recordId,
+                            AuthOutboxStatus.PUBLISHED,
+                        )
+                    }
+                    activeEpochs.remove(opaqueScopeId)
+                    syncedMaterialDigests[opaqueScopeId] = EMPTY_DIGEST
+                    updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.REVOKED)
+                } else {
+                    updateProjection(
+                        sourceId,
+                        opaqueScopeId,
+                        AuthScopeDeliveryState.FAILED,
+                        lastError = published.error ?: "sign-out remains queued",
+                    )
+                }
+                return
+            }
+        }
+
         // Step 1: Apply pending persistent inbox entries (receive direction) before publishing local state.
         val appliedOrBlockedByInbox = processPendingInbox(
             material = material,
@@ -362,29 +590,9 @@ class AuthSourceSessionExchangePort(
 
         val nextSeq = (causal.actorWatermarks[ctx.actorId] ?: 0L) + 1L
         val parentRefs = (causal.heads.keys + causal.unacknowledgedRevokeIds).sorted()
-        val record = if (capture.explicitDelete) {
-            val epochToRevoke = activeEpochs[opaqueScopeId]
-                ?: causal.heads.values.map { it.loginEpoch }.firstOrNull { it.isNotBlank() }
-                ?: return
-            AuthSessionRecord(
-                recordId = "rev-${ctx.actorId}-$nextSeq-${UUID.randomUUID().toString().take(8)}",
-                opaqueScopeId = opaqueScopeId,
-                scopeId = scopeKey,
-                adapterId = candidate.scope.adapter.id,
-                adapterVersion = candidate.scope.adapter.version,
-                accountIdentity = SourceSessionAccountIdentity.Unknown,
-                loginEpoch = "",
-                actorId = ctx.actorId,
-                seq = nextSeq,
-                parentRefs = parentRefs,
-                kind = AuthRecordKind.REVOKE,
-                revokedEpochs = setOf(epochToRevoke),
-                revocationWatermark = causal.scopeRevocationWatermark + 1L,
-                expiryPolicy = AuthExpiryPolicy.Persistent,
-                recordedAtMillis = clock(),
-                materials = emptyList(),
-            )
-        } else {
+        // Native absence/expiry/host clearing carries no cross-device sign-out authority.
+        if (capture.explicitDelete) return
+        val record = run {
             val epoch = activeEpochs[opaqueScopeId]?.takeUnless { it in causal.revokedEpochs }
                 ?: UUID.randomUUID().toString()
             val materials = capture.cookies.map { it.toAuthMaterialItem() } + capture.extraMaterials

@@ -185,6 +185,34 @@ class SourceSessionExchangeStage(
         }
     }
 
+    /** Uses the same admission/stamp as exchange; the UI owner survives the preparation coroutine. */
+    suspend fun confirmedActionLease(
+        descriptor: SyncSpaceDescriptor,
+        candidate: SourceSessionExchangeCandidate,
+        stillConnected: suspend () -> Boolean,
+        owner: kotlinx.coroutines.Job,
+    ): SourceSessionExchangeLease? {
+        val snapshot = catalog(descriptor) ?: return null
+        if (snapshot.size > MAX_CANDIDATES) return null
+        val initial = evaluate(candidate, descriptor, stillConnected)
+        if (!initial.effective) return null
+        val active = AtomicBoolean(true)
+        val identity = scopeIdentity(candidate.scope)
+        return SourceSessionExchangeLease(initial.stamp) { direction, existingAccount ->
+            if (!active.get() || !owner.isActive) {
+                false
+            } else {
+                val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES }
+                    ?.filter { scopeIdentity(it.scope) == identity }?.singleOrNull()
+                val checked = current?.let { evaluate(it, descriptor, stillConnected, direction, existingAccount) }
+                val valid =
+                    active.get() && owner.isActive && checked?.effective == true && checked.stamp == initial.stamp
+                if (!valid) active.set(false)
+                valid
+            }
+        }
+    }
+
     private fun catalog(descriptor: SyncSpaceDescriptor): List<SourceSessionExchangeCandidate>? = try {
         port.candidates(descriptor.spaceId, descriptor.generation).take(MAX_CANDIDATES + 1).map { candidate ->
             // Freeze host-owned collections so a mutation during suspension cannot alter admission.
