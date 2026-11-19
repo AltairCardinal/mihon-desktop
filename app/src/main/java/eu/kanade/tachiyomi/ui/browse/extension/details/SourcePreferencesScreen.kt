@@ -37,12 +37,21 @@ import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.preference.SharedPreferencesDataStore
 import eu.kanade.tachiyomi.data.sync.AndroidPluginAccountSessions
+import eu.kanade.tachiyomi.data.sync.AndroidSourceLogoutResult
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.SourcePreferenceScreenSetup
 import eu.kanade.tachiyomi.source.setupSourcePreferenceScreen
 import eu.kanade.tachiyomi.source.sourcePreferences
 import eu.kanade.tachiyomi.widget.TachiyomiTextInputEditText.Companion.setIncognito
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import mihon.data.sync.runtime.enqueueSourceLogout
+import mihon.data.sync.runtime.prepareSourceLogout
+import mihon.data.sync.runtime.sourceLogoutStillAllowed
+import mihon.data.sync.session.SourceLogoutEnqueueResult
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.screens.LoadingScreen
 import uy.kohesive.injekt.Injekt
@@ -184,6 +193,7 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
     private fun attachHostSourceSessionPreferences(
         source: eu.kanade.tachiyomi.source.online.HttpSource,
         sourceScreen: PreferenceScreen,
+        observeBinding: Boolean = true,
     ) {
         val syncRuntime = runCatching { Injekt.get<mihon.data.sync.runtime.SyncRuntime>() }.getOrNull() ?: return
         val ctx = requireContext()
@@ -218,6 +228,14 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
             order = -100
         }
         sourceScreen.addPreference(category)
+
+        if (observeBinding && connection?.protectionMode == null) {
+            lifecycleScope.launch {
+                syncRuntime.panel.state.first { it.connection?.protectionMode != null }
+                sourceScreen.removePreference(category)
+                attachHostSourceSessionPreferences(source, sourceScreen, observeBinding = false)
+            }
+        }
 
         val togglePref = androidx.preference.SwitchPreferenceCompat(ctx).apply {
             key = "mihon_host_source_session_sync_${source.id}"
@@ -273,6 +291,100 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
         }
         category.addPreference(togglePref)
 
+        val logoutAdapter = runCatching {
+            Injekt.get<mihon.data.sync.session.SourceSessionPlatformAdapter>()
+                as? eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter
+        }.getOrNull()
+        if (candidate != null && logoutAdapter?.logoutContract(candidate) != null &&
+            connection?.protectionMode == "password"
+        ) {
+            val logoutPreference = androidx.preference.Preference(ctx).apply {
+                key = "mihon_host_source_session_logout_${source.id}"
+                title = MR.strings.source_session_site_logout_action.getString(ctx)
+                isPersistent = false
+                isIconSpaceReserved = false
+                isEnabled = supported && panelState.sourceSessionsEnabled &&
+                    (sourceKey?.let { syncRuntime.preferences.sourceSessions.source(it).requested } ?: false)
+            }
+            logoutPreference.setOnPreferenceClickListener {
+                logoutPreference.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        val proof = logoutAdapter.pendingLogout(candidate)
+                        val ticket =
+                            proof?.ticket
+                                ?: syncRuntime.prepareSourceLogout(candidate, lifecycleScope.coroutineContext.job)
+                        if (ticket == null || !syncRuntime.sourceLogoutStillAllowed(candidate, ticket)) {
+                            logoutPreference.summary =
+                                MR.strings.source_session_site_logout_failed.getString(ctx)
+                            logoutPreference.isEnabled = true
+                            return@launch
+                        }
+                        androidx.appcompat.app.AlertDialog.Builder(ctx)
+                            .setTitle(MR.strings.source_session_site_logout_title.getString(ctx))
+                            .setMessage(MR.strings.source_session_site_logout_body.getString(ctx))
+                            .setNegativeButton(tachiyomi.i18n.MR.strings.action_cancel.getString(ctx)) { _, _ ->
+                                lifecycleScope.launch { syncRuntime.authSourceSessionPort?.cancelSourceLogout(ticket) }
+                                logoutPreference.isEnabled = true
+                            }
+                            .setOnCancelListener {
+                                lifecycleScope.launch { syncRuntime.authSourceSessionPort?.cancelSourceLogout(ticket) }
+                                logoutPreference.isEnabled = true
+                            }
+                            .setPositiveButton(
+                                MR.strings.source_session_site_logout_action.getString(ctx),
+                            ) {
+                                    _,
+                                    _,
+                                ->
+                                lifecycleScope.launch {
+                                    try {
+                                        val result =
+                                            proof?.let {
+                                                AndroidSourceLogoutResult.Verified(it)
+                                            }
+                                                ?: logoutAdapter.executeLogout(candidate, ticket) {
+                                                    syncRuntime.sourceLogoutStillAllowed(candidate, ticket)
+                                                }
+                                        logoutPreference.summary =
+                                            if (result is AndroidSourceLogoutResult.Verified) {
+                                                when (syncRuntime.enqueueSourceLogout(candidate, result.proof)) {
+                                                    is SourceLogoutEnqueueResult.Queued ->
+                                                        MR.strings.source_session_site_logout_queued.getString(ctx)
+                                                    SourceLogoutEnqueueResult.StorageFailure ->
+                                                        MR.strings.source_session_site_logout_retry.getString(ctx)
+                                                    SourceLogoutEnqueueResult.Stale ->
+                                                        MR.strings.source_session_site_logout_failed.getString(ctx)
+                                                }
+                                            } else {
+                                                syncRuntime.authSourceSessionPort?.cancelSourceLogout(ticket)
+                                                MR.strings.source_session_site_logout_failed.getString(
+                                                    ctx,
+                                                )
+                                            }
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        logoutPreference.summary =
+                                            MR.strings.source_session_site_logout_failed.getString(ctx)
+                                    } finally {
+                                        logoutPreference.isEnabled = true
+                                    }
+                                }
+                            }.show()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        logoutPreference.summary =
+                            MR.strings.source_session_site_logout_failed.getString(ctx)
+                        logoutPreference.isEnabled = true
+                    }
+                }
+                true
+            }
+            category.addPreference(logoutPreference)
+        }
+
         val localClearPref = androidx.preference.Preference(ctx).apply {
             key = "mihon_host_source_session_local_clear_${source.id}"
             title = tachiyomi.i18n.MR.strings.sync_source_sessions_local_clear.getString(ctx)
@@ -282,7 +394,9 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
             setOnPreferenceClickListener {
                 val url = okhttp3.HttpUrl.Companion.run { source.baseUrl.toHttpUrlOrNull() }
                 if (url != null && networkHelper != null) {
-                    networkHelper.cookieJar.remove(url)
+                    runCatching { networkHelper.cookieJar.remove(url) }.onFailure {
+                        summary = tachiyomi.i18n.MR.strings.sync_source_sessions_status_needs_restart.getString(ctx)
+                    }
                 }
                 true
             }

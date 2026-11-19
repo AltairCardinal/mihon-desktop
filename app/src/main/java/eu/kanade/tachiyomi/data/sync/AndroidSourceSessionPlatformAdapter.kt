@@ -18,6 +18,9 @@ import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.domain.sync.session.AuthMaterialItem
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
+import mihon.domain.sync.session.SourceSessionLogoutContracts
+import mihon.domain.sync.session.SourceSessionLogoutProof
+import mihon.domain.sync.session.SourceSessionLogoutTicket
 import mihon.domain.sync.session.SourceSessionScope
 import mihon.domain.sync.session.SourceSessionSourceIdentity
 import mihon.domain.sync.session.SourceSessionSourceTrust
@@ -33,9 +36,31 @@ class AndroidSourceSessionPlatformAdapter(
     private val processEpoch: String = UUID.randomUUID().toString(),
     contracts: SourceSessionCookieContracts = SourceSessionCookieContracts(),
     private val registrationRevision: () -> String = { "" },
+    private val logoutContracts: SourceSessionLogoutContracts = SourceSessionLogoutContracts(),
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
+    private val logout = AndroidSourceLogoutCoordinator(this, clock)
     override val supportsHotApply = false
+
+    fun logoutContract(candidate: SourceSessionExchangeCandidate) = authorized(candidate)?.let(logoutContracts::find)
+
+    fun pendingLogout(candidate: SourceSessionExchangeCandidate): SourceSessionLogoutProof? =
+        if (authorized(candidate) != null) logout.peek(candidate) else null
+
+    override fun acknowledgeLogout(candidate: SourceSessionExchangeCandidate, proof: SourceSessionLogoutProof) {
+        if (candidate.scope.source == proof.ticket.source) logout.acknowledge(proof)
+    }
+
+    suspend fun executeLogout(
+        candidate: SourceSessionExchangeCandidate,
+        ticket: SourceSessionLogoutTicket,
+        permitted: suspend () -> Boolean,
+    ): AndroidSourceLogoutResult {
+        val contract = logoutContract(candidate) ?: return AndroidSourceLogoutResult.Stale
+        val source = sourceProvider().singleOrNull { it.id == candidate.scope.source.sourceId }
+            ?: return AndroidSourceLogoutResult.Stale
+        return logout.execute(source, candidate, contract, ticket, { authorized(candidate) != null }, permitted)
+    }
 
     override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean = authorized(candidate) != null
 
@@ -81,6 +106,7 @@ class AndroidSourceSessionPlatformAdapter(
             false,
             managed,
             rawPreimageCookies = managed,
+            logoutProof = logout.peek(candidate),
         )
     }
 

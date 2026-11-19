@@ -128,6 +128,17 @@ class AndroidCookieChangesContractTest {
         )
     }
 
+    @Test fun historicDeleteIsNotCurrentAfterAnotherHostMutation() {
+        val watch = watch("logout-current-operation")
+        val deletion = AndroidCookieChanges.start(url.host, AndroidCookieChangeOrigin.JarWrite)
+        AndroidCookieChanges.complete(deletion, setOf(watch.identity))
+        val generation = requireNotNull(AndroidCookieChanges.hostOperationGeneration(url.host))
+        assertTrue(AndroidCookieChanges.isCurrentOperation(url.host, deletion.id, generation))
+        val replacement = AndroidCookieChanges.start(url.host, AndroidCookieChangeOrigin.JarWrite)
+        AndroidCookieChanges.complete(replacement)
+        assertFalse(AndroidCookieChanges.isCurrentOperation(url.host, deletion.id, generation))
+    }
+
     @Test fun disjointHostClearIsNotSupersededByUnrelatedHostWrite() {
         val urlA = "https://site-a.example.test/".toHttpUrl()
         val urlB = "https://site-b.other.test/".toHttpUrl()

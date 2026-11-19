@@ -86,7 +86,7 @@ class AndroidCookieJar : CookieJar {
         observe(url, cookies.map { it.path })
         val urlString = url.toString()
 
-        if (manager != null) AndroidCookieSessions.save(manager, url, cookies)
+        if (manager != null) AndroidCookieSessions.save(manager, this, url, cookies)
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {

@@ -176,7 +176,9 @@ object AndroidCookieSessions {
 
     internal fun hasManagedBinding(): Boolean = bound.get() != null && engine != null
 
-    internal fun save(manager: CookieManager, url: HttpUrl, cookies: List<Cookie>) = access(unknown = true) {
+    internal fun save(manager: CookieManager, jar: AndroidCookieJar, url: HttpUrl, cookies: List<Cookie>) = access(
+        unknown = true,
+    ) {
         markUnsafe()
         if (cookies.isEmpty()) return@access
         val managed = hasManagedBinding()
@@ -202,19 +204,39 @@ object AndroidCookieSessions {
             val submitted = CountDownLatch(1)
             val done = CountDownLatch(cookies.size)
             val remaining = java.util.concurrent.atomic.AtomicInteger(cookies.size)
+            val deleted = java.util.concurrent.ConcurrentHashMap.newKeySet<CookieKey>()
+            val watches = AndroidCookieChanges.declarations(url.host)
+            fun finish() {
+                if (remaining.decrementAndGet() != 0) return
+                val verified = if (AndroidCookieChanges.current(change)) {
+                    watches.filter { watch ->
+                        watch.key in deleted && AndroidCookieChanges.current(change) &&
+                            runCatching { AndroidCookieChanges.absent(watch, jar) }.getOrDefault(false) &&
+                            AndroidCookieChanges.current(change)
+                    }.mapTo(mutableSetOf()) { it.identity }
+                } else {
+                    emptySet()
+                }
+                AndroidCookieChanges.complete(change, verified)
+            }
             cookies.forEach { nativeStart() }
             val write = Runnable {
                 cookies.forEach { cookie ->
                     try {
-                        manager.setCookie(url.toString(), cookie.toString()) {
+                        manager.setCookie(url.toString(), cookie.toString()) { accepted ->
+                            if (accepted && cookie.persistent && cookie.hostOnly && cookie.domain == url.host &&
+                                cookie.expiresAt <= System.currentTimeMillis()
+                            ) {
+                                deleted.add(CookieKey(cookie.name, cookie.domain, cookie.path))
+                            }
                             nativeEnd()
-                            if (remaining.decrementAndGet() == 0) AndroidCookieChanges.complete(change)
+                            finish()
                             done.countDown()
                         }
                     } catch (_: RuntimeException) {
                         synchronized(lock) { unsafe = true }
                         nativeEnd()
-                        if (remaining.decrementAndGet() == 0) AndroidCookieChanges.complete(change)
+                        finish()
                         done.countDown()
                     }
                 }

@@ -182,6 +182,11 @@ object AndroidCookieChanges {
         (operation shl 20) xor authority
     }
 
+    /** A historical event is proof only while its exact operation is still the current authority. */
+    fun isCurrentOperation(host: String, eventOperation: Long, generation: Long): Boolean = synchronized(lock) {
+        eventOperation == operation && hostOperationGeneration(host) == generation
+    }
+
     fun events(watch: AndroidCookieWatch, after: Long = 0): AndroidCookieChangeBatch = synchronized(lock) {
         val slot = slots[watch.identity] ?: return@synchronized AndroidCookieChangeBatch(emptyList(), true)
         AndroidCookieChangeBatch(

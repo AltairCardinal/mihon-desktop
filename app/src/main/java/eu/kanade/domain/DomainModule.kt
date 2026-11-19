@@ -150,6 +150,7 @@ class DomainModule : InjektModule {
         addSingletonFactory<SyncSecureStore> { AndroidSyncSecureStore(get<Application>()) }
         addSingletonFactory { mihon.data.sync.session.AuthSessionStore(get()) }
         addSingletonFactory { mihon.domain.sync.session.SourceSessionCookieContracts() }
+        addSingletonFactory { mihon.domain.sync.session.SourceSessionLogoutContracts() }
         addSingletonFactory<mihon.data.sync.session.SourceSessionPlatformAdapter> {
             val sources = get<SourceManager>()
             val extensions = get<ExtensionManager>()
@@ -158,6 +159,7 @@ class DomainModule : InjektModule {
                 sourceProvider = { sources.getOnlineSources() },
                 trustResolver = extensions::sourceSessionTrust,
                 contracts = get(),
+                logoutContracts = get(),
             )
         }
         addSingletonFactory {
