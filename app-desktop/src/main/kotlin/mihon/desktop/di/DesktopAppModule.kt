@@ -1600,7 +1600,7 @@ internal suspend fun initUILayer(
             applicationScope,
             onStopped = syncRuntime::stopPanel,
             resumeIfNeeded = syncRuntime::resumeIfNeeded,
-            recoveryDelayMillis = syncRuntime::recoveryDelayMillis,
+            scheduledRecoveryDelayMillis = syncRuntime::scheduledRecoveryDelayMillis,
         )
         Injekt.addSingleton(syncScheduler)
         val autoBackupScheduler = registerDesktopBackup(

@@ -9,6 +9,7 @@ import mihon.desktop.DesktopRuntimeService
 import mihon.domain.sync.runtime.SyncCoordinator
 import mihon.domain.sync.runtime.SyncPreferences
 import mihon.domain.sync.runtime.SyncRunPort
+import mihon.domain.sync.runtime.SyncRunProblem
 import mihon.domain.sync.runtime.SyncRunResult
 import mihon.domain.sync.runtime.SyncRunStatus
 import mihon.domain.sync.runtime.SyncTrigger
@@ -203,15 +204,18 @@ class DesktopSyncSchedulerTest {
         val coordinator = SyncCoordinator(
             SyncRunPort {
                 triggers += it
-                if (++calls == 1) SyncRunResult(SyncRunStatus.FAILED, problem = mihon.domain.sync.runtime.SyncRunProblem.NETWORK)
-                else SyncRunResult(SyncRunStatus.SUCCESS)
+                if (++calls == 1) {
+                    SyncRunResult(SyncRunStatus.FAILED, problem = SyncRunProblem.NETWORK)
+                } else {
+                    SyncRunResult(SyncRunStatus.SUCCESS)
+                }
             },
         )
         val scheduler = DesktopSyncScheduler(
             coordinator,
             preferences,
             backgroundScope,
-            recoveryDelayMillis = { 1_000L },
+            scheduledRecoveryDelayMillis = { 1_000L },
             resumeIfNeeded = { false },
         )
         scheduler.start()

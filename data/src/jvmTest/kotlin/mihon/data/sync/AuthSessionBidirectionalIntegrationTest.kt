@@ -222,9 +222,11 @@ class AuthSessionBidirectionalIntegrationTest {
                 assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
                 assertTrue(!peer.runtime.hasResumableRun())
                 val queued = peer.store.queuedOutbox(space, generation).single()
+                assertTrue(peer.runtime.isRecoveryDue(), "An authorized outbox is work for the recovery scheduler")
 
                 peer.runtime.preferences.sourceSessions.setGlobal(false)
                 val before = git.server.requestCount
+                assertTrue(!peer.runtime.isRecoveryDue())
                 assertTrue(!peer.runtime.resumeIfNeeded())
                 assertEquals(SyncRunStatus.SKIPPED, peer.runtime.coordinator.synchronize(SyncTrigger.RECOVERY).status)
                 assertEquals(before, git.server.requestCount)
@@ -233,6 +235,7 @@ class AuthSessionBidirectionalIntegrationTest {
                 peer.runtime.preferences.sourceSessions.setGlobal(true)
                 assertTrue(peer.runtime.resumeIfNeeded(), "There is eligible auth work without an unfinished book run")
                 assertTrue(peer.store.queuedOutbox(space, generation).isEmpty())
+                assertTrue(!peer.runtime.isRecoveryDue())
                 val transport = peer.transport(material)
                 val snapshot = transport.readSnapshot(repository, space, generation).getOrThrow()
                 val remote = mihon.data.sync.transport.AuthGitChannel(transport).receive(repository, material, snapshot)

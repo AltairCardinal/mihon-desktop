@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import mihon.desktop.DesktopRuntimeService
 import mihon.domain.sync.runtime.SyncCoordinator
 import mihon.domain.sync.runtime.SyncPreferences
+import mihon.domain.sync.runtime.SyncRunProblem
 import mihon.domain.sync.runtime.SyncTrigger
 
 class DesktopSyncScheduler(
@@ -24,7 +25,7 @@ class DesktopSyncScheduler(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val onStopped: suspend () -> Unit = {},
     private val resumeIfNeeded: suspend () -> Boolean = { false },
-    private val recoveryDelayMillis: suspend () -> Long = { 0L },
+    private val scheduledRecoveryDelayMillis: suspend () -> Long? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : DesktopRuntimeService {
     private var job: Job? = null
@@ -33,15 +34,18 @@ class DesktopSyncScheduler(
     @Synchronized
     override fun start() {
         if (job?.isActive == true) return
+        val initialCompletion = coordinator.activity.value.completion
         job = scope.launch {
             coroutineScope {
                 launch {
-                    var observedCompletion = coordinator.activity.value.completion
+                    var observedCompletion = initialCompletion
                     coordinator.activity.collect { activity ->
                         if (activity.completion == observedCompletion) return@collect
                         observedCompletion = activity.completion
-                        if (activity.result?.problem == mihon.domain.sync.runtime.SyncRunProblem.NETWORK) {
-                            val delayMillis = recoveryDelayMillis().coerceAtLeast(0L)
+                        if (activity.completedTrigger != SyncTrigger.RECOVERY ||
+                            activity.result?.problem == SyncRunProblem.NETWORK
+                        ) {
+                            val delayMillis = scheduledRecoveryDelayMillis() ?: return@collect
                             if (delayMillis > 0) delay(delayMillis)
                             try {
                                 if (!resumeIfNeeded()) coordinator.synchronize(SyncTrigger.RECOVERY)

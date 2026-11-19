@@ -706,26 +706,30 @@ class SyncRuntime(
     }
 
     /** Returns whether an accepted automatic run is allowed to make its next attempt now. */
-    suspend fun isRecoveryDue(): Boolean {
-        val connection = connection() ?: return false
-        if (recoveryBlocked(connection)) return false
-        return runStore.active(connection.spaceId, connection.generation)?.let {
-            isResumable(it) && maxOf(it.nextRetryAt, scheduledAccountHttpNotBefore(connection)) <= clock()
-        } == true
-    }
+    suspend fun isRecoveryDue(): Boolean = scheduledRecoveryDelayMillis() == 0L
 
     /** Delay used when the platform schedules the durable recovery wake-up. */
-    suspend fun recoveryDelayMillis(): Long {
-        val connection = connection() ?: return 0L
-        if (recoveryBlocked(connection)) return 0L
-        return runStore.active(connection.spaceId, connection.generation)?.let {
-            if (isResumable(it)) {
-                (maxOf(it.nextRetryAt, scheduledAccountHttpNotBefore(connection)) - clock()).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-        } ?: 0L
+    suspend fun recoveryDelayMillis(): Long = scheduledRecoveryDelayMillis() ?: 0L
+
+    /** Null means there is no authorized work to schedule. */
+    suspend fun scheduledRecoveryDelayMillis(): Long? = connectionMutex.withLock {
+        val connection = rawConnection() ?: return@withLock null
+        if (recoveryBlocked(connection)) return@withLock null
+        val run = runStore.active(connection.spaceId, connection.generation)
+        val retryAt = if (run != null) {
+            if (!isResumable(run)) return@withLock null
+            run.nextRetryAt
+        } else {
+            if (automaticRetryExhausted(connection) || !hasAuthorizedSourcePublish(connection)) return@withLock null
+            0L
+        }
+        (maxOf(retryAt, scheduledAccountHttpNotBefore(connection)) - clock()).coerceAtLeast(0L)
     }
+
+    private suspend fun automaticRetryExhausted(connection: SyncConnection): Boolean =
+        runStore.latest(connection.spaceId, connection.generation)?.let {
+            it.state == SyncRunState.FAILED && it.stopReason == "retry_exhausted"
+        } == true
 
     private suspend fun accountHttpNotBefore(connection: SyncConnection): Long =
         try {
@@ -775,7 +779,7 @@ class SyncRuntime(
         if (run == null) {
             val eligible = connectionMutex.withLock {
                 val current = rawConnection()?.takeIf { it == connection } ?: return@withLock false
-                hasAuthorizedSourcePublish(current)
+                !automaticRetryExhausted(current) && hasAuthorizedSourcePublish(current)
             }
             if (!eligible) return false
             if (scheduledAccountHttpNotBefore(connection) <= clock()) coordinator.synchronize(SyncTrigger.RECOVERY)
@@ -1308,11 +1312,7 @@ class SyncRuntime(
             // eligible run separately.
             return@withLock diagnosticSkip(SyncJournalCode.STARTUP_ACTIVE, active?.runId, trigger)
         }
-        if (trigger == SyncTrigger.STARTUP && active == null &&
-            runStore.latest(connection.spaceId, connection.generation)?.let {
-                it.state == SyncRunState.FAILED && it.stopReason == "retry_exhausted"
-            } == true
-        ) {
+        if (trigger == SyncTrigger.STARTUP && active == null && automaticRetryExhausted(connection)) {
             return@withLock diagnosticSkip(SyncJournalCode.RETRY_EXHAUSTED, active?.runId, trigger)
         }
         if (trigger == SyncTrigger.RECOVERY &&
@@ -1331,9 +1331,7 @@ class SyncRuntime(
             return@withLock diagnosticSkip(SyncJournalCode.RETRY_NOT_DUE, active?.runId, trigger)
         }
         if (trigger in setOf(SyncTrigger.RECOVERY, SyncTrigger.PERIODIC) && active == null &&
-            runStore.latest(connection.spaceId, connection.generation)?.let {
-                it.state == SyncRunState.FAILED && it.stopReason == "retry_exhausted"
-            } == true
+            automaticRetryExhausted(connection)
         ) {
             return@withLock diagnosticSkip(SyncJournalCode.RETRY_EXHAUSTED, active?.runId, trigger)
         }

@@ -39,6 +39,7 @@ import mihon.domain.sync.session.AuthSessionCryptoCodec
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
 import mihon.domain.sync.transport.SyncInitializationResult
+import mockwebserver3.MockResponse
 import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -133,6 +134,12 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                         endpoints = GitHubAuthEndpoints("$api/device", "$api/token", api),
                         sourceSessionExchange = Injekt.get<AuthSourceSessionExchangePort>(),
                     )
+                    val scheduler = DesktopSyncScheduler(
+                        runtime.coordinator,
+                        runtime.preferences,
+                        resumeIfNeeded = runtime::resumeIfNeeded,
+                        scheduledRecoveryDelayMillis = runtime::scheduledRecoveryDelayMillis,
+                    )
                     try {
                         openProtectedSpace(runtime, fixture)
                         val connection = requireNotNull(runtime.connection())
@@ -156,8 +163,16 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                         )
                         val book = manga.insertNetworkManga(listOf(initial)).single()
                         manga.update(MangaUpdate(book.id, favorite = true, syncContext = SyncMutationContext.User))
+                        scheduler.start()
+                        fixture.git.nextCreateBlobResponse = MockResponse(code = 500)
                         val sync = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
                         assertEquals(SyncRunStatus.SUCCESS, sync.status, sync.toString())
+                        withTimeout(10_000) {
+                            runtime.coordinator.activity.first { activity ->
+                                activity.completedTrigger == SyncTrigger.RECOVERY &&
+                                    activity.result?.status == SyncRunStatus.SUCCESS
+                            }
+                        }
 
                         fun authPathWrites() = fixture.git.pathWrites.entries
                             .filter { it.key.startsWith(".mihon-sync/auth-v1/") }
@@ -259,6 +274,8 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                         File(exchangeDir, "windows-revoked").createNewFile()
                         awaitPeer(exchangeDir, "android-revoke-accepted")
                     } finally {
+                        scheduler.stop()
+                        scheduler.awaitStopped()
                         runtime.stopPanel()
                         manager.getInstalledExtensions().forEach { manager.removeExtension(it) }
                     }

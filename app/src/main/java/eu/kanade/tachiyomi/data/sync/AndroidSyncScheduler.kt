@@ -16,10 +16,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.domain.sync.runtime.SyncPreferences
+import mihon.domain.sync.runtime.SyncRunProblem
 import mihon.domain.sync.runtime.SyncTrigger
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
@@ -37,6 +37,7 @@ class AndroidSyncScheduler(
     @Synchronized
     fun start(scope: CoroutineScope): Job {
         running?.takeIf { it.isActive }?.let { return it }
+        val initialCompletion = runtime.coordinator.activity.value.completion
         return scope.launch(Dispatchers.IO) {
             launch {
                 try {
@@ -49,18 +50,16 @@ class AndroidSyncScheduler(
                 }
             }
             launch {
-                var observedCompletion = runtime.coordinator.activity.value.completion
-                runtime.coordinator.activity
-                    .map { it.completion to it.result }
-                    .distinctUntilChanged()
-                    .collect { (completion, result) ->
-                        if (completion != observedCompletion) {
-                            observedCompletion = completion
-                            if (result?.problem == mihon.domain.sync.runtime.SyncRunProblem.NETWORK) {
-                                enqueueRecovery(runtime.recoveryDelayMillis())
-                            }
-                        }
+                var observedCompletion = initialCompletion
+                runtime.coordinator.activity.collect { activity ->
+                    if (activity.completion == observedCompletion) return@collect
+                    observedCompletion = activity.completion
+                    if (activity.completedTrigger != SyncTrigger.RECOVERY ||
+                        activity.result?.problem == SyncRunProblem.NETWORK
+                    ) {
+                        runtime.scheduledRecoveryDelayMillis()?.let(::enqueueRecovery)
                     }
+                }
             }
             launch {
                 val preferences = runtime.preferences
@@ -86,7 +85,7 @@ class AndroidSyncScheduler(
                 if (!resumed && runtime.preferences.startup.get()) {
                     runtime.coordinator.synchronize(SyncTrigger.STARTUP)
                 }
-                enqueueRecovery(runtime.recoveryDelayMillis())
+                runtime.scheduledRecoveryDelayMillis()?.let(::enqueueRecovery)
             }
         }.also { running = it }
     }

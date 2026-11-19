@@ -62,6 +62,7 @@ data class SyncActivity(
     val trigger: SyncTrigger? = null,
     val completion: Long = 0,
     val result: SyncRunResult? = null,
+    val completedTrigger: SyncTrigger? = null,
 )
 
 /** One coordinator per application, shared by foreground and scheduled callers. */
@@ -136,6 +137,7 @@ class SyncCoordinator(private val port: SyncRunPort) {
                         mutableActivity.value = SyncActivity(
                             completion = mutableActivity.value.completion + 1,
                             result = result,
+                            completedTrigger = next,
                         )
                         current.completion.complete(result)
                     } else {

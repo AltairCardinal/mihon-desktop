@@ -386,8 +386,7 @@ class AndroidSyncRuntimeWiringTest {
             calls++
             SyncRunResult(SyncRunStatus.SKIPPED)
         }
-        coEvery { runtime.hasResumableRun() } returns true
-        coEvery { runtime.isRecoveryDue() } returns true
+        coEvery { runtime.scheduledRecoveryDelayMillis() } returns 0L
         coEvery { runtime.resumeIfNeeded() } returns true
         val worker = TestListenableWorkerBuilder<SyncWorker>(context)
             .setInputData(workDataOf(SyncWorker.RECOVERY_KEY to true))
@@ -404,8 +403,7 @@ class AndroidSyncRuntimeWiringTest {
             calls++
             SyncRunResult(SyncRunStatus.SKIPPED)
         }
-        coEvery { runtime.hasResumableRun() } returns true
-        coEvery { runtime.isRecoveryDue() } returns false
+        coEvery { runtime.scheduledRecoveryDelayMillis() } returns 15_000L
         val worker = TestListenableWorkerBuilder<SyncWorker>(context)
             .setInputData(workDataOf(SyncWorker.RECOVERY_KEY to true))
             .build()
@@ -417,7 +415,7 @@ class AndroidSyncRuntimeWiringTest {
     @Test
     fun `manual network failure schedules a durable recovery wake`() = runBlocking {
         val runtime = runtime { SyncRunResult(SyncRunStatus.FAILED, problem = SyncRunProblem.NETWORK) }
-        coEvery { runtime.recoveryDelayMillis() } returns 15_000L
+        coEvery { runtime.scheduledRecoveryDelayMillis() } returns 15_000L
         runtime.preferences.startup.set(false)
         AndroidSyncScheduler(context, runtime).start(scope)
 
@@ -470,9 +468,7 @@ class AndroidSyncRuntimeWiringTest {
         return mockk<SyncRuntime> {
             every { this@mockk.coordinator } returns coordinator
             every { this@mockk.preferences } returns prefs
-            coEvery { this@mockk.hasResumableRun() } returns false
-            coEvery { this@mockk.isRecoveryDue() } returns false
-            coEvery { this@mockk.recoveryDelayMillis() } returns 0
+            coEvery { this@mockk.scheduledRecoveryDelayMillis() } returns null
             coEvery { this@mockk.resumeIfNeeded() } returns false
         }.also { Injekt.addSingleton(it) }
     }
