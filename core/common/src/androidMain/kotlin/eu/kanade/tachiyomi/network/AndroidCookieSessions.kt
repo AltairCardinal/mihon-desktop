@@ -40,6 +40,7 @@ object AndroidCookieSessions {
     private var unsafe = false
     private var readers = 0
     private var nativePending = 0
+    private var activationRoutes = emptyMap<String, CookieManager?>()
     private val calls = mutableSetOf<Call>()
     private val denied = mutableSetOf<Call>()
     private class Binding(val call: Call, var loads: Int = 0, var proof: Boolean = false)
@@ -52,16 +53,19 @@ object AndroidCookieSessions {
         phase = AndroidCookieSessionStatus.Initializing
     }
 
-    fun initialize(journal: AndroidCookieJournal) {
+    fun initialize(journal: AndroidCookieJournal) = initialize(journal, null)
+
+    fun initialize(journal: AndroidCookieJournal, activationJournal: AndroidCookieJournal?) {
         val owner = synchronized(lock) {
             check(engine == null) { "Cookie recovery owner is already initialized" }
-            AndroidCookieImportEngine(journal).also { engine = it }
+            AndroidCookieImportEngine(journal, activationJournal).also { engine = it }
         }
         owner.initialize()
     }
 
     fun allowWebView(): Boolean = synchronized(lock) {
         if (phase != AndroidCookieSessionStatus.Ready ||
+            activationRoutes.isNotEmpty() ||
             !eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible
         ) {
             false
@@ -69,6 +73,26 @@ object AndroidCookieSessions {
             everCreated = true
             true
         }
+    }
+
+    internal fun restoreActivationRoutes(routes: Map<String, CookieManager?>) = synchronized(lock) {
+        check(phase == AndroidCookieSessionStatus.Initializing)
+        activationRoutes = routes.toMap()
+    }
+
+    internal fun allowsDefaultHost(host: String): Boolean = synchronized(lock) { host !in activationRoutes }
+
+    internal fun managerFor(host: String, default: CookieManager?): CookieManager? = synchronized(lock) {
+        if (host !in activationRoutes) return@synchronized default
+        activationRoutes[host] ?: throw IOException("Cookie profile recovery is pending for this host")
+    }
+
+    internal fun requireDefaultHost(host: String) {
+        if (!allowsDefaultHost(host)) throw IOException("Cookie profile recovery is pending for this host")
+    }
+
+    internal fun requireDefaultOnly() = synchronized(lock) {
+        if (activationRoutes.isNotEmpty()) throw IOException("Cookie profile recovery is pending")
     }
 
     suspend fun applyPatch(
@@ -176,9 +200,13 @@ object AndroidCookieSessions {
 
     internal fun hasManagedBinding(): Boolean = bound.get() != null && engine != null
 
-    internal fun save(manager: CookieManager, jar: AndroidCookieJar, url: HttpUrl, cookies: List<Cookie>) = access(
-        unknown = true,
-    ) {
+    internal fun save(
+        defaultManager: CookieManager,
+        jar: AndroidCookieJar,
+        url: HttpUrl,
+        cookies: List<Cookie>,
+    ) = access(unknown = true) {
+        val manager = managerFor(url.host, defaultManager) ?: return@access
         markUnsafe()
         if (cookies.isEmpty()) return@access
         val managed = hasManagedBinding()

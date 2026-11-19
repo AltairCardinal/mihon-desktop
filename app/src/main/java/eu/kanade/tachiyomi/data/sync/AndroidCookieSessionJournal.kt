@@ -5,12 +5,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import mihon.domain.sync.security.SyncSecureStore
 
-class AndroidCookieSessionJournal(private val store: SyncSecureStore) : AndroidCookieJournal {
-    override fun read(): String? = runBlocking(Dispatchers.IO) { store.read(KEY) }
+class AndroidCookieSessionJournal private constructor(
+    private val store: SyncSecureStore,
+    private val key: String,
+) : AndroidCookieJournal {
+    constructor(store: SyncSecureStore) : this(store, PENDING_KEY)
+
+    override fun read(): String? = runBlocking(Dispatchers.IO) { store.read(key) }
     override fun compareAndSet(expected: String?, value: String?): Boolean = runBlocking(Dispatchers.IO) {
-        store.compareAndSet(KEY, expected, value)
+        store.compareAndSet(key, expected, value)
     }
-    private companion object {
-        const val KEY = "source-session.android.pending.v1"
+
+    companion object {
+        private const val PENDING_KEY = "source-session.android.pending.v1"
+        private const val ACTIVATION_KEY = "source-session.android.activation.v2"
+
+        fun activations(store: SyncSecureStore) = AndroidCookieSessionJournal(store, ACTIVATION_KEY)
     }
 }

@@ -23,14 +23,23 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.coroutines.resume
 
-internal class AndroidCookieImportEngine(private val journal: AndroidCookieJournal) {
+internal class AndroidCookieImportEngine(
+    private val journal: AndroidCookieJournal,
+    private val activationJournal: AndroidCookieJournal?,
+) {
     private val gate = AndroidCookieSessions
     private val limits = CookieLimits(maxCookies = 16, maxCookieBytes = 1024, maxTotalBytes = 8192)
     private val recovery = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile private var activationRead = activationJournal == null
+
     fun initialize() {
         recovery.launch {
             try {
+                if (activationJournal != null) {
+                    gate.restoreActivationRoutes(AndroidCookieActivationState.restore(activationJournal))
+                    activationRead = true
+                }
                 if (journal.read() == null) {
                     gate.finish(AndroidCookieImportResult.Applied)
                 } else {
@@ -51,6 +60,9 @@ internal class AndroidCookieImportEngine(private val journal: AndroidCookieJourn
     ): AndroidCookieImportResult =
         owned { caller ->
             caller.ensureActive()
+            if (scope.allowedHosts.any { !gate.allowsDefaultHost(it) }) {
+                return@owned AndroidCookieImportResult.NeedsAdapter
+            }
             val keys = cookies.mapTo(linkedSetOf()) { it.key } + deletes
             if (keys.isEmpty() || keys.size > 16) return@owned AndroidCookieImportResult.BudgetExceeded
             for (group in listOf(cookies, expected)) {
@@ -108,6 +120,13 @@ internal class AndroidCookieImportEngine(private val journal: AndroidCookieJourn
 
     suspend fun recover(): AndroidCookieImportResult = owned { caller ->
         caller.ensureActive()
+        if (!activationRead) {
+            return@owned if (gate.status == AndroidCookieSessionStatus.Initializing) {
+                AndroidCookieImportResult.Busy
+            } else {
+                AndroidCookieImportResult.RepairRequired
+            }
+        }
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) {
             return@owned if (gate.status ==
                 AndroidCookieSessionStatus.Ready
@@ -123,7 +142,8 @@ internal class AndroidCookieImportEngine(private val journal: AndroidCookieJourn
             val raw = journal.read() ?: return@owned gate.repair()
             if (raw.toByteArray().size > MAX_PENDING_BYTES) return@owned gate.repair()
             val record = Json.decodeFromString<Pending>(raw)
-            if (record.version != 1 || !supported(record.scope, record.keys, record.old, expired = true) ||
+            if (record.version != 1 || record.scope.allowedHosts.any { !gate.allowsDefaultHost(it) } ||
+                !supported(record.scope, record.keys, record.old, expired = true) ||
                 !supported(record.scope, record.keys, record.next, expired = true)
             ) {
                 return@owned gate.repair()

@@ -150,6 +150,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         Injekt.importModule(DomainModule())
         eu.kanade.tachiyomi.network.AndroidCookieSessions.initialize(
             eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal(Injekt.get()),
+            eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal.activations(Injekt.get()),
         )
 
         val scope = ProcessLifecycleOwner.get().lifecycleScope

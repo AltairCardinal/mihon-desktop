@@ -14,6 +14,7 @@ import kotlinx.coroutines.withTimeout
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import java.io.IOException
 import java.util.UUID
 import kotlin.coroutines.resume
 
@@ -33,7 +34,17 @@ class AndroidCookieJar : CookieJar {
     }
 
     private fun exportNative(scope: CookieScope, urls: Set<HttpUrl>): AndroidCookieExportResult {
-        val native = manager ?: return AndroidCookieExportResult.NeedsAdapter
+        val routedHost = scope.allowedHosts.firstOrNull { !AndroidCookieSessions.allowsDefaultHost(it) }
+        val native = if (routedHost == null) {
+            manager
+        } else {
+            if (scope.allowedHosts.size != 1) return AndroidCookieExportResult.NeedsAdapter
+            try {
+                AndroidCookieSessions.managerFor(routedHost, manager)
+            } catch (_: IOException) {
+                return AndroidCookieExportResult.NeedsAdapter
+            }
+        } ?: return AndroidCookieExportResult.NeedsAdapter
         if (urls.size > MAX_URLS || urls.any {
                 it.host !in scope.allowedHosts || it.username.isNotEmpty() || it.password.isNotEmpty() ||
                     it.query != null || it.fragment != null || it.encodedPath.length > MAX_PATH_LENGTH
@@ -84,8 +95,6 @@ class AndroidCookieJar : CookieJar {
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         observe(url, cookies.map { it.path })
-        val urlString = url.toString()
-
         if (manager != null) AndroidCookieSessions.save(manager, this, url, cookies)
     }
 
@@ -104,8 +113,9 @@ class AndroidCookieJar : CookieJar {
     }
 
     private fun getNative(url: HttpUrl): List<Cookie> {
+        val native = AndroidCookieSessions.managerFor(url.host, manager)
         observe(url)
-        val cookies = manager?.getCookie(url.toString())
+        val cookies = native?.getCookie(url.toString())
 
         return if (cookies != null && cookies.isNotEmpty()) {
             cookies.split(";").mapNotNull { Cookie.parse(url, it) }
@@ -116,6 +126,7 @@ class AndroidCookieJar : CookieJar {
 
     fun remove(url: HttpUrl, cookieNames: List<String>? = null, maxAge: Int = -1): Int {
         return AndroidCookieSessions.access(unknown = true) {
+            AndroidCookieSessions.requireDefaultHost(url.host)
             AndroidCookieSessions.markUnsafe()
             val unknownUnsettled = !AndroidCookieSessions.hasManagedBinding() && android.os.Looper.myLooper() == null
             val op = AndroidCookieChanges.start(
@@ -151,6 +162,7 @@ class AndroidCookieJar : CookieJar {
             withContext(Dispatchers.IO) {
                 caller.ensureActive()
                 val op = AndroidCookieSessions.access {
+                    AndroidCookieSessions.requireDefaultHost(url.host)
                     AndroidCookieSessions.markUnsafe()
                     AndroidCookieChanges.start(url.host, AndroidCookieChangeOrigin.HostClear)
                 }
@@ -273,6 +285,7 @@ class AndroidCookieJar : CookieJar {
 
     fun removeAll() {
         AndroidCookieSessions.access(unknown = true) {
+            AndroidCookieSessions.requireDefaultOnly()
             AndroidCookieSessions.markUnsafe()
             val op = AndroidCookieChanges.start(null, AndroidCookieChangeOrigin.HostClear)
             try {

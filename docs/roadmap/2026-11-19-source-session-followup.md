@@ -56,6 +56,10 @@ H0 证据（2026-11-19）：两次使用 API 36 x86_64 独立 AVD，provider 均
 
 H1 替代方案平台证据（2026-11-19）：[AndroidHotProfileRetirementResearchTest](../../app/src/androidTest/java/eu/kanade/tachiyomi/network/AndroidHotProfileRetirementResearchTest.kt) 使用 API 36 x86_64、WebView 133.0.6943.137 的新隔离 AVD。runner 传 `-e rs03cLabel h1-profile-retirement`，按文件顺序分进程运行三个方法并保留应用数据。PID 2574 验证旧 HTTP 迟到写入与新 profile 隔离，PID 4250 在精确过期及 flush 读回后到达检查点并主动终止，PID 4427 从原子文件读回路由和待退役项，确认旧 SID 缺席及新 SID 与相邻 Cookie 保留。首尾两项通过，中间为预期中断且旧 PID 已退出。定向 ktlint、APK 签名与安装哈希通过，原始证据在 `.gradle-coordinator/h1-art-retirement/result.json`，本次 AVD 已退出。生产接线与残余上限仍由 H1 验收。
 
+H1 启动接线阶段证据（2026-11-20）：[真实 Application 冷进程测试](../../app/src/androidTest/java/eu/kanade/tachiyomi/network/AndroidCookieActivationRecoveryInstrumentationTest.kt) 在 API 36 x86_64、WebView 133.0.6943.137 验证默认仓跨进程保持、缺失命名路由关闭对应 host、全局清除等待并保留旧值，以及 provider 版本不匹配时拒绝已经存在的原生命名仓。证据分别见 `h1-activation-default-baseline`、`h1-activation-missing-guard`、`h1-activation-clear-green`、`h1-activation-provider-mismatch`，各两进程通过。命名仓创建后立即结束进程的对照没有通过原生准备条件。给创建步骤留出原生注册落盘窗口后，`h1-activation-known-red-settled` 通过非创建原生读回并复现正式导出失败。`h1-activation-known-green` 则由正式客户端读到命名仓账号 200，收到更新响应后从该仓读到新 SID，旧默认仓保持原值。等待参数只用于建立测试样本。真实热切换、迟到响应、网页和持续退役队列仍未接入。
+
+独立复核发现回写选择仓与启动准入之间的竞态。将选择放入准入区间后，`b2-h1-verified-foundations2` 的定向格式和 APK 构建通过，`h1-activation-known-final` 重新通过两个 Android 进程及安装签名核验。本阶段复验使用 `-e h1Activation known-named`，分进程调用 `seedDefaultAndKnownNamedProfileRoute`、`applicationRoutesProductionHttpAndExportToKnownProfile`，仅创建样本的 runner 传 `-e delay_msec 15000`。模拟器已退出。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。
