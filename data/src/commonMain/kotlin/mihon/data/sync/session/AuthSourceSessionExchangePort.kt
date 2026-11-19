@@ -626,13 +626,7 @@ class AuthSourceSessionExchangePort(
             ) {
                 return@firstNotNullOfOrNull null
             }
-            val previous = runCatching {
-                AuthSessionCryptoCodec.decrypt(
-                    aeadEngine,
-                    material,
-                    AuthSessionCryptoCodec.decodeWireEnvelope(entry.wireEnvelope),
-                )
-            }.getOrNull() ?: return@firstNotNullOfOrNull null
+            val previous = decryptStoredOutbox(material, entry) ?: return@firstNotNullOfOrNull null
             if (previous.scopeId == scopeKey &&
                 previous.adapterId == candidate.scope.adapter.id &&
                 previous.adapterVersion == candidate.scope.adapter.version &&
@@ -1393,26 +1387,39 @@ class AuthSourceSessionExchangePort(
         if (opaqueScopeId in syncedMaterialDigests) return
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
-        val appliedId = scope.appliedHeadId
-        if (appliedId != null) {
+        val head = scope.causalState.heads.values.singleOrNull()
+            ?.takeIf { it.kind == AuthRecordKind.SESSION && it.loginEpoch !in scope.causalState.revokedEpochs }
+        val published = head?.let {
+            store.outboxRecord(spaceId, generation, opaqueScopeId, it.recordId)
+                ?.takeIf { entry -> entry.status == AuthOutboxStatus.PUBLISHED && !entry.ephemeral }
+                ?.let { entry -> decryptStoredOutbox(material, entry) }
+        }
+        val record = published ?: scope.appliedHeadId?.let { appliedId ->
             val appliedEntry = store.inboxForScope(spaceId, generation, opaqueScopeId)
                 .firstOrNull { it.recordId == appliedId }
-            if (appliedEntry != null) {
-                val decrypted = runCatching { store.decryptInboxEntry(material, appliedEntry) }.getOrNull()
-                if (decrypted != null) {
-                    if (decrypted.kind == AuthRecordKind.REVOKE) {
-                        syncedMaterialDigests[opaqueScopeId] = EMPTY_DIGEST
-                    } else {
-                        syncedMaterialDigests[opaqueScopeId] = materialsDigestHex(decrypted.materials)
-                        if (decrypted.loginEpoch.isNotBlank()) {
-                            activeEpochs[opaqueScopeId] = decrypted.loginEpoch
-                        }
-                    }
-                    return
-                }
+            appliedEntry?.let { runCatching { store.decryptInboxEntry(material, it) }.getOrNull() }
+        } ?: return
+        if (record.kind == AuthRecordKind.REVOKE) {
+            syncedMaterialDigests[opaqueScopeId] = EMPTY_DIGEST
+        } else {
+            syncedMaterialDigests[opaqueScopeId] = materialsDigestHex(record.materials)
+            if (record.loginEpoch.isNotBlank()) {
+                activeEpochs[opaqueScopeId] = record.loginEpoch
             }
         }
     }
+
+    private fun decryptStoredOutbox(material: SyncSpaceMaterial, entry: StoredAuthOutboxEntry): AuthSessionRecord? =
+        runCatching {
+            AuthSessionCryptoCodec.decrypt(
+                aeadEngine,
+                material,
+                AuthSessionCryptoCodec.decodeWireEnvelope(entry.wireEnvelope),
+            )
+        }.getOrNull()?.takeIf {
+            it.recordId == entry.recordId && it.opaqueScopeId == entry.opaqueScopeId && it.kind == entry.kind &&
+                it.actorId == entry.actorId && it.seq == entry.seq && it.loginEpoch == entry.loginEpoch
+        }
 
     private fun updateProjection(
         sourceId: Long,

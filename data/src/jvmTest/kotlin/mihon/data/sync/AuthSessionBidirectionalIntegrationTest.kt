@@ -18,6 +18,8 @@ import kotlinx.coroutines.withTimeout
 import mihon.data.sync.auth.GitHubSyncSpaceClient
 import mihon.data.sync.crypto.SyncAeadEngineFactory
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.runtime.SourceSessionExchangeContext
+import mihon.data.sync.runtime.SourceSessionExchangeLease
 import mihon.data.sync.runtime.SyncPanelAction
 import mihon.data.sync.runtime.SyncPanelController
 import mihon.data.sync.runtime.SyncRuntime
@@ -47,6 +49,7 @@ import mihon.domain.sync.session.SourceSessionAccountIdentity
 import mihon.domain.sync.session.SourceSessionAdapterIdentity
 import mihon.domain.sync.session.SourceSessionMaterialKind
 import mihon.domain.sync.session.SourceSessionMaterialMetadata
+import mihon.domain.sync.session.SourceSessionPolicyStamp
 import mihon.domain.sync.session.SourceSessionPortabilityDeclaration
 import mihon.domain.sync.session.SourceSessionScope
 import mihon.domain.sync.session.SourceSessionSourceIdentity
@@ -84,6 +87,47 @@ class AuthSessionBidirectionalIntegrationTest {
 
     @TempDir
     lateinit var tempDir: File
+
+    @Test
+    fun `publisher reassembly does not republish a durable session head`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "sender-published-head",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                assertEquals(200, peer.login("alice"))
+                assertEquals(200, peer.getProtected().first)
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                val (material, repository, actor) = peer.connectionInfo()
+                val space = material.descriptor.spaceId
+                val generation = material.descriptor.generation
+                val fixture = requireNotNull(peer.ownerFixture).git
+                val publishedHead = fixture.head(repository.branch)
+                val newStore = AuthSessionStore(peer.storage.handler)
+                val restarted = AuthSourceSessionExchangePort(newStore, peer.adapter)
+                val candidate = restarted.candidates(space, generation).single()
+                val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+                    AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+                    peer.adapter.canonicalScopeKey(candidate),
+                )
+                val persisted = requireNotNull(newStore.scope(space, generation, opaque))
+                assertTrue(persisted.appliedHeadId == null)
+                assertEquals(1, persisted.causalState.activeRecordIds.size)
+                assertTrue(newStore.queuedOutbox(space, generation).isEmpty())
+                val stamp = SourceSessionPolicyStamp("reassembled-sender")
+                val lease = SourceSessionExchangeLease(stamp) { _, _ -> true }
+                val context = SourceSessionExchangeContext(repository, actor, material, peer.transport(material))
+                restarted.withExecutionContext(context) {
+                    assertTrue(restarted.reconcile(candidate, stamp, lease))
+                    restarted.exchange(candidate, lease)
+                }
+                assertEquals(publishedHead, fixture.head(repository.branch))
+                val after = requireNotNull(newStore.scope(space, generation, opaque))
+                assertEquals(persisted.causalState.activeRecordIds, after.causalState.activeRecordIds)
+            }
+        }
+    }
 
     @Test
     fun `session publish retries the same durable wire record after repeated Git failures`() = runBlocking {
