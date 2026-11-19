@@ -3,11 +3,14 @@ package eu.kanade.tachiyomi.data.sync
 import android.app.job.JobScheduler
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -195,6 +198,12 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
         val previous = Injekt
         val sources = previous.get<SourceManager>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val naturalNetwork = args.getString("b3NaturalNetwork") == "true"
+        val connectivity = if (naturalNetwork) {
+            checkNotNull(context.getSystemService(ConnectivityManager::class.java))
+        } else {
+            null
+        }
         // Other platform lookups keep the production application graph. The real Worker uses this peer's local Git.
         Injekt = InjektScope(object : InjektRegistrar by previous.registrar {
             @Suppress("UNCHECKED_CAST")
@@ -214,6 +223,20 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
             val priorWake = runtime.sourceSessionWake.value
             val browserReturn = args.getString("b3DirtyBrowser") == "true"
             val staleBrowser = args.getString("b3StaleBrowser") == "true"
+            if (connectivity != null) {
+                check(!browserReturn)
+                Log.i("MihonH2Network", "Awaiting validated Wi-Fi")
+                withTimeout(40_000) { while (!connectivity.hasValidatedWifi()) delay(100) }
+                Log.i("MihonH2Network", "Awaiting Wi-Fi disconnect")
+                val offline = withTimeoutOrNull(15_000) {
+                    while (connectivity.activeNetwork != null) delay(100)
+                    true
+                }
+                check(offline == true) {
+                    "Default network did not disconnect: ${connectivity.activeNetwork}"
+                }
+                Log.i("MihonH2Network", "No default network")
+            }
             if (browserReturn) {
                 openAndReleaseSourceBrowser("$site/browser/login/bob") {
                     if (staleBrowser) {
@@ -238,16 +261,32 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
                 "The local session edit did not reach SyncRuntime",
                 withTimeoutOrNull(5_000) { runtime.sourceSessionWake.first { it > priorWake } } != null,
             )
+            val naturalWork = if (connectivity != null) {
+                val queued = pendingRecovery(manager)
+                delay(1_500)
+                val stillQueued = pendingRecovery(manager)
+                assertEquals(queued.id, stillQueued.id)
+                assertEquals(WorkInfo.State.ENQUEUED, stillQueued.state)
+                assertEquals(0, stillQueued.runAttemptCount)
+                assertEquals(before, runtime.coordinator.activity.value.completion)
+                assertEquals(null, connectivity.activeNetwork)
+                Log.i("MihonH2Network", "Recovery ${queued.id} still queued with zero attempts")
+                withTimeout(30_000) { while (!connectivity.hasValidatedWifi()) delay(100) }
+                Log.i("MihonH2Network", "Wi-Fi validated after reconnect")
+                queued.id
+            } else {
+                null
+            }
             if (browserReturn) {
                 val queued = pendingRecovery(manager)
                 assertEquals(WorkInfo.State.ENQUEUED, queued.state)
                 assertEquals(0, queued.runAttemptCount)
                 assertEquals(before, runtime.coordinator.activity.value.completion)
                 scheduler.resumeIfNeeded(scope).join()
-            } else {
+            } else if (naturalWork == null) {
                 runEnqueuedRecoveryJob(manager)
             }
-            val outcome = withTimeoutOrNull(15_000) {
+            val outcome = withTimeoutOrNull(if (naturalNetwork) 35_000 else 15_000) {
                 runtime.coordinator.activity.first {
                     it.completion > before && it.completedTrigger == SyncTrigger.RECOVERY
                 }
@@ -258,6 +297,13 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
                 error("Recovery worker did not complete: states=$states due=${runtime.scheduledRecoveryDelayMillis()}")
             }
             assertEquals(SyncRunStatus.SUCCESS, outcome.result?.status)
+            if (naturalWork != null) {
+                val completed = withTimeout(10_000) {
+                    manager.getWorkInfoByIdFlow(naturalWork).first { it?.state?.isFinished == true }
+                }
+                assertEquals(WorkInfo.State.SUCCEEDED, completed?.state)
+                Log.i("MihonH2Network", "Recovery $naturalWork completed")
+            }
             assertEquals(
                 AuthScopeDeliveryState.READY,
                 runtime.authSourceSessionPort?.scopeStates?.value?.get(SOURCE_ID)?.deliveryState,
@@ -267,6 +313,12 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
             WorkManager.getInstance(context).cancelUniqueWork(AndroidSyncScheduler.RECOVERY_WORK_NAME)
             Injekt = previous
         }
+    }
+
+    private fun ConnectivityManager.hasValidatedWifi(): Boolean {
+        val capabilities = getNetworkCapabilities(activeNetwork) ?: return false
+        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     private suspend fun pendingRecovery(manager: WorkManager): WorkInfo = withTimeout(8_000) {

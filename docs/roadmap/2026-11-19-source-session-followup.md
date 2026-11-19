@@ -50,7 +50,7 @@ B3 两个缺陷均先在实际链路复现。`b3-e2e-forward-four` 记录 Androi
 
 - [x] **H0 · 判定热 profile 恢复与退役（1–1.5 h，专用预研；03F）**。沿用草稿相同 provider、独立 profile 与隔离 AVD。创建并落盘后，用两个独立新进程/分开的 profile 样本分别验证非创建恢复与首次操作即删除，再次启动核验退役。用断言体现结果，记录 provider、API、动作顺序及异常；可输出否定结论。只有恢复、隔离、确切退役都可用才选定此实现；否则先给出候选替代与单项验证成本。
 - [x] **H1 · 热 profile 接入（替代退役平台预研已完成，实施暂估 9–14 h；03F）**。按[持久退役队列](../architecture/source-session-audit-followup.md#后续平台与材料)依次完成持久激活与崩溃恢复、固定 HTTP call/迟到 body 与观察、WebView 绑定与旧代次退役，每段各验真实 ART 入口。原 8–12 h 实施估计增加 1–2 h，用于残余 profile 上限、待退役项复核及冷导入回退验证。总验收为使用过网页/HTTP 后接收新账号，旧页面或迟到响应不能复活旧组。取消、进程死亡及退役失败保留实际可恢复状态。S/M 预研可独立推进。
-- [ ] **H2 · 日常自动消费（2–3.5 h；05C）**。复用 SyncRuntime 的启动/前台/既有调度，dirty 按 scope 去重，Revoke 单独保留。沿 B3 的站点和同一仓库，在两端都已使用过网页和受管 HTTP 后验证双向应用、离线恢复、用户编辑优先以及停用后旧任务零写入。只补调度和热生命周期的差异。
+- [x] **H2 · 日常自动消费（2–3.5 h；05C）**。复用 SyncRuntime 的启动/前台/既有调度，dirty 按 scope 去重，Revoke 单独保留。沿 B3 的站点和同一仓库，在两端都已使用过网页和受管 HTTP 后验证双向应用、离线恢复、用户编辑优先以及停用后旧任务零写入。只补调度和热生命周期的差异。
 
 H0 证据（2026-11-19）：两次使用 API 36 x86_64 独立 AVD，provider 均为 `com.google.android.webview` 133.0.6943.137，AndroidX WebKit 1.12.1。用 [AndroidHotProfileLifecycleGateTest](../../app/src/androidTest/java/eu/kanade/tachiyomi/network/AndroidHotProfileLifecycleGateTest.kt) 中四个方法按文件顺序逐个运行，runner 传 `-e rs03cLabel h0-profile-lifecycle`。在每次启动前 force-stop 同一 dev 宿主并保留数据。两次均通过创建/隔离、非创建恢复及首次操作即删的当场断言。无等待对照的四个进程 PID 为 2511、4424、4640、4745，最后一项因退役样本重新出现而失败。另一次仅在退役进程用 runner 的 `-e delay_msec 15000` 让进程在删除后继续运行 15 秒。PID 为 2517、4309、4452、4622，最后一项枚举已无样本，但非创建查询返回非空 `ProfileImpl`，仍未通过。两次有限文件观测均未定位 registry 的持久文件。原始日志和 APK/安装签名核验见 worktree 的 `.gradle-coordinator/h0-art/result.json` 与 `.gradle-coordinator/h0-art-settled/result.json`。两次自启动 AVD 已正常退出。
 
@@ -106,7 +106,11 @@ H2 调度恢复证据（2026-11-20）：`h2-auth-scheduled-red` 复现有授权�
 
 H2 Windows 本机变更证据（2026-11-20）：`h2-dirty-windows-red` 复现签名图源通过受管 HTTP 登入后没有自动发布。`h2-dirty-windows-green2` 验证连写同一范围只发布一条会话与索引，相邻 Cookie 产生零 Git 请求，停用保留本机账号且待执行唤醒产生零 Git 请求。`h2-dirty-snapshot-red` 和 `h2-dirty-snapshot-green` 复现并修复首次 Git 快照返回 500 时本机变化丢失，按退避自动恢复同一阶段。`h2-dirty-auth-epoch-red` 在连接繁忙时切换停用并重开，复现旧事件取得新权限并多写一条会话。`h2-dirty-auth-epoch-green` 证明旧事件不再写入，同时本机更新的账号保持。`h2-dirty-windows-focused` 的 HTTP Cookie、双向交换、连接切换及 Windows 调度行为共 45 项通过，`h2-dirty-auth-epoch-format` 定向复验授权竞态和格式通过。
 
-H2 Android 本机变更证据（2026-11-20）：`b3-e2e-h2-dirty-android-red` 实际 HTTP 登入 Bob 并得到保护请求 200，未唤醒恢复。`b3-e2e-h2-dirty-android-worker2` 证明受管写入自动入队，经隔离宿主唤醒对应 WorkManager 系统任务后，真实 Worker 发布 Bob，Windows 验证同一 Git 仓库的新记录。`b3-e2e-h2-dirty-android-browser-red` 实际网页写入 Bob，关闭网页无本机信号。`b3-e2e-h2-dirty-android-browser-foreground` 证明归还网页自动入队，生产前台恢复入口消费并发布。`b3-e2e-h2-dirty-android-stale-browser-red` 和同名 `green` 复现并修复网页打开期间关闭再重开授权会导致旧网页触发新唤醒，修复后本机账号仍为 Bob，远端保留原记录。`h2-android-worker-successor-red` 复现运行中的恢复 Worker 发出网络失败后无法追加后继。`h2-dirty-android-stale-browser-green-apks2` 验证后继进入 WorkManager 等待队列、13 项定向及格式通过。隔离模拟器 Wi‑Fi 未被系统标为已验证网络，设备自然联网后的 Worker 唤醒仍待补验。
+H2 Android 本机变更证据（2026-11-20）：`b3-e2e-h2-dirty-android-red` 实际 HTTP 登入 Bob 并得到保护请求 200，未唤醒恢复。`b3-e2e-h2-dirty-android-worker2` 证明受管写入自动入队，经隔离宿主唤醒对应 WorkManager 系统任务后，真实 Worker 发布 Bob，Windows 验证同一 Git 仓库的新记录。`b3-e2e-h2-dirty-android-browser-red` 实际网页写入 Bob，关闭网页无本机信号。`b3-e2e-h2-dirty-android-browser-foreground` 证明归还网页自动入队，生产前台恢复入口消费并发布。`b3-e2e-h2-dirty-android-stale-browser-red` 和同名 `green` 复现并修复网页打开期间关闭再重开授权会导致旧网页触发新唤醒，修复后本机账号仍为 Bob，远端保留原记录。`h2-android-worker-successor-red` 复现运行中的恢复 Worker 发出网络失败后无法追加后继。`h2-dirty-android-stale-browser-green-apks2` 验证后继进入 WorkManager 等待队列、13 项定向及格式通过。
+
+H2 Android 自然联网恢复（2026-11-20）：`b3-e2e-h2-natural-network-explicit-rejoin` 在 API 36 隔离 AVD 与真实 Windows WebView2 上通过。两端先经原生网页及受管 HTTP 使用同一图源。Android 确认无默认网络后由受管 HTTP 保存本机 Bob 会话，同一恢复任务保持 `ENQUEUED`、尝试次数为 0。恢复 Wi‑Fi 后，系统验证新默认网络，原任务完成为 `SUCCEEDED`，同进程的 `RECOVERY` 完成状态为成功。此路径由网络约束自然唤醒，宿主只操作隔离 AVD 的 Wi‑Fi。Windows 侧从同一加密 Git 仓库读到 Android 账号，同时验证 Windows 更新的本机会话保留到明确选择冲突结果。两项 Android 阶段、一个 Windows 原生用例、APK 签名及安装字节核对通过，模拟器与私有 ADB 正常收尾。
+
+复现时先用正常 B3 路径完成网页和受管 HTTP，再在隔离 AVD 配置本机 HTTP 204 网络验证探针。实验使用 `-feature -WiFiPacketStream` 和模拟器的 `10.0.2.2` 主机回环别名，关闭该 AVD 的移动数据，并将 HTTP-only 验证设置限定到该次模拟器。收到 `Awaiting validated Wi-Fi` 后重连已确认的 `AndroidWifi`，收到 `Awaiting Wi-Fi disconnect` 后关闭 Wi‑Fi，等测试记录同一任务仍排队后，通过 `svc wifi enable` 和 `cmd wifi connect-network AndroidWifi open` 重连。需核对断网时无默认网络、重连前后默认网络 ID 变化，以及本机探针两次收到请求并返回 204。前四次双端尝试停在不同的等待点，第四次明确记录仅重新启用 Wi‑Fi 后没有形成默认网络。最终使用显式重连，产品网络配置未改动。[模拟器网络地址规则](https://developer.android.com/studio/run/emulator-networking-address)
 
 同一候选的 `b3-e2e-h2-dirty-android-browser-final` 与 `b3-e2e-h2-dirty-android-http-final` 复验正向网页返回和受管 HTTP。两组均核对 APK 安装摘要、签名及模拟器与专属 ADB 退出；Windows 同仓核实 Android 发布的会话。
 
@@ -186,7 +190,7 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 | 平台 | 已验证路径 | 站点及剩余验收 |
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
-| Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。自然联网唤醒、真实站点账号和实体设备路径待验。 |
+| Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。真实站点账号和实体设备路径待验。 |
 | macOS | 现有 SSH 入口均在 TCP 连接阶段超时 | WKWebView、原生 Cookie 存储、打包和同仓交换待验。 |
 
 原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 的替代退役方案已更新专项预算，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。
