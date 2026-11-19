@@ -17,9 +17,13 @@
 
 ## 第二阶段 · Android 日常使用
 
-- [ ] **H0 · 判定热 profile 恢复与退役（1–1.5 h，专用预研；03F）**。沿用草稿相同 provider、独立 profile 与隔离 AVD。创建并落盘后，用两个独立新进程/分开的 profile 样本分别验证非创建恢复与首次操作即删除，再次启动核验退役。用断言体现结果，记录 provider、API、动作顺序及异常；可输出否定结论。只有恢复、隔离、确切退役都可用才选定此实现；否则先给出候选替代与单项验证成本。
-- [ ] **H1 · 热 profile 接入（条件估计 8–12 h；03F）**。依次完成持久激活与崩溃恢复（3–4 h）、固定 HTTP call/迟到 body 与观察（2.5–4 h）、WebView 绑定与旧代次退役（2.5–4 h）。每段各验其真实 ART 入口；总验收为使用过网页/HTTP 后接收新账号，旧页面或迟到响应不能复活旧组。取消、进程死亡及退役失败保留实际可恢复状态。H0 若否决当前策略，先重估本项，继续可独立的 S/M 预研。
+- [x] **H0 · 判定热 profile 恢复与退役（1–1.5 h，专用预研；03F）**。沿用草稿相同 provider、独立 profile 与隔离 AVD。创建并落盘后，用两个独立新进程/分开的 profile 样本分别验证非创建恢复与首次操作即删除，再次启动核验退役。用断言体现结果，记录 provider、API、动作顺序及异常；可输出否定结论。只有恢复、隔离、确切退役都可用才选定此实现；否则先给出候选替代与单项验证成本。
+- [ ] **H1 · 热 profile 接入（替代退役策略预研 1.5–2.5 h，实施待重估；03F）**。先验证[持久退役队列](../architecture/source-session-audit-followup.md#后续平台与材料)能否撤掉旧代次、清除受管材料、在新进程重试并保持残余有界。通过后依次完成持久激活与崩溃恢复、固定 HTTP call/迟到 body 与观察、WebView 绑定与旧代次退役，每段各验真实 ART 入口。总验收为使用过网页/HTTP 后接收新账号，旧页面或迟到响应不能复活旧组。取消、进程死亡及退役失败保留实际可恢复状态。S/M 预研可独立推进。
 - [ ] **H2 · 日常自动消费（2–3.5 h；05C）**。复用 SyncRuntime 的启动/前台/既有调度，dirty 按 scope 去重，Revoke 单独保留。沿 B3 的站点和同一仓库，在两端都已使用过网页和受管 HTTP 后验证双向应用、离线恢复、用户编辑优先以及停用后旧任务零写入。只补调度和热生命周期的差异。
+
+H0 证据（2026-11-19）：两次使用 API 36 x86_64 独立 AVD，provider 均为 `com.google.android.webview` 133.0.6943.137，AndroidX WebKit 1.12.1。用 [AndroidHotProfileLifecycleGateTest](../../app/src/androidTest/java/eu/kanade/tachiyomi/network/AndroidHotProfileLifecycleGateTest.kt) 中四个方法按文件顺序逐个运行，runner 传 `-e rs03cLabel h0-profile-lifecycle`。在每次启动前 force-stop 同一 dev 宿主并保留数据。两次均通过创建/隔离、非创建恢复及首次操作即删的当场断言。无等待对照的四个进程 PID 为 2511、4424、4640、4745，最后一项因退役样本重新出现而失败。另一次仅在退役进程用 runner 的 `-e delay_msec 15000` 让进程在删除后继续运行 15 秒。PID 为 2517、4309、4452、4622，最后一项枚举已无样本，但非创建查询返回非空 `ProfileImpl`，仍未通过。两次有限文件观测均未定位 registry 的持久文件。原始日志和 APK/安装签名核验见 worktree 的 `.gradle-coordinator/h0-art/result.json` 与 `.gradle-coordinator/h0-art-settled/result.json`。两次自启动 AVD 已正常退出。
+
+最终专用复验使用另一个隔离 AVD，保留 15 秒对照。进程 PID 为 3429、3618、3742、3892，前 3 项通过。最后一项再次观察到枚举已移除，`getProfile` 返回非空对象，读取其 CookieManager 抛出 `NullPointerException`，因此退役仍未通过。专用测试已通过定向 ktlint。宿主与 test APK 的签名和已安装哈希一致，原始证据见 `.gradle-coordinator/h0-art-final-resume/result.json`，本次 AVD 已退出，serial 消失。
 
 ## 第三阶段 · 固定中文图源与 macOS
 
@@ -37,7 +41,7 @@ S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行�
 - [ ] S3 完成 CCC 的上述验收。
 - [ ] M 完成 macOS 的上述验收。
 
-S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。历史发布 `b035310-3` 提供 Komiic 1.6.11（APK 声明 SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`）和 CCC 1.6.4（`ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`）作为候选，实物及签名待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
+S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
 - CCC 插件从 `https://www.creative-comic.tw` 读取 localStorage 的 `accessToken`，同时缓存令牌及其派生的页面解密参数。匿名访问 API 的 `/member` 返回 HTTP 401。网页用该接口的 `data.id` 识别账号，401 时会尝试使用自身 refresh 材料。验收应核对新令牌导入后的插件缓存失效、相邻键保留以及旧刷新材料是否能覆盖新账号。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/creativecomic/src/eu/kanade/tachiyomi/extension/zh/creativecomic/Creativecomic.kt) [公开网页脚本](https://www.creative-comic.tw/js/app.3733dbea.js)
@@ -46,4 +50,4 @@ S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。历史�
 
 - [ ] **F · 用户体验与资源测量（2.5–4 h；09）**。用相同架构、JRE 与构建条件比较基线和功能候选。记录压缩/解包体积、独立 runtime 与缓存、未开网页的阅读、首开/再开时间、打开及关闭稳定期内存/句柄、10 次开关趋势。Windows 实体 IME、图源请求头/UA/代理、取消/失效请求只重试有效原请求、各平台用户链按原设计补尚缺证据。交付可追溯的 preview 与逐平台支持表，列明哪些站点由固定插件/本地站点验证、哪些实际站点已体验。
 
-H0 后走通当前候选时，全部剩余工作约 **42–66 小时**（取整，含第一阶段与各预研）；设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F。预研交付结论后更新对应条件估计，进度以实际完成的验收项记录。
+原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 实施预算待替代退役实验后更新，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。
