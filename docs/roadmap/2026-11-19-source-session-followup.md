@@ -62,6 +62,8 @@ H1 启动接线阶段证据（2026-11-20）：[真实 Application 冷进程测�
 
 独立复核发现回写选择仓与启动准入之间的竞态。将选择放入准入区间后，`b2-h1-verified-foundations2` 的定向格式和 APK 构建通过，`h1-activation-known-final` 重新通过两个 Android 进程及安装签名核验。本阶段复验使用 `-e h1Activation known-named`，分进程调用 `seedDefaultAndKnownNamedProfileRoute`、`applicationRoutesProductionHttpAndExportToKnownProfile`，仅创建样本的 runner 传 `-e delay_msec 15000`。模拟器已退出。
 
+H1 默认仓退役证据（2026-11-20）：`h1-activation-retire-default-red` 确认新进程可非创建读到原生命名仓，随后实际应用因待退役项进入 `RepairRequired`。修复后 `h1-retire-default-green-apks` 定向格式和两份 APK 构建通过。`h1-activation-retire-default-green` 三进程证实旧默认仓仅清指定根路径 SID，主题及同名 `/local` Cookie 保留，命名仓受保护 HTTP 为 200，第三进程仍读到确认和原生缺席。`h1-activation-retire-unavailable` 与 `h1-activation-retire-missing-material` 各通过两进程，分别保留后端缺失及命名仓缺少受管组时的旧 SID 和待办。`h1-activation-retire-legacy-v1` 在准备检查点收到预期的宿主中断，后续进程通过原有 v1 恢复、待办清除及实际 HTTP 验证。四次运行均核对安装摘要与签名并清理模拟器。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

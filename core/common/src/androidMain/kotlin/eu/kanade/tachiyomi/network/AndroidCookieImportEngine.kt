@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.network
 import android.webkit.CookieManager
 import androidx.webkit.CookieManagerCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -36,11 +38,16 @@ internal class AndroidCookieImportEngine(
     fun initialize() {
         recovery.launch {
             try {
+                val routes = activationJournal?.let { AndroidCookieActivationState.restore(it) }
                 if (activationJournal != null) {
-                    gate.restoreActivationRoutes(AndroidCookieActivationState.restore(activationJournal))
+                    gate.restoreActivationRoutes(routes?.managers.orEmpty())
                     activationRead = true
                 }
                 if (journal.read() == null) {
+                    if (routes != null && !retireDefaultGroups(checkNotNull(activationJournal), routes)) {
+                        gate.repair()
+                        return@launch
+                    }
                     gate.finish(AndroidCookieImportResult.Applied)
                 } else {
                     gate.repair()
@@ -50,6 +57,46 @@ internal class AndroidCookieImportEngine(
                 gate.repair()
             }
         }
+    }
+
+    private suspend fun retireDefaultGroups(
+        journal: AndroidCookieJournal,
+        routes: AndroidCookieActivationState.Restored,
+    ): Boolean {
+        val recorded = routes.state.pendingRetirements
+        val retirements = recorded.toMutableList()
+        withTimeoutOrNull(5_000) {
+            for ((index, retirement) in recorded.withIndex()) {
+                val active = routes.managers[retirement.host] ?: continue
+                if (retirement.cleared) continue
+                val cleared = try {
+                    retireDefaultGroup(retirement, active)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (cleared) retirements[index] = retirement.copy(cleared = true)
+            }
+        }
+        return retirements == recorded || journal.compareAndSet(
+            routes.recorded,
+            Json.encodeToString(routes.state.copy(pendingRetirements = retirements)),
+        )
+    }
+
+    private suspend fun retireDefaultGroup(
+        retirement: AndroidCookieActivationState.Retirement,
+        active: CookieManager,
+    ): Boolean {
+        val scope = CookieScope("retire-default:${retirement.host}", setOf(retirement.host))
+        val keys = retirement.keys
+        if (!supported(scope, keys, emptyList(), expired = true)) return false
+        val live = read(keys, active) ?: return false
+        if (live.mapTo(mutableSetOf()) { it.key } != keys || !supported(scope, keys, live)) return false
+        val old = read(keys) ?: return false
+        if (!supported(scope, keys, old, expired = true)) return false
+        return old.isEmpty() || write(keys, emptyList())
     }
 
     suspend fun apply(
@@ -102,12 +149,12 @@ internal class AndroidCookieImportEngine(
                 }
                 pending = raw
                 if (!journal.compareAndSet(null, raw)) return@owned gate.repair()
-                if (write(record, next) &&
+                if (write(record.keys, next) &&
                     journal.compareAndSet(raw, null)
                 ) {
                     gate.finish(AndroidCookieImportResult.Applied)
                 } else {
-                    if (gate.nativeSettled() && write(record, old) && journal.compareAndSet(raw, null)) {
+                    if (gate.nativeSettled() && write(record.keys, old) && journal.compareAndSet(raw, null)) {
                         gate.finish(AndroidCookieImportResult.NativeFailure)
                     } else {
                         gate.repair()
@@ -148,7 +195,7 @@ internal class AndroidCookieImportEngine(
             ) {
                 return@owned gate.repair()
             }
-            if (write(record, record.old) &&
+            if (write(record.keys, record.old) &&
                 journal.compareAndSet(raw, null)
             ) {
                 gate.finish(AndroidCookieImportResult.Restored)
@@ -226,14 +273,15 @@ internal class AndroidCookieImportEngine(
         CookieCoverage.Urls(keys.mapTo(linkedSetOf(), ::url)),
     )
 
-    private fun read(keys: Set<CookieKey>): List<SessionCookie>? {
+    private fun read(keys: Set<CookieKey>, backend: CookieManager? = null): List<SessionCookie>? {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return null
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return null
+        val manager = backend ?: CookieManager.getInstance()
         val found = linkedMapOf<CookieKey, SessionCookie>()
         for (key in keys) {
             if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return null
             val target = url(key)
-            for (raw in CookieManagerCompat.getCookieInfo(CookieManager.getInstance(), target.toString())) {
+            for (raw in CookieManagerCompat.getCookieInfo(manager, target.toString())) {
                 val cookie = AndroidNativeCookieInfo.parse(target, raw) ?: return null
                 if (cookie.key in keys) {
                     val previous = found.put(cookie.key, cookie)
@@ -244,10 +292,10 @@ internal class AndroidCookieImportEngine(
         return found.values.toList()
     }
 
-    private suspend fun write(record: Pending, target: List<SessionCookie>): Boolean {
+    private suspend fun write(keys: Set<CookieKey>, target: List<SessionCookie>): Boolean {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         val desired = target.filter { checkNotNull(it.expiresAt) > System.currentTimeMillis() }.associateBy { it.key }
-        for (key in record.keys) {
+        for (key in keys) {
             val cookie = desired[key]
             val line = if (cookie == null) "${key.name}=; Path=${key.path}; Max-Age=0" else serialize(cookie)
             val accepted = withTimeout(10_000) {
@@ -274,7 +322,7 @@ internal class AndroidCookieImportEngine(
         }
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         CookieManager.getInstance().flush()
-        return read(record.keys)?.associateBy { it.key } == desired
+        return read(keys)?.associateBy { it.key } == desired
     }
 
     private fun serialize(cookie: SessionCookie): String = buildString {
