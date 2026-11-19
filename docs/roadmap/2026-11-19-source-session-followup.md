@@ -49,7 +49,7 @@ B3 两个缺陷均先在实际链路复现。`b3-e2e-forward-four` 记录 Androi
 ## 第二阶段 · Android 日常使用
 
 - [x] **H0 · 判定热 profile 恢复与退役（1–1.5 h，专用预研；03F）**。沿用草稿相同 provider、独立 profile 与隔离 AVD。创建并落盘后，用两个独立新进程/分开的 profile 样本分别验证非创建恢复与首次操作即删除，再次启动核验退役。用断言体现结果，记录 provider、API、动作顺序及异常；可输出否定结论。只有恢复、隔离、确切退役都可用才选定此实现；否则先给出候选替代与单项验证成本。
-- [ ] **H1 · 热 profile 接入（替代退役平台预研已完成，实施暂估 9–14 h；03F）**。按[持久退役队列](../architecture/source-session-audit-followup.md#后续平台与材料)依次完成持久激活与崩溃恢复、固定 HTTP call/迟到 body 与观察、WebView 绑定与旧代次退役，每段各验真实 ART 入口。原 8–12 h 实施估计增加 1–2 h，用于残余 profile 上限、待退役项复核及冷导入回退验证。总验收为使用过网页/HTTP 后接收新账号，旧页面或迟到响应不能复活旧组。取消、进程死亡及退役失败保留实际可恢复状态。S/M 预研可独立推进。
+- [x] **H1 · 热 profile 接入（替代退役平台预研已完成，实施暂估 9–14 h；03F）**。按[持久退役队列](../architecture/source-session-audit-followup.md#后续平台与材料)依次完成持久激活与崩溃恢复、固定 HTTP call/迟到 body 与观察、WebView 绑定与旧代次退役，每段各验真实 ART 入口。原 8–12 h 实施估计增加 1–2 h，用于残余 profile 上限、待退役项复核及冷导入回退验证。总验收为使用过网页/HTTP 后接收新账号，旧页面或迟到响应不能复活旧组。取消、进程死亡及退役失败保留实际可恢复状态。S/M 预研可独立推进。
 - [ ] **H2 · 日常自动消费（2–3.5 h；05C）**。复用 SyncRuntime 的启动/前台/既有调度，dirty 按 scope 去重，Revoke 单独保留。沿 B3 的站点和同一仓库，在两端都已使用过网页和受管 HTTP 后验证双向应用、离线恢复、用户编辑优先以及停用后旧任务零写入。只补调度和热生命周期的差异。
 
 H0 证据（2026-11-19）：两次使用 API 36 x86_64 独立 AVD，provider 均为 `com.google.android.webview` 133.0.6943.137，AndroidX WebKit 1.12.1。用 [AndroidHotProfileLifecycleGateTest](../../app/src/androidTest/java/eu/kanade/tachiyomi/network/AndroidHotProfileLifecycleGateTest.kt) 中四个方法按文件顺序逐个运行，runner 传 `-e rs03cLabel h0-profile-lifecycle`。在每次启动前 force-stop 同一 dev 宿主并保留数据。两次均通过创建/隔离、非创建恢复及首次操作即删的当场断言。无等待对照的四个进程 PID 为 2511、4424、4640、4745，最后一项因退役样本重新出现而失败。另一次仅在退役进程用 runner 的 `-e delay_msec 15000` 让进程在删除后继续运行 15 秒。PID 为 2517、4309、4452、4622，最后一项枚举已无样本，但非创建查询返回非空 `ProfileImpl`，仍未通过。两次有限文件观测均未定位 registry 的持久文件。原始日志和 APK/安装签名核验见 worktree 的 `.gradle-coordinator/h0-art/result.json` 与 `.gradle-coordinator/h0-art-settled/result.json`。两次自启动 AVD 已正常退出。
@@ -91,6 +91,8 @@ H1 显式冲突热应用证据（2026-11-20）：`b3-e2e-h1-conflict-red` 在受
 H1 远端热撤销证据（2026-11-20）：共享 ADB 在 `b3-e2e-h1-revoke-red` 进入应用前断开。`b3-e2e-h1-revoke-red-private` 用本任务专属 ADB 服务跑到真实用例，Windows 撤销成功后，已使用网页和 HTTP 的 Android 返回 `NEEDS_RESTART`。`h1-b3-revoke-green-apks2` 的两份 APK 及定向格式通过。`b3-e2e-h1-revoke-green` 通过同进程撤销，`b3-e2e-h1-revoke-restart-green` 使用新增测试 APK 再验证同进程清除及重启后 401，主题和 `/local` 保留，旧默认仓根路径 Cookie 已清除，Windows 未收到回传写入。`h1-activation-revoke-requires-absence-proof` 复验缺少受管组时没有对应撤销记录则保留旧仓。成功组核对签名、安装摘要、模拟器及独立 ADB 退出。
 
 H1 离线热恢复证据（2026-11-20）：`b3-e2e-h1-offline-red` 第一进程以正式加入流程持久保存收件箱和备用仓，移除 Git 转发后，第二个已使用网页和 HTTP 的进程复现本地恢复仍返回 `NEEDS_RESTART`。`h1-b3-offline-green-apks` 的两份 APK、定向格式及运行时授权测试通过。`b3-e2e-h1-offline-green` 同样切断 Git 转发并保留站点连接，Android 在运行中的进程从本机收件箱应用会话，受保护请求为 200，主题与同名 `/local` 保留，Windows 无额外会话写入。`b3-e2e-h1-offline-cold-regression` 复验原有冷收件箱与停用授权后的普通书架同步。两组均核对签名、安装摘要、模拟器和独立 ADB 退出。
+
+H1 停用竞态与收口证据（2026-11-20）：`b3-e2e-h1-opt-out-red` 在旧任务持久标记备用仓并等待原生写入时提交真实停用设置，复现活动路由保持原样但备用仓出现待传入 Cookie。`h1-b3-opt-out-green-apks` 的两份 APK、定向格式及 23 项运行时与双向交换 JVM 测试通过。`b3-e2e-h1-opt-out-green` 证明停用后备用仓及其 `/local` 均为空，应用继续用原路由，Windows 未收到额外会话写入。`b3-e2e-h1-opt-out-warm-regression` 同版本复验正常热接收和 200。两组核验签名与安装摘要，模拟器和本次专属 ADB 均已退出。H1 勾选范围是 API 36、WebView 133.0.6943.137、WebKit 1.12.1 的签名回环组与上述恢复测试。H2 调度、真实站点、设备绑定及各平台体验仍由对应项验收。
 
 ## 第三阶段 · 固定中文图源与 macOS
 

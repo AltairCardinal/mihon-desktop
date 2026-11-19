@@ -75,6 +75,8 @@ class PlatformSessionApplyPermit internal constructor(
 ) {
     suspend fun stillAllowed() = lease.canTransfer(SourceSessionDirection.APPLY, existingAccount)
 
+    fun authorizeNativeWrite(action: () -> Unit): Boolean = lease.authorizeNativeWrite(existingAccount, action)
+
     suspend fun <T : Any> commitIfCurrent(action: () -> T): T? {
         var result: T? = null
         return if (lease.commitApply(existingAccount) { result = action() }) result else null
@@ -1218,6 +1220,11 @@ class AuthSourceSessionExchangePort(
             platformAdapter.applyAuthorized(candidate, cookies, expectedPreimage, clearScope, extraMaterials, permit)
         } else {
             platformAdapter.apply(candidate, cookies, expectedPreimage, clearScope, extraMaterials)
+        }
+        if (outcome !is PlatformSessionApplyOutcome.Applied &&
+            lease?.canTransfer(SourceSessionDirection.APPLY, existingAccountForLease) == false
+        ) {
+            return outcome
         }
 
         when (outcome) {

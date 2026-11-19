@@ -27,6 +27,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 internal class AndroidCookieImportEngine(
@@ -135,6 +136,7 @@ internal class AndroidCookieImportEngine(
         expected: List<SessionCookie>,
         preserve: Set<CookieKey>,
         deletes: Set<CookieKey>,
+        authorizeNativeWrite: ((operation: () -> Unit) -> Boolean)?,
         authorizeCommit: suspend (operation: () -> AndroidCookieImportResult) -> AndroidCookieImportResult,
         canCommit: () -> Boolean,
     ): AndroidCookieImportResult = owned { caller ->
@@ -205,7 +207,21 @@ internal class AndroidCookieImportEngine(
                 caller.ensureActive()
                 if (!canCommit()) return@owned AndroidCookieImportResult.Conflict
                 if (!activation.compareAndSet(recorded, staged)) return@owned AndroidCookieImportResult.StorageFailure
-                if (!write(keys, desired, manager)) return@owned AndroidCookieImportResult.NativeFailure
+                val writeDenied = AtomicBoolean()
+                val authorize = authorizeNativeWrite?.let { check ->
+                    { operation: () -> Unit ->
+                        val permitted = check(operation)
+                        if (!permitted) writeDenied.set(true)
+                        permitted
+                    }
+                }
+                if (!write(keys, desired, manager, authorize)) {
+                    return@owned if (writeDenied.get()) {
+                        AndroidCookieImportResult.Conflict
+                    } else {
+                        AndroidCookieImportResult.NativeFailure
+                    }
+                }
                 if (read(keys, current)?.toSet() != old.toSet()) return@owned AndroidCookieImportResult.Conflict
                 val result = authorizeCommit {
                     gate.publishHot(
@@ -534,6 +550,7 @@ internal class AndroidCookieImportEngine(
         keys: Set<CookieKey>,
         target: List<SessionCookie>,
         backend: CookieManager? = null,
+        authorizeNativeWrite: ((operation: () -> Unit) -> Boolean)? = null,
     ): Boolean {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         val manager = backend ?: CookieManager.getInstance()
@@ -548,15 +565,22 @@ internal class AndroidCookieImportEngine(
                             continuation.resume(false)
                             return@suspendCancellableCoroutine
                         }
-                        gate.nativeStart()
-                        try {
-                            manager.setCookie(url(key).toString(), line) {
+                        val submit: () -> Unit = {
+                            gate.nativeStart()
+                            try {
+                                manager.setCookie(url(key).toString(), line) {
+                                    gate.nativeEnd()
+                                    if (continuation.isActive) continuation.resume(it)
+                                }
+                            } catch (_: RuntimeException) {
                                 gate.nativeEnd()
-                                if (continuation.isActive) continuation.resume(it)
+                                if (continuation.isActive) continuation.resume(false)
                             }
-                        } catch (_: RuntimeException) {
-                            gate.nativeEnd()
-                            if (continuation.isActive) continuation.resume(false)
+                        }
+                        if (authorizeNativeWrite == null) {
+                            submit()
+                        } else if (!authorizeNativeWrite(submit) && continuation.isActive) {
+                            continuation.resume(false)
                         }
                     }
                 }

@@ -2,12 +2,15 @@ package eu.kanade.tachiyomi.data.sync
 
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.ProfileStore
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
@@ -23,12 +26,18 @@ import eu.kanade.tachiyomi.util.system.WebViewUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mihon.data.sync.runtime.SyncPanelAction
 import mihon.data.sync.runtime.SyncPanelController
 import mihon.data.sync.runtime.SyncRuntime
@@ -60,6 +69,8 @@ import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Android peer for the real Windows/Android loopback acceptance harness. */
 class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
@@ -309,6 +320,68 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
             assertEquals(200 to "alice|dark", request(source, "/protected"))
             assertEquals(200 to "session-alice,unmanaged", request(source, "/local/check"))
             assertEquals(pid, Process.myPid())
+        } finally {
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun optingOutBeforeNativeWritesKeepsThePreparedProfileEmpty() = runBlocking<Unit> {
+        assumeTrue(args.getString("b3HotAndroid") == "true")
+        awaitCookieRecovery()
+        val prepared = receipts.getInt("prepareHotPID", -1)
+        assertTrue(prepared > 0)
+        assertNotEquals(prepared, Process.myPid())
+        val source = awaitInstalledSource()
+        val runtime = runtime()
+        val store = Injekt.get<SyncSecureStore>()
+        suspend fun activationState() = Json.parseToJsonElement(
+            requireNotNull(store.read("source-session.android.activation.v2")),
+        ).jsonObject
+        try {
+            runtime.preferences.startup.set(false)
+            assertEquals(204, request(source, "/local/preferences").first)
+            openAndReleaseSourceBrowser("$site/local/check")
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            val mainBlocked = CountDownLatch(1)
+            val resumeNativeWrites = CountDownLatch(1)
+            Handler(Looper.getMainLooper()).post {
+                mainBlocked.countDown()
+                resumeNativeWrites.await(25, TimeUnit.SECONDS)
+            }
+            val join = async(Dispatchers.IO) { joinProtectedSpace(runtime) }
+            val name = try {
+                assertTrue(withContext(Dispatchers.IO) { mainBlocked.await(5, TimeUnit.SECONDS) })
+                val staged = withTimeout(10_000) {
+                    var entry = activationState()["reservedProfiles"]?.jsonArray?.singleOrNull()?.jsonObject
+                    while (entry?.get("writeStarted")?.jsonPrimitive?.booleanOrNull != true) {
+                        delay(25)
+                        entry = activationState()["reservedProfiles"]?.jsonArray?.singleOrNull()?.jsonObject
+                    }
+                    entry
+                }
+                runtime.preferences.sourceSessions.setGlobal(false)
+                assertTrue(!runtime.preferences.sourceSessions.global().requested)
+                requireNotNull(staged?.get("profile")?.jsonObject?.get("name")).jsonPrimitive.content
+            } finally {
+                resumeNativeWrites.countDown()
+            }
+            join.await()
+            val port = requireNotNull(runtime.authSourceSessionPort)
+            assertNotEquals(AuthScopeDeliveryState.APPLIED, port.scopeStates.value[SOURCE_ID]?.deliveryState)
+            assertTrue(requireNotNull(activationState()["activeRoutes"]).jsonObject.isEmpty())
+            withContext(Dispatchers.Main.immediate) {
+                val profiles = ProfileStore.getInstance()
+                assertTrue(name in profiles.allProfileNames)
+                val manager = requireNotNull(profiles.getProfile(name)).cookieManager
+                assertTrue(
+                    "The stale task wrote into the native standby after opt-out",
+                    manager.getCookie("$site/").isNullOrEmpty(),
+                )
+                assertTrue(manager.getCookie("$site/local/check").isNullOrEmpty())
+            }
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            assertEquals(200 to "unmanaged", request(source, "/local/check"))
         } finally {
             runtime.stopPanel()
         }

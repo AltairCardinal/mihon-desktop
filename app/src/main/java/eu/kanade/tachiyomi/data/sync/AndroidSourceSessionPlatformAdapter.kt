@@ -236,6 +236,7 @@ class AndroidSourceSessionPlatformAdapter(
             expected,
             preserve,
             deletes = deletes,
+            authorizeNativeWrite = permit::authorizeNativeWrite,
             authorizeCommit = { commit -> permit.commitIfCurrent(commit) ?: AndroidCookieImportResult.Conflict },
             canCommit = ::localStillCurrent,
         )

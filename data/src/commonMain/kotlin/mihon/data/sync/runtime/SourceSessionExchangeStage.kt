@@ -106,10 +106,12 @@ class SourceSessionExchangeLease internal constructor(
     ): Boolean = check(direction, existingAccount)
 
     internal suspend fun commitApply(existingAccount: SourceSessionAccountIdentity?, action: () -> Unit): Boolean {
-        val commit = nativeCommit ?: return false
         if (!canTransfer(SourceSessionDirection.APPLY, existingAccount)) return false
-        return commit(existingAccount, action)
+        return authorizeNativeWrite(existingAccount, action)
     }
+
+    internal fun authorizeNativeWrite(existingAccount: SourceSessionAccountIdentity?, action: () -> Unit): Boolean =
+        nativeCommit?.invoke(existingAccount, action) == true
 
     override fun toString(): String = "SourceSessionExchangeLease(<redacted>)"
 }

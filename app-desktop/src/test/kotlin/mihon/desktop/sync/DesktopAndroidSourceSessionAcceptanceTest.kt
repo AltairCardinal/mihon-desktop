@@ -199,7 +199,12 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                             return@runBlocking
                         }
                         if (java.lang.Boolean.getBoolean("mihon.b3.hotAndroidOnly")) {
-                            awaitPeer(exchangeDir, "android-hot-applied")
+                            val signal = if (java.lang.Boolean.getBoolean("mihon.b3.hotOptOut")) {
+                                "android-opt-out-verified"
+                            } else {
+                                "android-hot-applied"
+                            }
+                            awaitPeer(exchangeDir, signal)
                             assertEquals(initialAuthWrites, authPathWrites())
                             assertEquals(alice.recordId, remoteSession().recordId)
                             assertEquals(200 to "alice|dark", get(source, site, "/protected"))

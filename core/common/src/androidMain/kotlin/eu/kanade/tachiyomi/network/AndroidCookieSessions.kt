@@ -241,10 +241,20 @@ object AndroidCookieSessions {
         expected: List<SessionCookie>,
         preserve: Set<CookieKey>,
         deletes: Set<CookieKey> = emptySet(),
+        authorizeNativeWrite: ((operation: () -> Unit) -> Boolean)? = null,
         authorizeCommit: suspend (operation: () -> AndroidCookieImportResult) -> AndroidCookieImportResult = { it() },
         canCommit: () -> Boolean,
     ): AndroidCookieImportResult =
-        engine?.activatePreparedProfile(scope, cookies, expected, preserve, deletes, authorizeCommit, canCommit)
+        engine?.activatePreparedProfile(
+            scope,
+            cookies,
+            expected,
+            preserve,
+            deletes,
+            authorizeNativeWrite,
+            authorizeCommit,
+            canCommit,
+        )
             ?: AndroidCookieImportResult.NeedsAdapter
 
     internal fun beginHot(): AndroidCookieImportResult? = synchronized(lock) {
