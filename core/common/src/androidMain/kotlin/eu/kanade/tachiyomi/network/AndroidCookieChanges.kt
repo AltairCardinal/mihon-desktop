@@ -168,6 +168,20 @@ object AndroidCookieChanges {
         AndroidCookieCapture(watch.identity, slots[watch.identity]?.operation ?: -1, authority)
     }
 
+    /**
+     * Returns the current settled host operation/authority generation, or null while a local
+     * mutation/WebView visit is in flight or observation has latched unsupported.
+     */
+    fun hostOperationGeneration(host: String): Long? = synchronized(lock) {
+        if (unsupported || AndroidCookieWebViewReleases.hasPending || visits.isNotEmpty()) {
+            return@synchronized null
+        }
+        if (pending.values.any { it.op.target.matchesHost(host) }) {
+            return@synchronized null
+        }
+        (operation shl 20) xor authority
+    }
+
     fun events(watch: AndroidCookieWatch, after: Long = 0): AndroidCookieChangeBatch = synchronized(lock) {
         val slot = slots[watch.identity] ?: return@synchronized AndroidCookieChangeBatch(emptyList(), true)
         AndroidCookieChangeBatch(

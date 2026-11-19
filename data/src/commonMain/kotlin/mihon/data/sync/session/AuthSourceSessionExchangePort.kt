@@ -1,0 +1,993 @@
+package mihon.data.sync.session
+
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.SessionCookie
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import mihon.data.sync.crypto.SyncAeadEngineFactory
+import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.runtime.SourceSessionExchangeContext
+import mihon.data.sync.runtime.SourceSessionExchangeLease
+import mihon.data.sync.runtime.SourceSessionExchangePort
+import mihon.data.sync.transport.AuthGitChannel
+import mihon.data.sync.transport.AuthGitPublishRecord
+import mihon.data.sync.transport.AuthGitPublishResult
+import mihon.data.sync.transport.AuthGitPublishStatus
+import mihon.data.sync.transport.AuthGitReceiveResult
+import mihon.data.sync.transport.AuthRemoteScopeIndex
+import mihon.data.sync.transport.GitHubSyncTransport
+import mihon.domain.sync.crypto.SyncAeadEngine
+import mihon.domain.sync.crypto.SyncSpaceMaterial
+import mihon.domain.sync.session.AuthExpiryPolicy
+import mihon.domain.sync.session.AuthHeadSummary
+import mihon.domain.sync.session.AuthIngestOutcome
+import mihon.domain.sync.session.AuthMaterialItem
+import mihon.domain.sync.session.AuthMaterialKind
+import mihon.domain.sync.session.AuthRecordKind
+import mihon.domain.sync.session.AuthScopeCausalState
+import mihon.domain.sync.session.AuthScopeCausalStatus
+import mihon.domain.sync.session.AuthSessionCryptoCodec
+import mihon.domain.sync.session.AuthSessionRecord
+import mihon.domain.sync.session.SourceSessionAccountIdentity
+import mihon.domain.sync.session.SourceSessionDirection
+import mihon.domain.sync.session.SourceSessionPolicyStamp
+import mihon.domain.sync.transport.SyncRepository
+import okio.ByteString.Companion.toByteString
+import java.util.UUID
+
+data class PlatformSessionCapture(
+    val canonicalScopeKey: String,
+    val host: String,
+    val account: SourceSessionAccountIdentity,
+    val localOperationGeneration: Long,
+    val explicitDelete: Boolean,
+    val cookies: List<SessionCookie>,
+    val extraMaterials: List<AuthMaterialItem> = emptyList(),
+    val rawPreimageCookies: List<SessionCookie> = cookies,
+) {
+    override fun toString(): String =
+        "PlatformSessionCapture(opGen=$localOperationGeneration, explicitDelete=$explicitDelete, cookies=${cookies.size})"
+}
+
+sealed interface PlatformSessionApplyOutcome {
+    data class Applied(val operationId: String, val localOperationGeneration: Long) : PlatformSessionApplyOutcome
+    data object NeedsRestart : PlatformSessionApplyOutcome
+    data object NeedsAdapter : PlatformSessionApplyOutcome
+    data object Busy : PlatformSessionApplyOutcome
+    data object LocalNewerOrConflict : PlatformSessionApplyOutcome
+    data object RepairRequired : PlatformSessionApplyOutcome
+    data class Failed(val reason: String) : PlatformSessionApplyOutcome
+}
+
+interface SourceSessionPlatformAdapter {
+    val supportsHotApply: Boolean
+
+    fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate>
+
+    fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String =
+        "source:${candidate.scope.source.sourceId}:${candidate.scope.origins.sorted().joinToString(",")}"
+
+    suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture?
+
+    suspend fun isLocalGenerationCurrent(candidate: SourceSessionExchangeCandidate, expectedGen: Long): Boolean
+
+    suspend fun apply(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        expectedPreimage: List<SessionCookie>,
+        clearScope: Boolean,
+        extraMaterials: List<AuthMaterialItem> = emptyList(),
+    ): PlatformSessionApplyOutcome
+}
+
+enum class AuthScopeDeliveryState {
+    READY,
+    RECEIVED_PENDING,
+    NEEDS_RESTART,
+    NEEDS_ADAPTER,
+    CONFLICT,
+    APPLIED,
+    REVOKED,
+    PAUSED_BUDGET,
+    REPAIR_REQUIRED,
+    FAILED,
+}
+
+/** Non-secret projection for UI and verification; never exposes cookie/token values or raw account strings. */
+data class AuthScopeConflictOption(
+    val recordId: String,
+    val actorId: String,
+    val kind: AuthRecordKind,
+    val recordedAtMillis: Long,
+    val accountKnown: Boolean,
+)
+
+data class AuthScopeRuntimeProjection(
+    val sourceId: Long,
+    val opaqueScopeId: String,
+    val deliveryState: AuthScopeDeliveryState,
+    val supportsHotApply: Boolean,
+    val appliedHeadId: String? = null,
+    val conflictOptions: List<AuthScopeConflictOption> = emptyList(),
+    val lastError: String? = null,
+)
+
+sealed interface AuthConflictChoice {
+    data object KeepLocal : AuthConflictChoice
+    data class UseRemote(val recordId: String) : AuthConflictChoice
+}
+
+class AuthSourceSessionExchangePort(
+    private val store: AuthSessionStore,
+    private val platformAdapter: SourceSessionPlatformAdapter,
+    private val aeadEngine: SyncAeadEngine = SyncAeadEngineFactory.create(),
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val processSessionId: String = UUID.randomUUID().toString(),
+) : SourceSessionExchangePort {
+
+    private val runMutex = Mutex()
+    private var activeContext: SourceSessionExchangeContext? = null
+    private var cachedReceive: AuthGitReceiveResult? = null
+    private val mutableScopeStates = MutableStateFlow<Map<Long, AuthScopeRuntimeProjection>>(emptyMap())
+    val scopeStates: StateFlow<Map<Long, AuthScopeRuntimeProjection>> = mutableScopeStates.asStateFlow()
+
+    // Non-secret digests per opaqueScopeId to suppress duplicate writes and remote-apply reverse uploads.
+    private val syncedMaterialDigests = mutableMapOf<String, String>()
+    private val activeEpochs = mutableMapOf<String, String>()
+
+    override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
+        platformAdapter.candidates(spaceId, generation)
+
+    override suspend fun withExecutionContext(
+        context: SourceSessionExchangeContext?,
+        block: suspend () -> Unit,
+    ) {
+        runMutex.withLock {
+            activeContext = context
+            cachedReceive = null
+            try {
+                if (context != null) {
+                    store.discardStaleEphemeralOutbox(
+                        context.material.descriptor.spaceId,
+                        context.material.descriptor.generation,
+                        processSessionId,
+                    )
+                }
+                block()
+            } finally {
+                cachedReceive = null
+                activeContext = null
+            }
+        }
+    }
+
+    override suspend fun reconcile(
+        candidate: SourceSessionExchangeCandidate,
+        stamp: SourceSessionPolicyStamp,
+    ): Boolean {
+        val ctx = activeContext ?: return false
+        val spaceId = ctx.material.descriptor.spaceId
+        val generation = ctx.material.descriptor.generation
+        val subkeys = AuthSessionCryptoCodec.deriveSubkeys(ctx.material)
+        val scopeKey = platformAdapter.canonicalScopeKey(candidate)
+        val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
+
+        ensureHydratedFromStore(ctx.material, opaqueScopeId)
+
+        val received = cachedReceive ?: run {
+            val snapshot = ctx.transport.readSnapshot(ctx.repository, spaceId, generation).getOrElse {
+                updateProjection(
+                    candidate.scope.source.sourceId,
+                    opaqueScopeId,
+                    AuthScopeDeliveryState.FAILED,
+                    lastError = "remote snapshot unavailable",
+                )
+                return false
+            }
+            val channel = AuthGitChannel(ctx.transport, aeadEngine)
+            channel.receive(ctx.repository, ctx.material, snapshot).also { cachedReceive = it }
+        }
+        for (item in received.records.filter { it.opaqueScopeId == opaqueScopeId }) {
+            store.ingestInbox(ctx.material, item.wireEnvelope)
+        }
+        val scope = store.scope(spaceId, generation, opaqueScopeId)
+        if (scope != null && scope.status in setOf(
+                AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET,
+                AuthScopeCausalStatus.PAUSED_REVOCATION_BUDGET,
+                AuthScopeCausalStatus.PAUSED_WATERMARK_BUDGET,
+            )
+        ) {
+            updateProjection(
+                candidate.scope.source.sourceId,
+                opaqueScopeId,
+                AuthScopeDeliveryState.PAUSED_BUDGET,
+            )
+            return false
+        }
+        return true
+    }
+
+    override suspend fun exchange(
+        candidate: SourceSessionExchangeCandidate,
+        lease: SourceSessionExchangeLease,
+    ) {
+        val ctx = activeContext ?: return
+        val material = ctx.material
+        val spaceId = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
+        val scopeKey = platformAdapter.canonicalScopeKey(candidate)
+        val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
+        val sourceId = candidate.scope.source.sourceId
+
+        // Step 1: Apply pending persistent inbox entries (receive direction) before publishing local state.
+        val appliedOrBlockedByInbox = processPendingInbox(
+            ctx = ctx,
+            candidate = candidate,
+            lease = lease,
+            opaqueScopeId = opaqueScopeId,
+        )
+        if (appliedOrBlockedByInbox) return
+
+        // Step 2: Capture & publish local changes (publish direction) when lease still holds.
+        if (!lease.canTransfer(SourceSessionDirection.PUBLISH)) return
+        val capture = platformAdapter.capture(candidate) ?: return
+        val scope = store.scope(spaceId, generation, opaqueScopeId)
+        val causal = scope?.causalState ?: AuthScopeCausalState()
+        if (causal.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER) {
+            publishConflictProjection(sourceId, opaqueScopeId, causal)
+            return
+        }
+
+        val currentDigest = captureDigestHex(capture)
+        val hasLocalSession = capture.cookies.isNotEmpty() || capture.extraMaterials.isNotEmpty()
+        val lastKnownDigest = syncedMaterialDigests[opaqueScopeId]
+
+        // Suppress reverse-upload / redundant publish when local material matches last applied or published state.
+        if (!capture.explicitDelete && currentDigest == lastKnownDigest) {
+            return
+        }
+        if (!capture.explicitDelete && !hasLocalSession) {
+            return
+        }
+
+        val nextSeq = (causal.actorWatermarks[ctx.actorId] ?: 0L) + 1L
+        val parentRefs = (causal.heads.keys + causal.unacknowledgedRevokeIds).sorted()
+        val record = if (capture.explicitDelete) {
+            val epochToRevoke = activeEpochs[opaqueScopeId]
+                ?: causal.heads.values.map { it.loginEpoch }.firstOrNull { it.isNotBlank() }
+                ?: return
+            AuthSessionRecord(
+                recordId = "rev-${ctx.actorId}-$nextSeq-${UUID.randomUUID().toString().take(8)}",
+                opaqueScopeId = opaqueScopeId,
+                scopeId = scopeKey,
+                adapterId = candidate.scope.adapter.id,
+                adapterVersion = candidate.scope.adapter.version,
+                accountIdentity = SourceSessionAccountIdentity.Unknown,
+                loginEpoch = "",
+                actorId = ctx.actorId,
+                seq = nextSeq,
+                parentRefs = parentRefs,
+                kind = AuthRecordKind.REVOKE,
+                revokedEpochs = setOf(epochToRevoke),
+                revocationWatermark = causal.scopeRevocationWatermark + 1L,
+                expiryPolicy = AuthExpiryPolicy.Persistent,
+                recordedAtMillis = clock(),
+                materials = emptyList(),
+            )
+        } else {
+            val epoch = activeEpochs[opaqueScopeId]?.takeUnless { it in causal.revokedEpochs }
+                ?: UUID.randomUUID().toString()
+            val materials = capture.cookies.map { it.toAuthMaterialItem() } + capture.extraMaterials
+            if (materials.isEmpty()) return
+            AuthSessionRecord(
+                recordId = "ses-${ctx.actorId}-$nextSeq-${UUID.randomUUID().toString().take(8)}",
+                opaqueScopeId = opaqueScopeId,
+                scopeId = scopeKey,
+                adapterId = candidate.scope.adapter.id,
+                adapterVersion = candidate.scope.adapter.version,
+                accountIdentity = capture.account,
+                loginEpoch = epoch,
+                actorId = ctx.actorId,
+                seq = nextSeq,
+                parentRefs = parentRefs,
+                kind = AuthRecordKind.SESSION,
+                expiryPolicy = AuthExpiryPolicy.Persistent,
+                recordedAtMillis = clock(),
+                materials = materials,
+            )
+        }
+
+        // Re-check lease and local operation generation immediately before side effects.
+        if (!lease.canTransfer(SourceSessionDirection.PUBLISH)) return
+        if (!platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)) return
+
+        val queued = store.enqueueOutbox(material, record)
+        val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
+        val channel = AuthGitChannel(ctx.transport, aeadEngine)
+        val pubResult = channel.publish(
+            repository = ctx.repository,
+            material = material,
+            records = listOf(
+                AuthGitPublishRecord(
+                    record = record,
+                    wireEnvelope = queued.wireEnvelope,
+                    scopeIndex = updatedScope.causalState.toRemoteIndex(candidate.scope.adapter.version),
+                ),
+            ),
+        )
+        if (pubResult.status == AuthGitPublishStatus.PUBLISHED) {
+            store.markOutboxStatus(spaceId, generation, opaqueScopeId, record.recordId, AuthOutboxStatus.PUBLISHED)
+            if (record.kind == AuthRecordKind.REVOKE) {
+                activeEpochs.remove(opaqueScopeId)
+                syncedMaterialDigests[opaqueScopeId] = EMPTY_DIGEST
+                updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.REVOKED, record.recordId)
+            } else {
+                activeEpochs[opaqueScopeId] = record.loginEpoch
+                syncedMaterialDigests[opaqueScopeId] = currentDigest
+                updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.READY, record.recordId)
+            }
+        } else {
+            updateProjection(
+                sourceId,
+                opaqueScopeId,
+                AuthScopeDeliveryState.FAILED,
+                lastError = pubResult.error ?: pubResult.status.name,
+            )
+        }
+    }
+
+    /**
+     * Retries applying pending persistent inbox entries (e.g., on fresh Android cold-start after NeedsRestart).
+     */
+    suspend fun retryPendingApplies(
+        material: SyncSpaceMaterial,
+        candidate: SourceSessionExchangeCandidate,
+    ): PlatformSessionApplyOutcome? {
+        val spaceId = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
+        val scopeKey = platformAdapter.canonicalScopeKey(candidate)
+        val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
+        val sourceId = candidate.scope.source.sourceId
+
+        val scope = store.scope(spaceId, generation, opaqueScopeId) ?: return null
+        if (scope.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER) {
+            publishConflictProjection(sourceId, opaqueScopeId, scope.causalState)
+            return PlatformSessionApplyOutcome.LocalNewerOrConflict
+        }
+        val pending = store.pendingPersistentInbox(spaceId, generation)
+            .filter { it.opaqueScopeId == opaqueScopeId }
+            .lastOrNull()
+            ?: return null
+
+        val decrypted = store.decryptInboxEntry(material, pending)
+        if (decrypted.kind == AuthRecordKind.SESSION && decrypted.loginEpoch in scope.causalState.revokedEpochs) {
+            store.recordApplyOutcome(spaceId, generation, opaqueScopeId, pending.recordId, AuthInboxStatus.REJECTED)
+            return PlatformSessionApplyOutcome.Failed("revoked epoch")
+        }
+        val preimage = platformAdapter.capture(candidate)?.rawPreimageCookies.orEmpty()
+        return applyDecryptedRecord(
+            material = material,
+            candidate = candidate,
+            opaqueScopeId = opaqueScopeId,
+            record = decrypted,
+            expectedPreimage = preimage,
+            resolvedKeepingHeadId = null,
+        )
+    }
+
+    /**
+     * Resolves a pending conflict explicitly by user choice (whole session group; never splices accounts).
+     */
+    suspend fun resolveConflict(
+        material: SyncSpaceMaterial,
+        repository: SyncRepository,
+        transport: GitHubSyncTransport,
+        actorId: String,
+        candidate: SourceSessionExchangeCandidate,
+        choice: AuthConflictChoice,
+    ): PlatformSessionApplyOutcome {
+        val spaceId = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
+        val scopeKey = platformAdapter.canonicalScopeKey(candidate)
+        val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
+        val sourceId = candidate.scope.source.sourceId
+
+        val scope = store.scope(spaceId, generation, opaqueScopeId)
+            ?: return PlatformSessionApplyOutcome.Failed("scope not found")
+
+        return when (choice) {
+            is AuthConflictChoice.UseRemote -> {
+                val entry = store.inboxForScope(spaceId, generation, opaqueScopeId)
+                    .firstOrNull { it.recordId == choice.recordId }
+                    ?: return PlatformSessionApplyOutcome.Failed("selected remote record missing")
+                val record = store.decryptInboxEntry(material, entry)
+                val preimage = platformAdapter.capture(candidate)?.rawPreimageCookies.orEmpty()
+                val outcome = applyDecryptedRecord(
+                    material = material,
+                    candidate = candidate,
+                    opaqueScopeId = opaqueScopeId,
+                    record = record,
+                    expectedPreimage = preimage,
+                    resolvedKeepingHeadId = choice.recordId,
+                )
+                if (outcome is PlatformSessionApplyOutcome.Applied) {
+                    // Mark competing inbox heads superseded so conflict is cleanly settled.
+                    store.inboxForScope(spaceId, generation, opaqueScopeId)
+                        .filter { it.recordId != choice.recordId && it.status == AuthInboxStatus.CONFLICT }
+                        .forEach { other ->
+                            store.recordApplyOutcome(
+                                spaceId,
+                                generation,
+                                opaqueScopeId,
+                                other.recordId,
+                                AuthInboxStatus.SUPERSEDED,
+                            )
+                        }
+                }
+                outcome
+            }
+            AuthConflictChoice.KeepLocal -> {
+                val capture = platformAdapter.capture(candidate)
+                    ?: return PlatformSessionApplyOutcome.Failed("local session unavailable")
+                val causal = scope.causalState
+                val nextSeq = (causal.actorWatermarks[actorId] ?: 0L) + 1L
+                val parentRefs = (causal.heads.keys + causal.unacknowledgedRevokeIds).sorted()
+                val epoch = activeEpochs[opaqueScopeId]?.takeUnless { it in causal.revokedEpochs }
+                    ?: UUID.randomUUID().toString()
+                val materials = capture.cookies.map { it.toAuthMaterialItem() } + capture.extraMaterials
+                val record = AuthSessionRecord(
+                    recordId = "res-$actorId-$nextSeq-${UUID.randomUUID().toString().take(8)}",
+                    opaqueScopeId = opaqueScopeId,
+                    scopeId = scopeKey,
+                    adapterId = candidate.scope.adapter.id,
+                    adapterVersion = candidate.scope.adapter.version,
+                    accountIdentity = capture.account,
+                    loginEpoch = epoch,
+                    actorId = actorId,
+                    seq = nextSeq,
+                    parentRefs = parentRefs,
+                    kind = AuthRecordKind.SESSION,
+                    expiryPolicy = AuthExpiryPolicy.Persistent,
+                    recordedAtMillis = clock(),
+                    materials = materials,
+                )
+                val queued = store.enqueueOutbox(material, record)
+                val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
+                val channel = AuthGitChannel(transport, aeadEngine)
+                val pub = channel.publish(
+                    repository = repository,
+                    material = material,
+                    records = listOf(
+                        AuthGitPublishRecord(
+                            record = record,
+                            wireEnvelope = queued.wireEnvelope,
+                            scopeIndex = updatedScope.causalState.toRemoteIndex(candidate.scope.adapter.version),
+                        ),
+                    ),
+                )
+                if (pub.status == AuthGitPublishStatus.PUBLISHED) {
+                    store.markOutboxStatus(
+                        spaceId,
+                        generation,
+                        opaqueScopeId,
+                        record.recordId,
+                        AuthOutboxStatus.PUBLISHED,
+                    )
+                    store.inboxForScope(spaceId, generation, opaqueScopeId)
+                        .filter { it.status == AuthInboxStatus.CONFLICT }
+                        .forEach { other ->
+                            store.recordApplyOutcome(
+                                spaceId,
+                                generation,
+                                opaqueScopeId,
+                                other.recordId,
+                                AuthInboxStatus.SUPERSEDED,
+                            )
+                        }
+                    activeEpochs[opaqueScopeId] = epoch
+                    syncedMaterialDigests[opaqueScopeId] = captureDigestHex(capture)
+                    updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.APPLIED, record.recordId)
+                    PlatformSessionApplyOutcome.Applied(record.recordId, capture.localOperationGeneration)
+                } else {
+                    PlatformSessionApplyOutcome.Failed(pub.error ?: pub.status.name)
+                }
+            }
+        }
+    }
+
+    /**
+     * Explicit "sign out this source on synced devices": clears local platform session, advances revocation watermark,
+     * and publishes an authenticated REVOKE record so peers clear and offline old sessions cannot resurrect.
+     */
+    suspend fun revokeScopeAcrossDevices(
+        material: SyncSpaceMaterial,
+        repository: SyncRepository,
+        transport: GitHubSyncTransport,
+        actorId: String,
+        candidate: SourceSessionExchangeCandidate,
+    ): AuthGitPublishResult {
+        val spaceId = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
+        val scopeKey = platformAdapter.canonicalScopeKey(candidate)
+        val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
+        val sourceId = candidate.scope.source.sourceId
+
+        val preimage = platformAdapter.capture(candidate)?.rawPreimageCookies.orEmpty()
+        platformAdapter.apply(candidate, emptyList(), preimage, clearScope = true)
+
+        val existing = store.scope(spaceId, generation, opaqueScopeId)
+        val causal = existing?.causalState ?: AuthScopeCausalState()
+        val epochsToRevoke = buildSet {
+            activeEpochs[opaqueScopeId]?.let { if (it.isNotBlank()) add(it) }
+            causal.heads.values.forEach { if (it.loginEpoch.isNotBlank()) add(it.loginEpoch) }
+            causal.seenRecordEpochs.values.forEach { if (it.isNotBlank()) add(it) }
+            if (isEmpty()) add("scope-revoke-${UUID.randomUUID()}")
+        }
+        val nextSeq = (causal.actorWatermarks[actorId] ?: 0L) + 1L
+        val parentRefs = (causal.heads.keys + causal.unacknowledgedRevokeIds).sorted()
+        val revokeRecord = AuthSessionRecord(
+            recordId = "rev-$actorId-$nextSeq-${UUID.randomUUID().toString().take(8)}",
+            opaqueScopeId = opaqueScopeId,
+            scopeId = scopeKey,
+            adapterId = candidate.scope.adapter.id,
+            adapterVersion = candidate.scope.adapter.version,
+            accountIdentity = SourceSessionAccountIdentity.Unknown,
+            loginEpoch = "",
+            actorId = actorId,
+            seq = nextSeq,
+            parentRefs = parentRefs,
+            kind = AuthRecordKind.REVOKE,
+            revokedEpochs = epochsToRevoke,
+            revocationWatermark = causal.scopeRevocationWatermark + 1L,
+            expiryPolicy = AuthExpiryPolicy.Persistent,
+            recordedAtMillis = clock(),
+            materials = emptyList(),
+        )
+        val queued = store.enqueueOutbox(material, revokeRecord)
+        val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
+        val channel = AuthGitChannel(transport, aeadEngine)
+        val pub = channel.publish(
+            repository = repository,
+            material = material,
+            records = listOf(
+                AuthGitPublishRecord(
+                    record = revokeRecord,
+                    wireEnvelope = queued.wireEnvelope,
+                    scopeIndex = updatedScope.causalState.toRemoteIndex(candidate.scope.adapter.version),
+                ),
+            ),
+        )
+        if (pub.status == AuthGitPublishStatus.PUBLISHED) {
+            store.markOutboxStatus(
+                spaceId,
+                generation,
+                opaqueScopeId,
+                revokeRecord.recordId,
+                AuthOutboxStatus.PUBLISHED,
+            )
+            activeEpochs.remove(opaqueScopeId)
+            syncedMaterialDigests[opaqueScopeId] = EMPTY_DIGEST
+            updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.REVOKED, revokeRecord.recordId)
+        }
+        return pub
+    }
+
+    private suspend fun processPendingInbox(
+        ctx: SourceSessionExchangeContext,
+        candidate: SourceSessionExchangeCandidate,
+        lease: SourceSessionExchangeLease,
+        opaqueScopeId: String,
+    ): Boolean {
+        val material = ctx.material
+        val spaceId = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val sourceId = candidate.scope.source.sourceId
+
+        val scope = store.scope(spaceId, generation, opaqueScopeId) ?: return false
+        val causal = scope.causalState
+        if (causal.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER) {
+            publishConflictProjection(sourceId, opaqueScopeId, causal)
+            return true
+        }
+        val pendingEntries = store.pendingPersistentInbox(spaceId, generation)
+            .filter { it.opaqueScopeId == opaqueScopeId && it.recordId != scope.appliedHeadId }
+        if (pendingEntries.isEmpty()) return false
+
+        val latestEntry = pendingEntries.last()
+        val record = store.decryptInboxEntry(material, latestEntry)
+
+        // Check existing local session identity before applying a SESSION record (never silently overwrite).
+        val localCapture = platformAdapter.capture(candidate)
+        val localHasSession = localCapture != null &&
+            (localCapture.cookies.isNotEmpty() || localCapture.extraMaterials.isNotEmpty())
+        val localDigest = localCapture?.let(::captureDigestHex)
+
+        if (record.kind == AuthRecordKind.REVOKE && localHasSession) {
+            val lastKnownDigest = syncedMaterialDigests[opaqueScopeId]
+            // If the user logged into a brand-new local session concurrently with a remote REVOKE,
+            // surface CONFLICT instead of silently wiping the newer local login.
+            if (lastKnownDigest != null && localDigest != null && localDigest != lastKnownDigest) {
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.CONFLICT,
+                )
+                updateProjection(
+                    sourceId = sourceId,
+                    opaqueScopeId = opaqueScopeId,
+                    state = AuthScopeDeliveryState.CONFLICT,
+                    conflictOptions = listOf(
+                        AuthScopeConflictOption(
+                            recordId = record.recordId,
+                            actorId = record.actorId,
+                            kind = record.kind,
+                            recordedAtMillis = record.recordedAtMillis,
+                            accountKnown = false,
+                        ),
+                    ),
+                )
+                return true
+            }
+        }
+
+        if (record.kind == AuthRecordKind.SESSION && localHasSession) {
+            val sameEpoch = activeEpochs[opaqueScopeId] == record.loginEpoch
+            val sameAccount = localCapture.account is SourceSessionAccountIdentity.Known &&
+                record.accountIdentity is SourceSessionAccountIdentity.Known &&
+                localCapture.account == record.accountIdentity
+            val incomingDigest = materialsDigestHex(record.materials)
+            if (localDigest == incomingDigest) {
+                // Already matches local session exactly -> idempotent mark APPLIED, no rewrite!
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.APPLIED,
+                    AuthApplyReceipt(
+                        recordId = record.recordId,
+                        operationId = "idempotent-${record.recordId}",
+                        outcome = "APPLIED",
+                        localOperationGeneration = localCapture.localOperationGeneration,
+                        appliedAtMillis = clock(),
+                    ),
+                )
+                activeEpochs[opaqueScopeId] = record.loginEpoch
+                syncedMaterialDigests[opaqueScopeId] = incomingDigest
+                updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.APPLIED, record.recordId)
+                return true
+            }
+            if (!sameEpoch && !sameAccount) {
+                // Target already has a different or unknown local session -> do not silently overwrite!
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.CONFLICT,
+                )
+                updateProjection(
+                    sourceId = sourceId,
+                    opaqueScopeId = opaqueScopeId,
+                    state = AuthScopeDeliveryState.CONFLICT,
+                    conflictOptions = listOf(
+                        AuthScopeConflictOption(
+                            recordId = record.recordId,
+                            actorId = record.actorId,
+                            kind = record.kind,
+                            recordedAtMillis = record.recordedAtMillis,
+                            accountKnown = record.accountIdentity is SourceSessionAccountIdentity.Known,
+                        ),
+                    ),
+                )
+                return true
+            }
+        }
+
+        val existingAccountForLease = if (localHasSession && record.kind == AuthRecordKind.SESSION) {
+            localCapture.account
+        } else {
+            null
+        }
+        if (!lease.canTransfer(SourceSessionDirection.APPLY, existingAccountForLease)) {
+            return true
+        }
+        if (localCapture != null &&
+            !platformAdapter.isLocalGenerationCurrent(candidate, localCapture.localOperationGeneration)
+        ) {
+            return true
+        }
+
+        applyDecryptedRecord(
+            material = material,
+            candidate = candidate,
+            opaqueScopeId = opaqueScopeId,
+            record = record,
+            expectedPreimage = localCapture?.rawPreimageCookies.orEmpty(),
+            resolvedKeepingHeadId = null,
+        )
+        return true
+    }
+
+    private suspend fun applyDecryptedRecord(
+        material: SyncSpaceMaterial,
+        candidate: SourceSessionExchangeCandidate,
+        opaqueScopeId: String,
+        record: AuthSessionRecord,
+        expectedPreimage: List<SessionCookie>,
+        resolvedKeepingHeadId: String?,
+    ): PlatformSessionApplyOutcome {
+        val spaceId = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val sourceId = candidate.scope.source.sourceId
+
+        val cookies = record.materials
+            .filter { it.kind == AuthMaterialKind.PERSISTENT_COOKIE }
+            .map { it.toSessionCookie() }
+        val extraMaterials = record.materials.filter { it.kind != AuthMaterialKind.PERSISTENT_COOKIE }
+
+        val outcome = platformAdapter.apply(
+            candidate = candidate,
+            cookies = cookies,
+            expectedPreimage = expectedPreimage,
+            clearScope = record.kind == AuthRecordKind.REVOKE,
+            extraMaterials = extraMaterials,
+        )
+
+        when (outcome) {
+            is PlatformSessionApplyOutcome.Applied -> {
+                val receipt = AuthApplyReceipt(
+                    recordId = record.recordId,
+                    operationId = outcome.operationId,
+                    outcome = "APPLIED",
+                    localOperationGeneration = outcome.localOperationGeneration,
+                    appliedAtMillis = clock(),
+                )
+                store.recordApplyOutcome(
+                    spaceId = spaceId,
+                    generation = generation,
+                    opaqueScopeId = opaqueScopeId,
+                    recordId = record.recordId,
+                    inboxStatus = AuthInboxStatus.APPLIED,
+                    receipt = receipt,
+                    resolvedKeepingHeadId = resolvedKeepingHeadId,
+                )
+                if (record.kind == AuthRecordKind.REVOKE) {
+                    activeEpochs.remove(opaqueScopeId)
+                    syncedMaterialDigests[opaqueScopeId] = EMPTY_DIGEST
+                    updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.REVOKED, record.recordId)
+                } else {
+                    activeEpochs[opaqueScopeId] = record.loginEpoch
+                    syncedMaterialDigests[opaqueScopeId] = materialsDigestHex(record.materials)
+                    updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.APPLIED, record.recordId)
+                }
+            }
+            PlatformSessionApplyOutcome.NeedsRestart -> {
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.NEEDS_RESTART,
+                )
+                updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.NEEDS_RESTART)
+            }
+            PlatformSessionApplyOutcome.NeedsAdapter -> {
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.NEEDS_ADAPTER,
+                )
+                updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.NEEDS_ADAPTER)
+            }
+            PlatformSessionApplyOutcome.Busy -> {
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.PENDING_APPLY,
+                )
+                updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.RECEIVED_PENDING)
+            }
+            PlatformSessionApplyOutcome.LocalNewerOrConflict -> {
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.CONFLICT,
+                )
+                updateProjection(
+                    sourceId = sourceId,
+                    opaqueScopeId = opaqueScopeId,
+                    state = AuthScopeDeliveryState.CONFLICT,
+                    conflictOptions = listOf(
+                        AuthScopeConflictOption(
+                            recordId = record.recordId,
+                            actorId = record.actorId,
+                            kind = record.kind,
+                            recordedAtMillis = record.recordedAtMillis,
+                            accountKnown = record.accountIdentity is SourceSessionAccountIdentity.Known,
+                        ),
+                    ),
+                )
+            }
+            PlatformSessionApplyOutcome.RepairRequired -> {
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.PENDING_APPLY,
+                )
+                updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.REPAIR_REQUIRED)
+            }
+            is PlatformSessionApplyOutcome.Failed -> {
+                store.recordApplyOutcome(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    record.recordId,
+                    AuthInboxStatus.PENDING_APPLY,
+                )
+                updateProjection(
+                    sourceId,
+                    opaqueScopeId,
+                    AuthScopeDeliveryState.FAILED,
+                    lastError = outcome.reason,
+                )
+            }
+        }
+        return outcome
+    }
+
+    private fun publishConflictProjection(
+        sourceId: Long,
+        opaqueScopeId: String,
+        causal: AuthScopeCausalState,
+    ) {
+        val options = causal.heads.values.sortedBy { it.recordId }.map { head: AuthHeadSummary ->
+            AuthScopeConflictOption(
+                recordId = head.recordId,
+                actorId = head.actorId,
+                kind = head.kind,
+                recordedAtMillis = head.recordedAtMillis,
+                accountKnown = head.accountKnown,
+            )
+        }
+        updateProjection(
+            sourceId = sourceId,
+            opaqueScopeId = opaqueScopeId,
+            state = AuthScopeDeliveryState.CONFLICT,
+            conflictOptions = options,
+        )
+    }
+
+    private suspend fun ensureHydratedFromStore(material: SyncSpaceMaterial, opaqueScopeId: String) {
+        if (opaqueScopeId in syncedMaterialDigests) return
+        val spaceId = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val scope = store.scope(spaceId, generation, opaqueScopeId) ?: return
+        val appliedId = scope.appliedHeadId
+        if (appliedId != null) {
+            val appliedEntry = store.inboxForScope(spaceId, generation, opaqueScopeId)
+                .firstOrNull { it.recordId == appliedId }
+            if (appliedEntry != null) {
+                val decrypted = runCatching { store.decryptInboxEntry(material, appliedEntry) }.getOrNull()
+                if (decrypted != null) {
+                    if (decrypted.kind == AuthRecordKind.REVOKE) {
+                        syncedMaterialDigests[opaqueScopeId] = EMPTY_DIGEST
+                    } else {
+                        syncedMaterialDigests[opaqueScopeId] = materialsDigestHex(decrypted.materials)
+                        if (decrypted.loginEpoch.isNotBlank()) {
+                            activeEpochs[opaqueScopeId] = decrypted.loginEpoch
+                        }
+                    }
+                    return
+                }
+            }
+        }
+        val latestActiveHead = scope.causalState.heads.values.maxByOrNull { it.recordedAtMillis }
+        if (latestActiveHead != null && latestActiveHead.loginEpoch.isNotBlank()) {
+            activeEpochs.putIfAbsent(opaqueScopeId, latestActiveHead.loginEpoch)
+        }
+    }
+
+    private fun updateProjection(
+        sourceId: Long,
+        opaqueScopeId: String,
+        state: AuthScopeDeliveryState,
+        appliedHeadId: String? = null,
+        conflictOptions: List<AuthScopeConflictOption> = emptyList(),
+        lastError: String? = null,
+    ) {
+        val next = mutableScopeStates.value.toMutableMap()
+        next[sourceId] = AuthScopeRuntimeProjection(
+            sourceId = sourceId,
+            opaqueScopeId = opaqueScopeId,
+            deliveryState = state,
+            supportsHotApply = platformAdapter.supportsHotApply,
+            appliedHeadId = appliedHeadId ?: next[sourceId]?.appliedHeadId,
+            conflictOptions = conflictOptions,
+            lastError = lastError,
+        )
+        mutableScopeStates.value = next.toMap()
+    }
+
+    private fun captureDigestHex(capture: PlatformSessionCapture): String =
+        materialsDigestHex(capture.cookies.map { it.toAuthMaterialItem() } + capture.extraMaterials)
+
+    private fun materialsDigestHex(items: List<AuthMaterialItem>): String {
+        val canonical = items
+            .sortedWith(compareBy({ it.kind.name }, { it.domain }, { it.path }, { it.name }))
+            .joinToString("\n") { item ->
+                listOf(
+                    item.kind.name,
+                    item.domain,
+                    item.hostOnly.toString(),
+                    item.path,
+                    item.name,
+                    item.value,
+                    item.expiresAtMillis?.toString().orEmpty(),
+                    item.secure.toString(),
+                    item.httpOnly.toString(),
+                    item.sameSite,
+                    item.origin.orEmpty(),
+                ).joinToString("|")
+            }
+        return aeadEngine.sha256(canonical.encodeToByteArray()).toByteString().hex()
+    }
+
+    private fun AuthScopeCausalState.toRemoteIndex(adapterVersion: Int): AuthRemoteScopeIndex = AuthRemoteScopeIndex(
+        headRecordIds = heads.keys.sorted(),
+        revokedEpochs = revokedEpochs.sorted(),
+        scopeRevocationWatermark = scopeRevocationWatermark,
+        actorWatermarks = actorWatermarks.toSortedMap(),
+        adapterVersion = adapterVersion,
+    )
+
+    private fun SessionCookie.toAuthMaterialItem(): AuthMaterialItem = AuthMaterialItem(
+        kind = AuthMaterialKind.PERSISTENT_COOKIE,
+        name = name,
+        value = value,
+        domain = canonicalDomain,
+        hostOnly = hostOnly,
+        path = path,
+        expiresAtMillis = expiresAt,
+        secure = secure,
+        httpOnly = httpOnly,
+        sameSite = sameSite.name,
+    )
+
+    private fun AuthMaterialItem.toSessionCookie(): SessionCookie = SessionCookie(
+        name = name,
+        value = value,
+        canonicalDomain = domain,
+        hostOnly = hostOnly,
+        path = path,
+        expiresAt = expiresAtMillis,
+        secure = secure,
+        httpOnly = httpOnly,
+        sameSite = runCatching { SessionCookieSameSite.valueOf(sameSite) }
+            .getOrDefault(SessionCookieSameSite.UNSPECIFIED),
+        partitionKey = null,
+        partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
+    )
+
+    private companion object {
+        const val EMPTY_DIGEST = "empty"
+    }
+}

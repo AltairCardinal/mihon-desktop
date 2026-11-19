@@ -147,7 +147,7 @@ RS-03C 已完成；RS-03E 原批准上限3小时45分钟，按本批结论提前
 
 ### RS-05A — 首条受限的真实双向链路
 
-- [ ] **结果**：Windows 与 Android 各自登录后能将同一有限会话送到另一端，目标端实际请求从 401 变为 200。
+- [x] **结果**：Windows 与 Android 各自登录后能将同一有限会话送到另一端，目标端实际请求从 401 变为 200。
 - **前置/工作**：接 RS-03C/D、RS-03E 已证实的应用条件、RS-04A/B 与已有策略、Desktop 平台事务；用正式 `SourceSessionExchangePort` 替换相应受支持范围的 Unsupported，接真实 DI/调度。样本为声明单 host、一个 host-only 非分区持久 Cookie，目标已有身份时不静默覆盖。采集版本、lease、本机代次在副作用前复核；远端应用不回流。
 - **用户开放顺序**：本阶段由隔离实例和受控图源验收正式接线；面向用户的首个默认交换候选在 RS-05B 和 RS-06 一起具备后交付。账号输入、密文与平台收据的交接按[实现设计 §9.4](../architecture/source-browser-and-session-sync.md#94-从本机账号变更到首条跨端请求待实现)。
 - **Android 接收**：先建立真实启动时序：解锁/接收→重新校验 inbox 与本机条件→调用冷端口。当前进程不再可导入时，保留加密待处理项并明确区分 NeedsRestart 与 NeedsAdapter；重启也须重新检查，不能把待处理显示为已应用，不能自动结束用户进程。
@@ -156,7 +156,7 @@ RS-03C 已完成；RS-03E 原批准上限3小时45分钟，按本批结论提前
 
 ### RS-05B — 冲突、退出与离线重放
 
-- [ ] **结果**：受限链路中不同账号不被自动拼接，明确退出后离线旧材料不能复活。
+- [x] **结果**：受限链路中不同账号不被自动拼接，明确退出后离线旧材料不能复活。
 - **工作**：将已定义的因果/epoch/Revoke、去重和压缩水位接到真实消费者；用户选择整组会话，应用失败沿平台 journal 恢复并保留待处理结果。关闭开关与撤销账号分别处理。
 - **验证**：两端并发账号→待确认→选择后实际 HTTP 身份；明确退出→离线旧 head/旧数据库恢复→仍拒绝；新登录与撤销并发、纯过期、失败重启及远端应用不回流。共享状态机加受影响平台集成，不复跑未改的平台基础矩阵。
 - **完成边界**：真实平台结果与待处理控制接口；完整确认 UI 在 RS-06，不能在 UI 完成前默认替用户选择。
@@ -367,3 +367,13 @@ RS-03C 从现有 Android Cookie instrumentation、真实 WebView/HTTP 与清除�
 - 基线 `d276768c95`。先在 `AuthGitChannelTest` 取得行为红测 `rs04b-red3`，再完成生产实现。
 - 实现：在 `GitHubSyncTransport` 增加窄内部入口（`readAuthBlob`、`verifyPrivateRepositoryForAuth`、`commitOnBaseTree`），新增 `AuthGitChannel` 在 `.mihon-sync/auth-v1/index.enc` 与 `.mihon-sync/auth-v1/scopes/<opaqueScopeId>/heads/<recordId>.enc` 发布/接收 RS-04A 密文；强制 Password 空间与私有仓库、2000 auth 文件 / 20000 总树预算与单轮 32 scope / 1 MiB 预算；基于实际最新 `base_tree` 提交并复用非强推 ref 竞争重试与精确 blob 幂等恢复；坏 auth 文件逐条隔离、共享 401/网络故障照常上抛，不修改旧书架 `SyncCategory`/`SyncObjectType`。
 - 定向验证：`AuthGitChannelTest`（3 项 MockWebServer 真实 Git Data API 协议测试：auth 发布/接收与旧 `SyncBatchSyncService` 书架读写共存且保留 `README.md` 与 auth 文件、409/422 竞争重试与零重复提交幂等恢复且零强推、坏 auth blob 隔离且书架继续同步与 401 授权错误传播）及 3 个 Kotlin 文件定向 Spotless（`rs04b-green5`）与 `git diff --check` 全部通过。下一项 RS-05A。
+
+### RS-05A & RS-05B — 首条受限双向链路、冲突与退出防重放（2026-11-19）
+
+- 基线 `ad780c97a6`。
+- 实现：在 `SourceSessionExchangeStage` 与 `SyncRuntime` 传入真实 `SourceSessionExchangeContext`（绑定共享 repository/actor/material/transport）；新增共享 `AuthSourceSessionExchangePort` 实现 `SourceSessionExchangePort`（含每轮快照复用、重启从存储恢复已同步摘要防重复回传、副作用前复核 lease 与本机操作代次、不同/未知本地身份不静默覆盖而转 `CONFLICT`、显式 `resolveConflict(UseRemote/KeepLocal)`、显式 `revokeScopeAcrossDevices` 推进撤销水位且并发新登录与撤销转 `CONFLICT`、冷重启 `retryPendingApplies` 及非密文状态流 `scopeStates`）；新增 Desktop `DesktopSourceSessionPlatformAdapter`（接 `DesktopCookieJar` CAS/Remote 写入与清除）和 Android `AndroidSourceSessionPlatformAdapter`（接 `AndroidCookieJar`、`AndroidCookieChanges.hostOperationGeneration` 及 `AndroidCookieSessions.applyPatch` 整秒过期规整并忠实映射 `NeedsRestart`/`NeedsAdapter`/`Busy`/`Conflict`/`RepairRequired`），并分别接入生产 `DesktopAppModule` 与 `DomainModule` DI。
+- 定向验证：
+  - JVM `AuthSessionBidirectionalIntegrationTest`（3 项：双隔离 profile 双向 401→200 且书架同步继续、重复接收不重写不反向上传、关闭总开关停发而书架继续；两端不同账号并发入 `CONFLICT` 并按 `UseRemote` 切换真实 HTTP 身份；显式 `revokeScopeAcrossDevices` 清除对端 200→401、纯 401 不发撤销、压缩后离线旧 head 密文重放被 `REJECTED_REVOKED_EPOCH` 拒绝、本地新登录与远端撤销并发入 `CONFLICT` 且 `KeepLocal` 保留新身份）+ `SourceSessionExchangeRuntimeTest`（11 项既有策略/租约回归）共 14 项全部通过（`rs05ab-jvm-and-apks3`）。
+  - Desktop DI 接线 `DesktopSourceSessionWiringTest`（1 项：真实 `initDesktopDIForTest` 注册 `AuthSessionStore`/`AuthSourceSessionExchangePort`/`SyncRuntime`，`DesktopSourceSessionPlatformAdapter` 驱动真实 `DesktopNetworkHelper.client` 401→200 及清除后恢复 401）通过（`rs05ab-desktop-and-apks`）。
+  - 隔离 AVD `mihon-api36-task20`（`emulator-5560`，API 36 x86_64，未触碰实体设备）上，`AndroidSourceSessionBidirectionalInstrumentationTest` 两阶段真实进程重启验证通过：Phase 1（3.103s）验证 Android 真实受管 HTTP 登录 401→200→采集→AES-GCM 加密→对端解密，以及调用 `allowWebView()` 后接收远端会话返回 `NeedsRestart` 并在 SQLite 持久化保留加密 `NEEDS_RESTART` inbox；`am force-stop app.mihon.desktop.fork.dev` 保留 app data 重启后，Phase 2（3.17s）在冷进程解锁描述符并执行 `retryPendingApplies` 返回 `Applied`，真实生产 `NetworkHelper.client` 立即从 401 恢复为 `200 user:peer-bob`。随后卸载测试包并正常关闭 `emulator-5560`。
+- 剩余边界：Android 当前仍为冷端口（已打开 WebView 后需重启应用才可导入，待 RS-03F 恢复闸门实证）；完整确认/开关 UI 在 RS-06；站点多域/插件令牌/站点存储分别在 RS-07A/B/C。下一项 RS-06。

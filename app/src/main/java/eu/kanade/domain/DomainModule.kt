@@ -148,6 +148,30 @@ class DomainModule : InjektModule {
 
     override fun InjektRegistrar.registerInjectables() {
         addSingletonFactory<SyncSecureStore> { AndroidSyncSecureStore(get<Application>()) }
+        addSingletonFactory { mihon.data.sync.session.AuthSessionStore(get()) }
+        addSingletonFactory {
+            val context = get<Application>()
+            val sources = get<SourceManager>()
+            val extensions = get<ExtensionManager>()
+            val adapter = eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter(
+                cookieJar = get<NetworkHelper>().cookieJar,
+                sourceProvider = { sources.getOnlineSources() },
+                trustResolver = eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter.defaultTrustResolver(
+                    packageLookup = extensions::getExtensionPackage,
+                    signerLookup = { sourceId ->
+                        val pkg = extensions.getExtensionPackage(sourceId) ?: return@defaultTrustResolver null
+                        val info = eu.kanade.tachiyomi.extension.util.ExtensionLoader
+                            .getExtensionPackageInfoFromPkgName(context, pkg)
+                            ?: return@defaultTrustResolver null
+                        eu.kanade.tachiyomi.extension.util.ExtensionLoader.getSignatures(info)?.lastOrNull()
+                    },
+                ),
+            )
+            mihon.data.sync.session.AuthSourceSessionExchangePort(
+                store = get(),
+                platformAdapter = adapter,
+            )
+        }
         addSingletonFactory {
             val sources = get<SourceManager>()
             val diagnosticEnvironment = mihon.data.sync.runtime.SyncDiagnosticEnvironment(
@@ -180,6 +204,7 @@ class DomainModule : InjektModule {
                     get<Application>().filesDir.resolve("sync-diagnostics-journal").toOkioPath(),
                     diagnosticEnvironment,
                 ),
+                sourceSessionExchange = get<mihon.data.sync.session.AuthSourceSessionExchangePort>(),
             ).also { runtime ->
                 eu.kanade.tachiyomi.data.sync.AndroidRecoveryProfile.origin(get<Application>())
                     ?.let(runtime::markExternalUnverifiedRecoveryOrigin)

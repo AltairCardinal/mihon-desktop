@@ -5,6 +5,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
+import mihon.data.sync.transport.GitHubSyncTransport
 import mihon.domain.sync.crypto.SyncSpaceDescriptor
 import mihon.domain.sync.crypto.SyncSpaceDescriptorCodec
 import mihon.domain.sync.crypto.SyncSpaceMaterial
@@ -23,6 +24,7 @@ import mihon.domain.sync.session.SourceSessionPortabilityResult
 import mihon.domain.sync.session.SourceSessionScope
 import mihon.domain.sync.session.SourceSessionSourceIdentity
 import mihon.domain.sync.session.SourceSessionSyncPolicy
+import mihon.domain.sync.transport.SyncRepository
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,8 +42,22 @@ data class SourceSessionExchangeCandidate(
     val repairPending: Boolean = false,
 )
 
+data class SourceSessionExchangeContext(
+    val repository: SyncRepository,
+    val actorId: String,
+    val material: SyncSpaceMaterial,
+    val transport: GitHubSyncTransport,
+) {
+    override fun toString(): String = "SourceSessionExchangeContext(actorId=$actorId)"
+}
+
 interface SourceSessionExchangePort {
     fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate>
+
+    suspend fun withExecutionContext(
+        context: SourceSessionExchangeContext?,
+        block: suspend () -> Unit,
+    ) = block()
 
     /** Read remote version/revocation metadata, without capturing or applying local secrets. */
     suspend fun reconcile(candidate: SourceSessionExchangeCandidate, stamp: SourceSessionPolicyStamp): Boolean
@@ -84,7 +100,11 @@ class SourceSessionExchangeStage(
     /** Last evaluated metadata only. This is not a claim that any credentials were transferred. */
     val decisions: StateFlow<List<SourceSessionPolicyDecision>> = mutableDecisions
 
-    internal suspend fun run(material: SyncSpaceMaterial, stillConnected: suspend () -> Boolean) {
+    internal suspend fun run(
+        material: SyncSpaceMaterial,
+        exchangeContext: SourceSessionExchangeContext? = null,
+        stillConnected: suspend () -> Boolean,
+    ) {
         val owner = currentCoroutineContext().job
         val descriptor = material.descriptor
         // None spaces never enter the auth channel, even for metadata enumeration.
@@ -102,40 +122,43 @@ class SourceSessionExchangeStage(
         }
         val decisions = catalog.map { evaluate(it, descriptor, stillConnected) }.toMutableList()
         mutableDecisions.value = decisions.toList()
-        for ((index, candidate) in catalog.withIndex()) {
-            val initial = decisions[index]
-            if (!initial.effective) continue
-            // Every attempt reconciles first, including a newly enabled scope. No previous payload
-            // or reconciliation acknowledgement is reused by this provisional consumer.
-            val portable = portable(candidate) ?: continue
-            val admitted = candidate.copy(materials = candidate.materials.filter { it.id in portable.ids })
-            if (!port.reconcile(admitted, initial.stamp)) continue
-            val active = AtomicBoolean(true)
-            val identity = scopeIdentity(candidate.scope)
-            val lease = SourceSessionExchangeLease(initial.stamp) { direction, existingAccount ->
-                if (!active.get() || !owner.isActive) {
-                    false
-                } else {
-                    // Last suspension precedes every admission snapshot, including the catalog.
-                    val connected = stillConnected()
-                    val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES }
-                        ?.filter { scopeIdentity(it.scope) == identity }?.singleOrNull()
-                    val checked = current?.let {
-                        evaluate(it, descriptor, { connected }, direction, existingAccount)
+        port.withExecutionContext(exchangeContext) {
+            for ((index, candidate) in catalog.withIndex()) {
+                val initial = decisions[index]
+                if (!initial.effective) continue
+                // Every attempt reconciles first, including a newly enabled scope. No previous payload
+                // or reconciliation acknowledgement is reused by this provisional consumer.
+                val portable = portable(candidate) ?: continue
+                val admitted = candidate.copy(materials = candidate.materials.filter { it.id in portable.ids })
+                if (!port.reconcile(admitted, initial.stamp)) continue
+                val active = AtomicBoolean(true)
+                val identity = scopeIdentity(candidate.scope)
+                val lease = SourceSessionExchangeLease(initial.stamp) { direction, existingAccount ->
+                    if (!active.get() || !owner.isActive) {
+                        false
+                    } else {
+                        // Last suspension precedes every admission snapshot, including the catalog.
+                        val connected = stillConnected()
+                        val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES }
+                            ?.filter { scopeIdentity(it.scope) == identity }?.singleOrNull()
+                        val checked = current?.let {
+                            evaluate(it, descriptor, { connected }, direction, existingAccount)
+                        }
+                        val valid =
+                            active.get() && owner.isActive && checked?.effective == true &&
+                                checked.stamp == initial.stamp
+                        if (!valid) active.set(false)
+                        valid
                     }
-                    val valid =
-                        active.get() && owner.isActive && checked?.effective == true && checked.stamp == initial.stamp
-                    if (!valid) active.set(false)
-                    valid
                 }
+                try {
+                    if (lease.canTransfer(SourceSessionDirection.PUBLISH)) port.exchange(admitted, lease)
+                } finally {
+                    active.set(false)
+                }
+                decisions[index] = evaluate(candidate, descriptor, stillConnected)
+                mutableDecisions.value = decisions.toList()
             }
-            try {
-                if (lease.canTransfer(SourceSessionDirection.PUBLISH)) port.exchange(admitted, lease)
-            } finally {
-                active.set(false)
-            }
-            decisions[index] = evaluate(candidate, descriptor, stillConnected)
-            mutableDecisions.value = decisions.toList()
         }
     }
 

@@ -1541,6 +1541,20 @@ internal suspend fun initUILayer(
             build = mihon.desktop.AppVersion.BUILD.toString(),
             releaseBuild = !BuildInfo.IS_NON_RELEASE_BUILD,
         )
+        val authSessionStore = mihon.data.sync.session.AuthSessionStore(handler)
+        Injekt.addSingleton(authSessionStore)
+        val desktopSourceSessionAdapter = mihon.desktop.sync.DesktopSourceSessionPlatformAdapter(
+            cookieJar = networkHelper.cookieJar,
+            sourceProvider = { Injekt.get<SourceManager>().getOnlineSources() },
+            trustResolver = mihon.desktop.sync.DesktopSourceSessionPlatformAdapter.defaultTrustResolver(
+                packageLookup = Injekt.get<DesktopExtensionManager>()::getExtensionPackage,
+            ),
+        )
+        val authSessionExchangePort = mihon.data.sync.session.AuthSourceSessionExchangePort(
+            store = authSessionStore,
+            platformAdapter = desktopSourceSessionAdapter,
+        )
+        Injekt.addSingleton(authSessionExchangePort)
         val syncRuntime = mihon.data.sync.runtime.SyncRuntime(
             handler = handler,
             bootstrap = Injekt.get(),
@@ -1560,6 +1574,7 @@ internal suspend fun initUILayer(
                 paths.logsDir.resolve("sync-diagnostics-journal").toOkioPath(),
                 syncDiagnosticEnvironment,
             ),
+            sourceSessionExchange = authSessionExchangePort,
         )
         paths.recoveryProfileRoot?.let(mihon.desktop.platform.DesktopRecoveryProfile::originalLabel)?.let {
             syncRuntime.markExternalUnverifiedRecoveryOrigin(it)

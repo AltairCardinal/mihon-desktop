@@ -1,0 +1,722 @@
+package mihon.data.sync
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import eu.kanade.tachiyomi.network.CookieCommitResult
+import eu.kanade.tachiyomi.network.CookieDelta
+import eu.kanade.tachiyomi.network.CookieMergeResult
+import eu.kanade.tachiyomi.network.CookieMutationOrigin
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.DesktopCookieHttpObservation
+import eu.kanade.tachiyomi.network.DesktopCookieJar
+import eu.kanade.tachiyomi.network.SessionCookie
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
+import eu.kanade.tachiyomi.network.SourceSessionMerge
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mihon.data.sync.auth.GitHubSyncSpaceClient
+import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.runtime.SyncPanelAction
+import mihon.data.sync.runtime.SyncPanelController
+import mihon.data.sync.runtime.SyncRuntime
+import mihon.data.sync.runtime.SyncSetupStep
+import mihon.data.sync.session.AuthConflictChoice
+import mihon.data.sync.session.AuthScopeDeliveryState
+import mihon.data.sync.session.AuthSessionStore
+import mihon.data.sync.session.AuthSourceSessionExchangePort
+import mihon.data.sync.session.PlatformSessionApplyOutcome
+import mihon.data.sync.session.PlatformSessionCapture
+import mihon.data.sync.session.SourceSessionPlatformAdapter
+import mihon.data.sync.transport.AuthGitPublishStatus
+import mihon.data.sync.transport.GitHubSyncTransport
+import mihon.domain.sync.auth.GitHubAccessToken
+import mihon.domain.sync.crypto.SyncSpaceMaterial
+import mihon.domain.sync.runtime.SyncRunStatus
+import mihon.domain.sync.runtime.SyncTrigger
+import mihon.domain.sync.session.AuthIngestOutcome
+import mihon.domain.sync.session.AuthMaterialItem
+import mihon.domain.sync.session.AuthSessionCryptoCodec
+import mihon.domain.sync.session.SourceSessionAccountIdentity
+import mihon.domain.sync.session.SourceSessionAdapterIdentity
+import mihon.domain.sync.session.SourceSessionMaterialKind
+import mihon.domain.sync.session.SourceSessionMaterialMetadata
+import mihon.domain.sync.session.SourceSessionPortabilityDeclaration
+import mihon.domain.sync.session.SourceSessionScope
+import mihon.domain.sync.session.SourceSessionSourceIdentity
+import mihon.domain.sync.transport.SyncRepository
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import tachiyomi.core.common.preference.CommittedPreferenceStore
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
+import tachiyomi.core.common.preference.Preference
+import tachiyomi.core.common.preference.PreferenceStore
+import tachiyomi.data.Database
+import tachiyomi.data.DateColumnAdapter
+import tachiyomi.data.History
+import tachiyomi.data.JvmDatabaseHandler
+import tachiyomi.data.Mangas
+import tachiyomi.data.StringListColumnAdapter
+import tachiyomi.data.UpdateStrategyColumnAdapter
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+class AuthSessionBidirectionalIntegrationTest {
+
+    @TempDir
+    lateinit var tempDir: File
+
+    @Test
+    fun `bidirectional 401 to 200 across two isolated profiles preserves bookshelf and suppresses duplicates`() =
+        runBlocking<Unit> {
+            val authServer = startAuthServer()
+            try {
+                val baseUrl = authServer.url("/").toString().trimEnd('/')
+                val peerA = createPrimaryProfile("peerA", baseUrl, password = "rs05-password")
+                val peerB = createSecondaryProfile("peerB", peerA, baseUrl, password = "rs05-password")
+                try {
+                    assertEquals(401, peerA.getProtected().first)
+                    assertEquals(401, peerB.getProtected().first)
+
+                    // Direction 1: Profile A logs in -> 200 user:alice -> sync -> Profile B goes 401 -> 200 user:alice.
+                    assertEquals(200, peerA.login("alice"))
+                    assertEquals(200 to "user:alice", peerA.getProtected())
+                    assertEquals(401, peerB.getProtected().first)
+
+                    peerA.storage.favorite("/rs05a-book-from-a")
+                    val pubA = peerA.runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+                    assertEquals(SyncRunStatus.SUCCESS, pubA.status)
+                    assertEquals(1, pubA.uploaded)
+
+                    val recvB = peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+                    assertEquals(SyncRunStatus.SUCCESS, recvB.status)
+                    assertEquals(200 to "user:alice", peerB.getProtected())
+                    assertEquals(
+                        AuthScopeDeliveryState.APPLIED,
+                        peerB.port.scopeStates.value[SOURCE_ID]?.deliveryState,
+                    )
+
+                    // Repeated sync on B must not rewrite cookies or reverse-upload a duplicate auth commit.
+                    val revAfterApply = peerB.cookieJar
+                        .snapshot(CookieScope(id = "host:${peerB.host}", allowedHosts = setOf(peerB.host)))
+                        .revision
+                    val writesBeforeRepeat = peerA.ownerFixture!!.repositoryWrites
+                    val repeatB = peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+                    assertEquals(SyncRunStatus.SUCCESS, repeatB.status)
+                    assertEquals(
+                        revAfterApply,
+                        peerB.cookieJar
+                            .snapshot(CookieScope(id = "host:${peerB.host}", allowedHosts = setOf(peerB.host)))
+                            .revision,
+                    )
+                    assertEquals(writesBeforeRepeat, peerA.ownerFixture.repositoryWrites)
+
+                    // Direction 2: Profile B logs in as bob on a second source -> sync -> Profile A goes 401 -> 200.
+                    val authServer2 = startAuthServer(cookieName = "sid2", bindIp = "127.0.0.2")
+                    try {
+                        val url2 = "http://127.0.0.2:${authServer2.port}"
+                        peerA.adapter.addSource(SOURCE_ID_2, url2)
+                        peerB.adapter.addSource(SOURCE_ID_2, url2)
+                        assertEquals(401, peerA.getProtected(url2).first)
+                        assertEquals(200, peerB.login("bob", url2))
+                        assertEquals(200 to "user:bob", peerB.getProtected(url2))
+
+                        assertEquals(
+                            SyncRunStatus.SUCCESS,
+                            peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                        )
+                        assertEquals(
+                            SyncRunStatus.SUCCESS,
+                            peerA.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                        )
+                        assertEquals(200 to "user:bob", peerA.getProtected(url2))
+                    } finally {
+                        authServer2.close()
+                    }
+
+                    // Switch-off stops late publish while bookshelf continues syncing.
+                    peerA.runtime.preferences.sourceSessions.setGlobal(false)
+                    val authServer3 = startAuthServer(cookieName = "sid3", bindIp = "127.0.0.3")
+                    try {
+                        val url3 = "http://127.0.0.3:${authServer3.port}"
+                        peerA.adapter.addSource(SOURCE_ID_3, url3)
+                        peerB.adapter.addSource(SOURCE_ID_3, url3)
+                        assertEquals(200, peerA.login("carol", url3))
+                        peerA.storage.favorite("/rs05a-book-after-opt-out")
+                        val optOutSync = peerA.runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+                        assertEquals(SyncRunStatus.SUCCESS, optOutSync.status)
+                        assertEquals(1, optOutSync.uploaded)
+
+                        assertEquals(
+                            SyncRunStatus.SUCCESS,
+                            peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                        )
+                        assertEquals(401, peerB.getProtected(url3).first)
+                    } finally {
+                        authServer3.close()
+                    }
+                } finally {
+                    peerB.close()
+                    peerA.close()
+                }
+            } finally {
+                authServer.close()
+            }
+        }
+
+    @Test
+    fun `concurrent different accounts enter conflict and explicit user choice updates real HTTP identity`() =
+        runBlocking<Unit> {
+            val authServer = startAuthServer()
+            try {
+                val baseUrl = authServer.url("/").toString().trimEnd('/')
+                val peerA = createPrimaryProfile("conflictA", baseUrl, password = "rs05b-password")
+                val peerB = createSecondaryProfile("conflictB", peerA, baseUrl, password = "rs05b-password")
+                try {
+                    assertEquals(200, peerA.login("alice"))
+                    assertEquals(200, peerB.login("bob"))
+                    assertEquals(200 to "user:alice", peerA.getProtected())
+                    assertEquals(200 to "user:bob", peerB.getProtected())
+
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerA.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+
+                    val conflictState = peerB.port.scopeStates.value[SOURCE_ID]
+                    assertNotNull(conflictState)
+                    assertEquals(AuthScopeDeliveryState.CONFLICT, conflictState!!.deliveryState)
+                    assertTrue(conflictState.conflictOptions.isNotEmpty())
+                    assertEquals(200 to "user:bob", peerB.getProtected())
+
+                    val (materialB, repoB, actorB) = peerB.connectionInfo()
+                    val candidateB = peerB.adapter
+                        .candidates(materialB.descriptor.spaceId, materialB.descriptor.generation)
+                        .single()
+                    val remoteHeadId = conflictState.conflictOptions.single().recordId
+                    val useRemoteOutcome = peerB.port.resolveConflict(
+                        material = materialB,
+                        repository = repoB,
+                        transport = peerB.transport(materialB),
+                        actorId = actorB,
+                        candidate = candidateB,
+                        choice = AuthConflictChoice.UseRemote(remoteHeadId),
+                    )
+                    assertTrue(useRemoteOutcome is PlatformSessionApplyOutcome.Applied)
+                    assertEquals(200 to "user:alice", peerB.getProtected())
+                    assertEquals(
+                        AuthScopeDeliveryState.APPLIED,
+                        peerB.port.scopeStates.value[SOURCE_ID]?.deliveryState,
+                    )
+                } finally {
+                    peerB.close()
+                    peerA.close()
+                }
+            } finally {
+                authServer.close()
+            }
+        }
+
+    @Test
+    fun `explicit revoke clears peer rejects offline replay after compaction and conflicts with concurrent login`() =
+        runBlocking<Unit> {
+            val authServer = startAuthServer()
+            try {
+                val baseUrl = authServer.url("/").toString().trimEnd('/')
+                val peerA = createPrimaryProfile("revokeA", baseUrl, password = "rs05b-revoke")
+                val peerB = createSecondaryProfile("revokeB", peerA, baseUrl, password = "rs05b-revoke")
+                try {
+                    assertEquals(200, peerA.login("alice"))
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerA.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+                    assertEquals(200 to "user:alice", peerB.getProtected())
+
+                    val (materialB, repoB, actorB) = peerB.connectionInfo()
+                    val spaceId = materialB.descriptor.spaceId
+                    val generation = materialB.descriptor.generation
+                    val candidateB = peerB.adapter.candidates(spaceId, generation).single()
+                    val subkeys = AuthSessionCryptoCodec.deriveSubkeys(materialB)
+                    val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(
+                        subkeys.namingKey,
+                        peerB.adapter.canonicalScopeKey(candidateB),
+                    )
+                    val oldWireEnvelope = peerB.store.inboxForScope(spaceId, generation, opaqueScopeId)
+                        .single()
+                        .wireEnvelope
+
+                    // Pure server 401/expiry never emits a cross-device REVOKE record.
+                    val revCountBefore401 = peerA.store.scopesForSpace(spaceId, generation)
+                        .sumOf { it.causalState.revokedEpochs.size }
+                    assertEquals(401, peerA.hitUnauthorizedEndpoint())
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerA.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+                    assertEquals(
+                        revCountBefore401,
+                        peerA.store.scopesForSpace(spaceId, generation).sumOf { it.causalState.revokedEpochs.size },
+                    )
+
+                    // Peer A explicitly signs out across devices.
+                    val (materialA, repoA, actorA) = peerA.connectionInfo()
+                    val pubRevoke = peerA.port.revokeScopeAcrossDevices(
+                        material = materialA,
+                        repository = repoA,
+                        transport = peerA.transport(materialA),
+                        actorId = actorA,
+                        candidate = peerA.adapter.candidates(spaceId, generation).single(),
+                    )
+                    assertEquals(AuthGitPublishStatus.PUBLISHED, pubRevoke.status)
+                    assertEquals(401, peerA.getProtected().first)
+
+                    // Peer B syncs -> receives REVOKE -> clears cookies -> real HTTP drops 200 -> 401.
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+                    assertEquals(401, peerB.getProtected().first)
+                    assertEquals(
+                        AuthScopeDeliveryState.REVOKED,
+                        peerB.port.scopeStates.value[SOURCE_ID]?.deliveryState,
+                    )
+
+                    // After compaction, replaying the offline old head wire envelope is rejected.
+                    peerB.store.compactScope(spaceId, generation, opaqueScopeId)
+                    val replay = peerB.store.ingestInbox(materialB, oldWireEnvelope)
+                    assertEquals(AuthIngestOutcome.REJECTED_REVOKED_EPOCH, replay.outcome)
+                    assertEquals(401, peerB.getProtected().first)
+
+                    // Concurrent new login vs REVOKE: establish bob, B logs into dave locally while A revokes bob.
+                    assertEquals(200, peerA.login("bob"))
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerA.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+                    assertEquals(200 to "user:bob", peerB.getProtected())
+
+                    assertEquals(200, peerB.login("dave"))
+                    assertEquals(200 to "user:dave", peerB.getProtected())
+
+                    val pubRevoke2 = peerA.port.revokeScopeAcrossDevices(
+                        material = materialA,
+                        repository = repoA,
+                        transport = peerA.transport(materialA),
+                        actorId = actorA,
+                        candidate = peerA.adapter.candidates(spaceId, generation).single(),
+                    )
+                    assertEquals(AuthGitPublishStatus.PUBLISHED, pubRevoke2.status)
+
+                    assertEquals(
+                        SyncRunStatus.SUCCESS,
+                        peerB.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status,
+                    )
+                    assertEquals(
+                        AuthScopeDeliveryState.CONFLICT,
+                        peerB.port.scopeStates.value[SOURCE_ID]?.deliveryState,
+                    )
+                    assertEquals(200 to "user:dave", peerB.getProtected())
+
+                    val keepOutcome = peerB.port.resolveConflict(
+                        material = materialB,
+                        repository = repoB,
+                        transport = peerB.transport(materialB),
+                        actorId = actorB,
+                        candidate = peerB.adapter.candidates(spaceId, generation).single(),
+                        choice = AuthConflictChoice.KeepLocal,
+                    )
+                    assertTrue(keepOutcome is PlatformSessionApplyOutcome.Applied)
+                    assertEquals(200 to "user:dave", peerB.getProtected())
+                    assertNotEquals(
+                        AuthScopeDeliveryState.CONFLICT,
+                        peerB.port.scopeStates.value[SOURCE_ID]?.deliveryState,
+                    )
+                } finally {
+                    peerB.close()
+                    peerA.close()
+                }
+            } finally {
+                authServer.close()
+            }
+        }
+
+    private fun startAuthServer(cookieName: String = "sid", bindIp: String? = null): MockWebServer {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.target
+                return when {
+                    path.startsWith("/login?user=") -> {
+                        val user = path.substringAfter("/login?user=")
+                        MockResponse.Builder()
+                            .code(200)
+                            .addHeader(
+                                "Set-Cookie",
+                                "$cookieName=tok-$user; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600",
+                            )
+                            .body("logged-in:$user")
+                            .build()
+                    }
+                    path == "/protected" -> {
+                        val cookie = request.headers["Cookie"].orEmpty()
+                        val match = Regex("""(?:^|;\s*)$cookieName=tok-([a-zA-Z0-9_-]+)""").find(cookie)
+                        if (match != null) {
+                            MockResponse(code = 200, body = "user:${match.groupValues[1]}")
+                        } else {
+                            MockResponse(code = 401, body = "unauthorized")
+                        }
+                    }
+                    path == "/always-401" -> MockResponse(code = 401, body = "expired")
+                    else -> MockResponse(code = 404)
+                }
+            }
+        }
+        if (bindIp != null) {
+            server.start(java.net.InetAddress.getByName(bindIp), 0)
+        } else {
+            server.start()
+        }
+        return server
+    }
+
+    private suspend fun createPrimaryProfile(
+        name: String,
+        initialBaseUrl: String,
+        password: String,
+    ): PeerHarness {
+        val dir = File(tempDir, name).apply { mkdirs() }
+        val storage = newStorage()
+        val cookieJar = DesktopCookieJar(File(dir, "cookies.json"))
+        val httpClient = managedHttpClient(cookieJar)
+        val adapter = TestDesktopCookieAdapter(cookieJar, mutableMapOf(SOURCE_ID to initialBaseUrl))
+        val store = AuthSessionStore(storage.handler)
+        val port = AuthSourceSessionExchangePort(store = store, platformAdapter = adapter)
+
+        val setup = SyncOnboardingFixture(storage = storage, sourceSessionExchange = port)
+        setup.existing(password)
+        setup.authorize()
+        setup.begin()
+        setup.panel.act(SyncPanelAction.SubmitPassword(password))
+        withTimeout(10_000) { setup.panel.state.first { it.setupStep == SyncSetupStep.COMPLETE } }
+
+        return PeerHarness(
+            storage = storage,
+            ownerFixture = setup,
+            runtime = setup.runtime,
+            cookieJar = cookieJar,
+            httpClient = httpClient,
+            adapter = adapter,
+            store = store,
+            port = port,
+            baseUrl = initialBaseUrl,
+            host = initialBaseUrl.toHttpUrl().host,
+            gitBaseUrl = setup.git.baseUrl,
+        )
+    }
+
+    private suspend fun createSecondaryProfile(
+        name: String,
+        primary: PeerHarness,
+        initialBaseUrl: String,
+        password: String,
+    ): PeerHarness {
+        val dir = File(tempDir, name).apply { mkdirs() }
+        val storage = newStorage()
+        val cookieJar = DesktopCookieJar(File(dir, "cookies.json"))
+        val httpClient = managedHttpClient(cookieJar)
+        val adapter = TestDesktopCookieAdapter(cookieJar, mutableMapOf(SOURCE_ID to initialBaseUrl))
+        val store = AuthSessionStore(storage.handler)
+        val port = AuthSourceSessionExchangePort(store = store, platformAdapter = adapter)
+        val secure = MemorySyncSecureStore()
+        val prefs = inMemoryCommittedPrefs()
+        val owner = requireNotNull(primary.ownerFixture)
+        val runtime = SyncRuntime(
+            storage.handler,
+            storage.bootstrap,
+            storage.creators,
+            storage.creators,
+            { true },
+            secure,
+            prefs,
+            OkHttpClient(),
+            owner.endpoints,
+            clock = { owner.now },
+            repositoryScope = owner.repositoryScope,
+            sourceSessionExchange = port,
+        )
+        runtime.credentials.replace(
+            runtime.credentials.read()?.revision,
+            GitHubAccessToken("synthetic-token", null, "bearer", emptySet(), null, null),
+        )
+        val panel = runtime.panel as SyncPanelController
+        panel.act(SyncPanelAction.Open)
+        panel.act(SyncPanelAction.BeginSetup)
+        withTimeout(5_000) { panel.state.first { !it.setupBusy && it.setupStep != SyncSetupStep.SIGN_IN } }
+        panel.act(SyncPanelAction.SubmitPassword(password))
+        withTimeout(10_000) { panel.state.first { it.setupStep == SyncSetupStep.COMPLETE } }
+
+        return PeerHarness(
+            storage = storage,
+            ownerFixture = null,
+            runtime = runtime,
+            cookieJar = cookieJar,
+            httpClient = httpClient,
+            adapter = adapter,
+            store = store,
+            port = port,
+            baseUrl = initialBaseUrl,
+            host = initialBaseUrl.toHttpUrl().host,
+            gitBaseUrl = owner.git.baseUrl,
+        )
+    }
+
+    private fun newStorage(): SyncRuntimeStorageContract.Storage {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        Database.Schema.create(driver)
+        val database = Database(
+            driver,
+            History.Adapter(DateColumnAdapter),
+            Mangas.Adapter(StringListColumnAdapter, UpdateStrategyColumnAdapter),
+        )
+        return SyncRuntimeStorageContract.Storage(driver, JvmDatabaseHandler(database, driver))
+    }
+
+    private fun managedHttpClient(cookieJar: DesktopCookieJar): OkHttpClient {
+        val observation = DesktopCookieHttpObservation(cookieJar)
+        return OkHttpClient.Builder()
+            .cookieJar(observation.cookieJar)
+            .addInterceptor(observation.bindingInterceptor)
+            .addNetworkInterceptor(observation.networkInterceptor)
+            .build()
+    }
+
+    private fun inMemoryCommittedPrefs(): PreferenceStore {
+        val defaults = InMemoryPreferenceStore()
+        val strings = ConcurrentHashMap<String, Preference<String>>()
+        val booleans = ConcurrentHashMap<String, Preference<Boolean>>()
+        val longs = ConcurrentHashMap<String, Preference<Long>>()
+        val ints = ConcurrentHashMap<String, Preference<Int>>()
+        return object : CommittedPreferenceStore, PreferenceStore by defaults {
+            override fun getBoolean(key: String, defaultValue: Boolean) =
+                booleans.computeIfAbsent(key) { defaults.getBoolean(key, defaultValue) }
+            override fun getLong(key: String, defaultValue: Long) =
+                longs.computeIfAbsent(key) { defaults.getLong(key, defaultValue) }
+            override fun getInt(key: String, defaultValue: Int) =
+                ints.computeIfAbsent(key) { defaults.getInt(key, defaultValue) }
+            override fun getString(key: String, defaultValue: String) =
+                strings.computeIfAbsent(key) { defaults.getString(key, defaultValue) }
+            override fun readStringUnrepaired(key: String): String? =
+                getString(key, "").takeIf { it.isSet() }?.get()
+            override fun readBooleanUnrepaired(key: String): Boolean? =
+                getBoolean(key, false).takeIf { it.isSet() }?.get()
+            override fun putCommittedString(key: String, value: String) = getString(key, "").set(value)
+        }
+    }
+
+    private class PeerHarness(
+        val storage: SyncRuntimeStorageContract.Storage,
+        val ownerFixture: SyncOnboardingFixture?,
+        val runtime: SyncRuntime,
+        val cookieJar: DesktopCookieJar,
+        val httpClient: OkHttpClient,
+        val adapter: TestDesktopCookieAdapter,
+        val store: AuthSessionStore,
+        val port: AuthSourceSessionExchangePort,
+        val baseUrl: String,
+        val host: String,
+        val gitBaseUrl: String,
+    ) : AutoCloseable {
+        fun login(user: String, targetBaseUrl: String = baseUrl): Int {
+            val req = Request.Builder().url("$targetBaseUrl/login?user=$user").build()
+            return httpClient.newCall(req).execute().use { it.code }
+        }
+
+        fun getProtected(targetBaseUrl: String = baseUrl): Pair<Int, String> {
+            val req = Request.Builder().url("$targetBaseUrl/protected").build()
+            return httpClient.newCall(req).execute().use { it.code to it.body.string() }
+        }
+
+        fun hitUnauthorizedEndpoint(targetBaseUrl: String = baseUrl): Int {
+            val req = Request.Builder().url("$targetBaseUrl/always-401").build()
+            return httpClient.newCall(req).execute().use { it.code }
+        }
+
+        suspend fun connectionInfo(): Triple<SyncSpaceMaterial, SyncRepository, String> {
+            val conn = requireNotNull(runtime.connection())
+            val stored = requireNotNull(runtime.onboarding.storage.connection(conn.spaceId, conn.generation))
+            return Triple(stored.material.material(), conn.repository, stored.actorId)
+        }
+
+        fun transport(material: SyncSpaceMaterial): GitHubSyncTransport = GitHubSyncTransport(
+            productionClient = OkHttpClient(),
+            tokenProvider = { "synthetic-token" },
+            apiBaseUrl = gitBaseUrl,
+            spaceMaterial = material,
+        )
+
+        override fun close() {
+            ownerFixture?.close()
+            if (ownerFixture == null) runBlocking { runtime.stopPanel() }
+            storage.close()
+        }
+    }
+
+    private class TestDesktopCookieAdapter(
+        private val cookieJar: DesktopCookieJar,
+        private val sources: MutableMap<Long, String>,
+    ) : SourceSessionPlatformAdapter {
+        override val supportsHotApply: Boolean = true
+
+        fun addSource(id: Long, baseUrl: String) {
+            sources[id] = baseUrl
+        }
+
+        override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
+            sources.entries.map { (id, baseUrl) ->
+                val url: HttpUrl = baseUrl.toHttpUrl()
+                val host = SourceSessionMerge.canonicalCookieDomain(url.host)!!
+                val origin = SourceSessionScope.canonicalOrigin("${url.scheme}://${url.host}:${url.port}")!!
+                val identity = SourceSessionSourceIdentity(id, "builtin.source", BUILTIN_SIGNER)
+                val snapshot = cookieJar.snapshot(CookieScope(id = "host:$host", allowedHosts = setOf(host)))
+                val metadata = if (snapshot.cookies.isEmpty()) {
+                    listOf(
+                        SourceSessionMaterialMetadata(
+                            id = "declared-persistent-cookie:$host",
+                            kind = SourceSessionMaterialKind.PERSISTENT_COOKIE,
+                            origin = origin,
+                            key = "*",
+                            attributesComplete = true,
+                            firstParty = true,
+                            sameSiteKnown = true,
+                            partitionKnown = true,
+                            partitioned = false,
+                            declared = true,
+                        ),
+                    )
+                } else {
+                    snapshot.cookies.mapIndexed { idx, cookie ->
+                        SourceSessionMaterialMetadata(
+                            id = "cookie:${cookie.canonicalDomain}:${cookie.path}:${cookie.name}:$idx",
+                            kind = SourceSessionMaterialKind.PERSISTENT_COOKIE,
+                            origin = origin,
+                            key = cookie.name,
+                            attributesComplete = cookie.hostOnly &&
+                                cookie.expiresAt != null &&
+                                cookie.sameSite != SessionCookieSameSite.UNKNOWN &&
+                                cookie.partitionKnowledge == CookiePartitionKnowledge.UNPARTITIONED,
+                            firstParty = true,
+                            sameSiteKnown = cookie.sameSite != SessionCookieSameSite.UNKNOWN,
+                            partitionKnown = cookie.partitionKnowledge != CookiePartitionKnowledge.UNKNOWN,
+                            partitioned = cookie.partitionKey != null,
+                            declared = true,
+                        )
+                    }
+                }
+                SourceSessionExchangeCandidate(
+                    scope = SourceSessionScope(
+                        source = identity,
+                        adapter = SourceSessionAdapterIdentity("cookie.host.v1", 1),
+                        origins = setOf(origin),
+                        sharingSources = setOf(identity),
+                        sharingComplete = true,
+                        account = SourceSessionAccountIdentity.Unknown,
+                        localEpoch = snapshot.epoch,
+                    ),
+                    trustedSources = setOf(identity),
+                    adapterSupported = true,
+                    catalogRevision = "${snapshot.epoch}:${snapshot.revision}:1",
+                    materials = metadata,
+                    declaration = SourceSessionPortabilityDeclaration(allowSeparatedGroup = false),
+                )
+            }
+
+        override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture? {
+            val host = candidate.scope.origins.single().toHttpUrl().host
+            val snapshot = cookieJar.snapshot(CookieScope(id = "host:$host", allowedHosts = setOf(host)))
+            val portable = snapshot.cookies.filter {
+                it.hostOnly && it.expiresAt != null && it.partitionKnowledge == CookiePartitionKnowledge.UNPARTITIONED
+            }
+            return PlatformSessionCapture(
+                canonicalScopeKey = canonicalScopeKey(candidate),
+                host = host,
+                account = candidate.scope.account,
+                localOperationGeneration = snapshot.revision,
+                explicitDelete = false,
+                cookies = portable,
+                rawPreimageCookies = snapshot.cookies,
+            )
+        }
+
+        override suspend fun isLocalGenerationCurrent(
+            candidate: SourceSessionExchangeCandidate,
+            expectedGen: Long,
+        ): Boolean {
+            val host = candidate.scope.origins.single().toHttpUrl().host
+            return cookieJar.snapshot(CookieScope(id = "host:$host", allowedHosts = setOf(host))).revision ==
+                expectedGen
+        }
+
+        override suspend fun apply(
+            candidate: SourceSessionExchangeCandidate,
+            cookies: List<SessionCookie>,
+            expectedPreimage: List<SessionCookie>,
+            clearScope: Boolean,
+            extraMaterials: List<AuthMaterialItem>,
+        ): PlatformSessionApplyOutcome {
+            val host = candidate.scope.origins.single().toHttpUrl().host
+            val scope = CookieScope(id = "host:$host", allowedHosts = setOf(host))
+            val current = cookieJar.snapshot(scope)
+            if (current.cookies != expectedPreimage) return PlatformSessionApplyOutcome.LocalNewerOrConflict
+            val merged = CookieMergeResult.Merged(
+                cookies = if (clearScope) emptyList() else cookies,
+                expectedRevision = current.revision,
+                epoch = current.epoch,
+                delta = CookieDelta(emptyList()),
+            )
+            return when (val res = cookieJar.compareAndSet(scope, merged, CookieMutationOrigin.Remote)) {
+                is CookieCommitResult.Committed -> PlatformSessionApplyOutcome.Applied(
+                    operationId = "desktop-${UUID.randomUUID()}",
+                    localOperationGeneration = res.snapshot.revision,
+                )
+                CookieCommitResult.Stale,
+                is CookieCommitResult.Conflict,
+                -> PlatformSessionApplyOutcome.LocalNewerOrConflict
+                is CookieCommitResult.Rejected -> PlatformSessionApplyOutcome.NeedsAdapter
+                CookieCommitResult.PersistenceFailure -> PlatformSessionApplyOutcome.Failed("persist failed")
+            }
+        }
+    }
+
+    private companion object {
+        const val SOURCE_ID = 1001L
+        const val SOURCE_ID_2 = 1002L
+        const val SOURCE_ID_3 = 1003L
+        const val BUILTIN_SIGNER = "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+}

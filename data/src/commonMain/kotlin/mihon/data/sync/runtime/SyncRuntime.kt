@@ -1322,7 +1322,28 @@ class SyncRuntime(
             if (stored.actorId != actor.actor_id || stored.epoch != actor.epoch) throw SyncSecureStoreException()
             val material = stored.material.material()
             val verifiedDescriptor = stored.material.descriptor
-            sourceSessions.run(material) {
+            val exchangeTransport = onboarding.transport(
+                session.accessToken,
+                material,
+                repositoryId = stored.repositoryId,
+                manifestStore = SyncSnapshotManifestStore(handler),
+                manifestBinding = stored.snapshotManifestBinding(),
+                persistentObjectCacheDirectory = persistentObjectCacheDirectory,
+                requestGate = accountHttpRequestGate(stored.accountId),
+                bodyObserver = progressSession,
+                diagnosticContext = diagnosticJournal?.let {
+                    SyncJournalContext(it, SyncJournalStage.EXCHANGE, run.runId, attemptId, trigger)
+                },
+            )
+            sourceSessions.run(
+                material = material,
+                exchangeContext = SourceSessionExchangeContext(
+                    repository = connection.repository,
+                    actorId = actor.actor_id,
+                    material = material,
+                    transport = exchangeTransport,
+                ),
+            ) {
                 val current = rawConnection()
                 current?.enabled == true && current.spaceId == connection.spaceId &&
                     current.generation == connection.generation && current.repository == connection.repository &&
@@ -1334,19 +1355,7 @@ class SyncRuntime(
                 handler,
                 baseline,
                 projector,
-                onboarding.transport(
-                    session.accessToken,
-                    material,
-                    repositoryId = stored.repositoryId,
-                    manifestStore = SyncSnapshotManifestStore(handler),
-                    manifestBinding = stored.snapshotManifestBinding(),
-                    persistentObjectCacheDirectory = persistentObjectCacheDirectory,
-                    requestGate = accountHttpRequestGate(stored.accountId),
-                    bodyObserver = progressSession,
-                    diagnosticContext = diagnosticJournal?.let {
-                        SyncJournalContext(it, SyncJournalStage.EXCHANGE, run.runId, attemptId, trigger)
-                    },
-                ),
+                exchangeTransport,
                 spaceMaterial = material,
                 allowImport = { !preferences.importPaused.get() },
                 progress = runStore.reporter(run.runId, ownerSession),
