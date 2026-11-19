@@ -49,7 +49,9 @@ object AndroidCookieSessions {
     private var writeRevision = 0L
     private var readers = 0
     private var nativePending = 0
-    internal class NamedBackend(val name: String, val manager: CookieManager) {
+    internal class NamedBackend(val route: AndroidCookieActivationState.Route, val manager: CookieManager) {
+        val name get() = route.profile.name
+
         @Volatile var current = true
     }
     private var activationRoutes = emptyMap<String, NamedBackend?>()
@@ -183,12 +185,17 @@ object AndroidCookieSessions {
         check(phase == AndroidCookieSessionStatus.Initializing)
         activationRoutes = routes?.let { restored ->
             restored.state.activeRoutes.mapValues { (host, route) ->
-                restored.managers[host]?.let { NamedBackend(route.profile.name, it) }
+                restored.managers[host]?.let { NamedBackend(route, it) }
             }
         }.orEmpty()
     }
 
     internal fun allowsDefaultHost(host: String): Boolean = synchronized(lock) { host !in activationRoutes }
+
+    internal fun activeNamedBackend(host: String): NamedBackend? = synchronized(lock) {
+        if (host !in activationRoutes) return@synchronized null
+        activationRoutes[host] ?: throw IOException("Cookie profile recovery is pending for this host")
+    }
 
     internal fun managerFor(host: String, default: CookieManager?): CookieManager? = synchronized(lock) {
         managerFor(activationRoutes, host, default)

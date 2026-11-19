@@ -3,6 +3,9 @@ package eu.kanade.tachiyomi.network
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.webkit.CookieManager
 import android.webkit.WebView
@@ -14,13 +17,16 @@ import eu.kanade.tachiyomi.ui.webview.WebViewActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -398,6 +404,120 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
             {"version":2,"activeRoutes":{},"pendingRetirements":[],"reservedProfiles":[$records]}
         """.trimIndent()
         assertTrue(Injekt.get<SyncSecureStore>().compareAndSet(ACTIVATION_KEY, null, raw))
+    }
+
+    @Test
+    fun seedActiveNamedProfileWithNoRoomForAnotherReservation() = runBlocking<Unit> {
+        seedDefault()
+        seedNativeProfile(
+            PROFILE_NAME,
+            listOf(
+                "$SID=named-session; Path=/; HttpOnly",
+                "$SID=named-unmanaged; Path=/local",
+                "$THEME=dark; Path=/",
+            ),
+        )
+        persistRoute()
+        val provider = requireNotNull(WebView.getCurrentWebViewPackage())
+        val reserved = JsonArray(
+            listOf(RETIRING_PROFILE, "mihon-auth-12121212121212121212121212121212").map { name ->
+                val profile = JsonObject(
+                    mapOf(
+                        "name" to JsonPrimitive(name),
+                        "providerPackage" to JsonPrimitive(provider.packageName),
+                        "providerVersionCode" to JsonPrimitive(provider.longVersionCode),
+                    ),
+                )
+                JsonObject(mapOf("host" to JsonPrimitive(HOST), "profile" to profile))
+            },
+        )
+        val store = Injekt.get<SyncSecureStore>()
+        val raw = requireNotNull(store.read(ACTIVATION_KEY))
+        val updated = Json.parseToJsonElement(raw).jsonObject + ("reservedProfiles" to reserved)
+        assertTrue(store.compareAndSet(ACTIVATION_KEY, raw, JsonObject(updated).toString()))
+    }
+
+    @Test
+    fun exhaustedNamedProfileBudgetAllowsColdPatchOfTheActiveNativeProfile() = runBlocking<Unit> {
+        awaitRestart()
+        assertNamedProfilePrecondition()
+        val original = readActivationState()
+        assertEquals(AndroidCookieImportResult.BudgetExceeded, network.sessions.prepareHotProfile(reservedScope()))
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        val updated = old.copy(value = "named-renewed")
+        assertEquals(
+            AndroidCookieImportResult.Applied,
+            network.sessions.applyPatch(reservedScope(), listOf(updated), expected = listOf(old)),
+        )
+        assertEquals(original, readActivationState())
+        assertTrue("$SID=default-session" in defaultLocalCookies())
+        assertTrue("$SID=named-renewed" in namedCookieHeader())
+        server().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            assertEquals(200 to "renewed|dark", request(server, "/protected"))
+            assertEquals(200 to "named-renewed,named-unmanaged", request(server, "/local/check"))
+        }
+    }
+
+    @Test
+    fun prepareNamedColdPatchCrashCheckpoint() = runBlocking<Unit> {
+        awaitRestart()
+        assertNamedProfilePrecondition()
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        val activeRoute = requireNotNull(readActivationState()["activeRoutes"]).jsonObject.getValue(HOST)
+        val store = Injekt.get<SyncSecureStore>()
+        assertTrue(store.read(PENDING_KEY) == null)
+        val mainWaiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            mainWaiting.countDown()
+            release.await(20, TimeUnit.SECONDS)
+        }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { mainWaiting.await(5, TimeUnit.SECONDS) })
+            launch(Dispatchers.IO) {
+                network.sessions.applyPatch(
+                    reservedScope(),
+                    listOf(old.copy(value = "uncommitted-named-session")),
+                    expected = listOf(old),
+                )
+            }
+            val raw = withTimeout(5_000) {
+                var pending = store.read(PENDING_KEY)
+                while (pending == null) {
+                    delay(10)
+                    pending = store.read(PENDING_KEY)
+                }
+                pending
+            }
+            val pending = Json.parseToJsonElement(raw).jsonObject
+            assertEquals("2", pending["version"]?.jsonPrimitive?.content)
+            assertEquals(activeRoute, pending["namedRoute"])
+            instrumentation.sendStatus(
+                0,
+                Bundle().apply {
+                    putString("rs03_checkpoint", "prepared")
+                    putInt("rs03_pid", Process.myPid())
+                },
+            )
+            Process.killProcess(Process.myPid())
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun startupRecoversTheNamedColdPatchIntoItsOriginalBackend() = runBlocking<Unit> {
+        awaitRestart()
+        assertTrue(Injekt.get<SyncSecureStore>().read(PENDING_KEY) == null)
+        assertTrue("$SID=default-session" in defaultLocalCookies())
+        assertTrue("$SID=named-session" in namedCookieHeader())
+        assertFalse("$SID=uncommitted-named-session" in namedCookieHeader())
+        server().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            assertEquals(200 to "named|dark", request(server, "/protected"))
+            assertEquals(200 to "named-session,named-unmanaged", request(server, "/local/check"))
+        }
     }
 
     @Test
@@ -1026,6 +1146,7 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
     private companion object {
         const val RECEIPTS = "h1-cookie-activation-instrumentation"
         const val ACTIVATION_KEY = "source-session.android.activation.v2"
+        const val PENDING_KEY = "source-session.android.pending.v1"
         const val PROFILE_NAME = "mihon-auth-00112233445566778899aabbccddeeff"
         const val RETIRING_PROFILE = "mihon-auth-ffeeddccbbaa99887766554433221100"
         const val HOST = "127.0.0.1"
@@ -1051,6 +1172,8 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
             "retire-named-unavailable",
             "reserve-provision",
             "reserve-budget",
+            "named-cold-budget",
+            "named-cold-crash",
             "activate-late-response",
             "activate-late-trailers",
             "activate-revoked-before-commit",

@@ -82,6 +82,8 @@ H1 后台网页证据（2026-11-20）：`h1-activation-webview-late-background-r
 
 H1 运行中退役证据（2026-11-20）：`h1-activation-retire-live-red` 验证旧网页及 HTTP 均已释放后，现进程仍等不到退役确认。`h1-retire-live-green-apks` 的两份 APK 和定向格式通过。`h1-activation-retire-live-green` 两进程确认旧原生网页销毁后，未消费的旧响应仍维持旧组；最后关闭该响应后，当前进程精确清除默认仓根路径 SID 并持久确认，默认与新仓都保留各自相邻 Cookie，当前身份 HTTP 200。固定同一套 APK 的响应头、尾部 Cookie、后台网页及旧命名仓启动恢复分别通过 `h1-activation-retire-live-response-regression`、`h1-activation-retire-live-trailers-regression`、`h1-activation-retire-live-background-regression`、`h1-activation-retire-live-startup-named-regression`。五组核对签名、安装摘要与模拟器退出。
 
+H1 命名仓冷回退证据（2026-11-20）：`h1-activation-named-cold-budget-red` 在两项不可核实预留占满容量、命名仓本身可读时，复现冷补丁返回 `NeedsAdapter`。`h1-named-cold-green-apks2` 的两份 APK 和定向格式通过。`h1-activation-named-cold-budget-green` 两进程验证现有命名仓受保护请求更新为 200，默认仓原账号、主题和同名 `/local` 保留，预留日志保持。`h1-activation-named-cold-crash-green` 在持久化完整命名路由身份后主动终止真实进程，第三进程恢复正确命名仓原账号并清除待恢复记录。`h1-activation-named-cold-legacy-regression` 重跑既有默认仓中断与恢复。三组均核对安装摘要、签名和设备退出。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

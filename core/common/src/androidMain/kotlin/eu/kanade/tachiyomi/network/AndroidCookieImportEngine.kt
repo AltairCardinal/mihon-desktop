@@ -206,7 +206,7 @@ internal class AndroidCookieImportEngine(
                 if (read(keys, current)?.toSet() != old.toSet()) return@owned AndroidCookieImportResult.Conflict
                 val result = gate.publishHot(
                     host,
-                    AndroidCookieSessions.NamedBackend(standby.profile.name, manager),
+                    AndroidCookieSessions.NamedBackend(activeRoute, manager),
                     revision,
                     canCommit = {
                         caller.ensureActive()
@@ -321,9 +321,6 @@ internal class AndroidCookieImportEngine(
     ): AndroidCookieImportResult =
         owned { caller ->
             caller.ensureActive()
-            if (scope.allowedHosts.any { !gate.allowsDefaultHost(it) }) {
-                return@owned AndroidCookieImportResult.NeedsAdapter
-            }
             val keys = cookies.mapTo(linkedSetOf()) { it.key } + deletes
             if (keys.isEmpty() || keys.size > 16) return@owned AndroidCookieImportResult.BudgetExceeded
             for (group in listOf(cookies, expected)) {
@@ -342,7 +339,13 @@ internal class AndroidCookieImportEngine(
             AndroidCookieChanges.authorityBoundary()
             var pending: String? = null
             try {
-                val old = read(keys) ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                val backend = try {
+                    gate.activeNamedBackend(scope.allowedHosts.single())
+                } catch (_: java.io.IOException) {
+                    return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                }
+                val native = backend?.manager
+                val old = read(keys, native) ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 if (!supported(scope, keys, old)) return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 if (old.associateBy { it.key } !=
                     expected.associateBy { it.key }
@@ -354,7 +357,14 @@ internal class AndroidCookieImportEngine(
                 if (SourceSessionMerge.validateImport(before, before.copy(cookies = next), limits = limits) != null) {
                     return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 }
-                val record = Pending(scope, keys, old, next)
+                val record = Pending(
+                    scope,
+                    keys,
+                    old,
+                    next,
+                    version = if (backend == null) 1 else 2,
+                    namedRoute = backend?.route,
+                )
                 val raw = Json.encodeToString(record)
                 if (raw.toByteArray().size >
                     MAX_PENDING_BYTES
@@ -363,12 +373,12 @@ internal class AndroidCookieImportEngine(
                 }
                 pending = raw
                 if (!journal.compareAndSet(null, raw)) return@owned gate.repair()
-                if (write(record.keys, next) &&
+                if (write(record.keys, next, native) &&
                     journal.compareAndSet(raw, null)
                 ) {
                     gate.finish(AndroidCookieImportResult.Applied)
                 } else {
-                    if (gate.nativeSettled() && write(record.keys, old) && journal.compareAndSet(raw, null)) {
+                    if (gate.nativeSettled() && write(record.keys, old, native) && journal.compareAndSet(raw, null)) {
                         gate.finish(AndroidCookieImportResult.NativeFailure)
                     } else {
                         gate.repair()
@@ -403,13 +413,15 @@ internal class AndroidCookieImportEngine(
             val raw = journal.read() ?: return@owned gate.repair()
             if (raw.toByteArray().size > MAX_PENDING_BYTES) return@owned gate.repair()
             val record = Json.decodeFromString<Pending>(raw)
-            if (record.version != 1 || record.scope.allowedHosts.any { !gate.allowsDefaultHost(it) } ||
+            if (record.version !in 1..2 || (record.version == 1) != (record.namedRoute == null) ||
                 !supported(record.scope, record.keys, record.old, expired = true) ||
                 !supported(record.scope, record.keys, record.next, expired = true)
             ) {
                 return@owned gate.repair()
             }
-            if (write(record.keys, record.old) &&
+            val backend = gate.activeNamedBackend(record.scope.allowedHosts.single())
+            if (record.namedRoute != backend?.route) return@owned gate.repair()
+            if (write(record.keys, record.old, backend?.manager) &&
                 journal.compareAndSet(raw, null)
             ) {
                 gate.finish(AndroidCookieImportResult.Restored)
@@ -572,6 +584,7 @@ internal class AndroidCookieImportEngine(
         val old: List<SessionCookie>,
         val next: List<SessionCookie>,
         val version: Int = 1,
+        val namedRoute: AndroidCookieActivationState.Route? = null,
     ) {
         override fun toString() = "Pending(<redacted>)"
     }
