@@ -117,8 +117,18 @@ class AndroidCookieJar : CookieJar {
     fun remove(url: HttpUrl, cookieNames: List<String>? = null, maxAge: Int = -1): Int {
         return AndroidCookieSessions.access(unknown = true) {
             AndroidCookieSessions.markUnsafe()
-            val op = AndroidCookieChanges.start(url.host, AndroidCookieChangeOrigin.HostClear, limited = true)
-            if (!AndroidCookieSessions.hasManagedBinding() && android.os.Looper.myLooper() == null) {
+            val unknownUnsettled = !AndroidCookieSessions.hasManagedBinding() && android.os.Looper.myLooper() == null
+            val op = AndroidCookieChanges.start(
+                target = if (unknownUnsettled) {
+                    AndroidCookieScopeTarget.Global
+                } else {
+                    AndroidCookieScopeTarget.forHost(url.host)
+                },
+                origin = AndroidCookieChangeOrigin.HostClear,
+                limited = true,
+                host = if (unknownUnsettled) null else url.host,
+            )
+            if (unknownUnsettled) {
                 try {
                     return@access removeNative(url, cookieNames, maxAge, null)
                 } finally {

@@ -179,12 +179,18 @@ object AndroidCookieSessions {
     internal fun save(manager: CookieManager, url: HttpUrl, cookies: List<Cookie>) = access(unknown = true) {
         markUnsafe()
         if (cookies.isEmpty()) return@access
+        val managed = hasManagedBinding()
         val change = AndroidCookieChanges.start(
-            url.host,
-            AndroidCookieChangeOrigin.JarWrite,
+            target = if (managed) {
+                AndroidCookieScopeTarget.forCookies(url.host, cookies)
+            } else {
+                AndroidCookieScopeTarget.Global
+            },
+            origin = AndroidCookieChangeOrigin.JarWrite,
             limited = true,
+            host = if (managed) url.host else null,
         )
-        if (!hasManagedBinding()) {
+        if (!managed) {
             try {
                 cookies.forEach { manager.setCookie(url.toString(), it.toString()) }
             } finally {

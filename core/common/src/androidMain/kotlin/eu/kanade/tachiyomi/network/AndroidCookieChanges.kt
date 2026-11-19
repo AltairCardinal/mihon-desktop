@@ -1,7 +1,61 @@
 package eu.kanade.tachiyomi.network
 
+import okhttp3.Cookie
 import okhttp3.HttpUrl
 import java.util.UUID
+
+internal data class AndroidCookieScopeTarget(
+    val global: Boolean = false,
+    val hostOnly: Set<String> = emptySet(),
+    val domainWide: Set<String> = emptySet(),
+) {
+    fun matchesHost(host: String): Boolean {
+        if (global) return true
+        val canonical = SourceSessionMerge.canonicalCookieDomain(host) ?: return true
+        return canonical in hostOnly || domainWide.any { domainMatchesHost(canonical, it) }
+    }
+
+    fun intersects(other: AndroidCookieScopeTarget): Boolean {
+        if (global || other.global) return true
+        if (hostOnly.any { it in other.hostOnly }) return true
+        if (hostOnly.any { host -> other.domainWide.any { domainMatchesHost(host, it) } }) return true
+        if (other.hostOnly.any { host -> domainWide.any { domainMatchesHost(host, it) } }) return true
+        return domainWide.any { left ->
+            other.domainWide.any { right ->
+                domainMatchesHost(left, right) || domainMatchesHost(right, left)
+            }
+        }
+    }
+
+    companion object {
+        val Global = AndroidCookieScopeTarget(global = true)
+
+        fun forHost(host: String?): AndroidCookieScopeTarget {
+            if (host == null) return Global
+            val canonical = SourceSessionMerge.canonicalCookieDomain(host) ?: return Global
+            return AndroidCookieScopeTarget(hostOnly = setOf(canonical))
+        }
+
+        fun forCookies(urlHost: String, cookies: List<Cookie>): AndroidCookieScopeTarget {
+            if (cookies.isEmpty()) return forHost(urlHost)
+            val hosts = linkedSetOf<String>()
+            val domains = linkedSetOf<String>()
+            for (cookie in cookies) {
+                val canonical = SourceSessionMerge.canonicalCookieDomain(cookie.domain) ?: return Global
+                if (cookie.hostOnly) {
+                    hosts.add(canonical)
+                } else {
+                    domains.add(canonical)
+                }
+                if (hosts.size + domains.size > 64) return Global
+            }
+            return AndroidCookieScopeTarget(hostOnly = hosts, domainWide = domains)
+        }
+
+        private fun domainMatchesHost(host: String, domain: String): Boolean =
+            host == domain || host.endsWith(".$domain")
+    }
+}
 
 class AndroidCookieWatch internal constructor(
     val scope: CookieScope,
@@ -20,6 +74,7 @@ class AndroidCookieMutation internal constructor(
     internal val id: Long,
     internal val host: String?,
     internal val origin: AndroidCookieChangeOrigin,
+    internal val target: AndroidCookieScopeTarget = AndroidCookieScopeTarget.forHost(host),
 )
 class AndroidCookieVisit internal constructor(internal val identity: String)
 enum class AndroidCookieChangeOrigin { JarWrite, WebViewReturn, HostClear, WebViewOpened }
@@ -54,9 +109,13 @@ object AndroidCookieChanges {
         var expiry: Long? = null
         var deleted = false
     }
+    private class PendingMutation(
+        val op: AndroidCookieMutation,
+        var superseded: Boolean = false,
+    )
     private val lock = Any()
     private val slots = linkedMapOf<String, Slot>()
-    private val pending = linkedMapOf<Long, AndroidCookieMutation>()
+    private val pending = linkedMapOf<Long, PendingMutation>()
     private val visits = linkedMapOf<String, MutableSet<String>>()
     private val limitedHosts = mutableSetOf<String>()
     private var limitedAll = false
@@ -193,10 +252,7 @@ object AndroidCookieChanges {
         if (token.authority != authority) return AndroidCookieObservation.Stale
         if (unsupported) return AndroidCookieObservation.NeedsAdapter
         if (AndroidCookieWebViewReleases.hasPending) return AndroidCookieObservation.Busy
-        if (pending.values.any {
-                it.host == null ||
-                    it.host == watch.url.host
-            } ||
+        if (pending.values.any { it.op.target.matchesHost(watch.url.host) } ||
             visits.isNotEmpty()
         ) {
             return AndroidCookieObservation.Busy
@@ -208,27 +264,45 @@ object AndroidCookieChanges {
         host: String?,
         origin: AndroidCookieChangeOrigin,
         limited: Boolean = false,
+    ): AndroidCookieMutation = start(
+        target = AndroidCookieScopeTarget.forHost(host),
+        origin = origin,
+        limited = limited,
+        host = host,
+    )
+
+    internal fun start(
+        target: AndroidCookieScopeTarget,
+        origin: AndroidCookieChangeOrigin,
+        limited: Boolean = false,
+        host: String? = null,
     ): AndroidCookieMutation = synchronized(lock) {
         if (operation == Long.MAX_VALUE ||
             pending.size >= 64
         ) {
             unsupported = true
+            pending.values.forEach { it.superseded = true }
         }
-        val op = AndroidCookieMutation(++operation, host, origin)
-        if (pending.size < 64) pending[op.id] = op
+        val op = AndroidCookieMutation(++operation, host, origin, target)
+        pending.values.forEach { entry ->
+            if (unsupported || entry.op.target.intersects(target)) {
+                entry.superseded = true
+            }
+        }
+        if (pending.size < 64) {
+            pending[op.id] = PendingMutation(op, superseded = unsupported)
+        }
         if (limited) {
-            if (host == null ||
-                limitedHosts.size >= 64
+            if (target.global ||
+                target.domainWide.isNotEmpty() ||
+                limitedHosts.size + target.hostOnly.size > 64
             ) {
                 limitedAll = true
             } else {
-                limitedHosts.add(host)
+                limitedHosts.addAll(target.hostOnly)
             }
         }
-        slots.values.filter {
-            host == null ||
-                it.watch.url.host == host
-        }.forEach {
+        slots.values.filter { target.matchesHost(it.watch.url.host) }.forEach {
             it.operation = op.id
             it.expiry = null
             it.deleted = false
@@ -238,10 +312,7 @@ object AndroidCookieChanges {
 
     internal fun complete(op: AndroidCookieMutation, deleted: Set<String> = emptySet()) = synchronized(lock) {
         if (pending.remove(op.id) == null) return@synchronized
-        slots.values.filter {
-            op.host == null ||
-                it.watch.url.host == op.host
-        }.forEach { slot ->
+        slots.values.filter { op.target.matchesHost(it.watch.url.host) }.forEach { slot ->
             if (slot.operation == op.id &&
                 slot.watch.identity in deleted
             ) {
@@ -263,6 +334,7 @@ object AndroidCookieChanges {
     /** Unknown native completion keeps local behavior but closes this profile's observation capability. */
     internal fun unsettled(op: AndroidCookieMutation) = synchronized(lock) {
         unsupported = true
+        pending.values.forEach { it.superseded = true }
         complete(op)
     }
 
@@ -274,8 +346,8 @@ object AndroidCookieChanges {
     }
 
     internal fun current(op: AndroidCookieMutation): Boolean = synchronized(lock) {
-        operation == op.id &&
-            op.id in pending
+        val entry = pending[op.id] ?: return@synchronized false
+        !unsupported && !entry.superseded
     }
 
     internal fun present(watch: AndroidCookieWatch, jar: AndroidCookieJar): Boolean {
@@ -311,6 +383,7 @@ object AndroidCookieChanges {
     /** Remote apply/recovery invalidate captures without creating a local dirty/revoke feedback loop. */
     internal fun authorityBoundary() = synchronized(lock) {
         if (authority == Long.MAX_VALUE) unsupported = true else authority++
+        pending.values.forEach { it.superseded = true }
         slots.values.forEach {
             it.expiry = null
             it.deleted = false
@@ -326,21 +399,23 @@ object AndroidCookieChanges {
         } else {
             visits[visit.identity] = url?.let { linkedSetOf(it.host) } ?: linkedSetOf()
         }
-        val op = start(null, AndroidCookieChangeOrigin.WebViewOpened, limited = true)
+        val op = start(AndroidCookieScopeTarget.Global, AndroidCookieChangeOrigin.WebViewOpened, limited = true)
         complete(op)
         visit
     }
 
     fun webViewNavigation(visit: AndroidCookieVisit, url: HttpUrl) = synchronized(lock) {
         val hosts = visits[visit.identity] ?: return@synchronized
-        if (hosts.size >= 16) unsupported = true else hosts.add(url.host)
-        val op = start(null, AndroidCookieChangeOrigin.WebViewOpened, limited = true)
+        if (url.host !in hosts) {
+            if (hosts.size >= 16) unsupported = true else hosts.add(url.host)
+        }
+        val op = start(AndroidCookieScopeTarget.Global, AndroidCookieChangeOrigin.WebViewOpened, limited = true)
         complete(op)
     }
 
     fun returnFromWebView(visit: AndroidCookieVisit) = synchronized(lock) {
         visits.remove(visit.identity)?.let {
-            val op = start(null, AndroidCookieChangeOrigin.WebViewReturn, limited = true)
+            val op = start(AndroidCookieScopeTarget.Global, AndroidCookieChangeOrigin.WebViewReturn, limited = true)
             complete(op)
         }
     }

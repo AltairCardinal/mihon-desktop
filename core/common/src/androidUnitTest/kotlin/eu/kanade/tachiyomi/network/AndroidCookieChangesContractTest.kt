@@ -127,4 +127,93 @@ class AndroidCookieChangesContractTest {
             AndroidCookieChanges.collect(watch, old, unavailableJar()),
         )
     }
+
+    @Test fun disjointHostClearIsNotSupersededByUnrelatedHostWrite() {
+        val urlA = "https://site-a.example.test/".toHttpUrl()
+        val urlB = "https://site-b.other.test/".toHttpUrl()
+        val watchA = AndroidCookieChanges.watch(
+            CookieScope("disjoint-a", setOf(urlA.host)),
+            CookieKey("auth", urlA.host, "/"),
+            urlA,
+        )!!.also { registered.add(it) }
+        val watchB = AndroidCookieChanges.watch(
+            CookieScope("disjoint-b", setOf(urlB.host)),
+            CookieKey("auth", urlB.host, "/"),
+            urlB,
+        )!!.also { registered.add(it) }
+
+        val clearA = AndroidCookieChanges.start(urlA.host, AndroidCookieChangeOrigin.HostClear)
+        val writeB = AndroidCookieChanges.start(urlB.host, AndroidCookieChangeOrigin.JarWrite, limited = true)
+        AndroidCookieChanges.complete(writeB)
+
+        assertTrue(
+            "Unrelated host write should not supersede site-a clear",
+            AndroidCookieChanges.current(clearA),
+        )
+        AndroidCookieChanges.complete(clearA, setOf(watchA.identity))
+        assertTrue(AndroidCookieChanges.events(watchA).events.single { it.operation == clearA.id }.explicitDelete)
+        assertTrue(AndroidCookieChanges.events(watchB).events.none { it.explicitDelete })
+    }
+
+    @Test fun intersectingSameHostAndGlobalOperationsSupersedePendingClear() {
+        val urlA = "https://same-a.example.test/".toHttpUrl()
+        val clearSame = AndroidCookieChanges.start(urlA.host, AndroidCookieChangeOrigin.HostClear)
+        val writeSame = AndroidCookieChanges.start(urlA.host, AndroidCookieChangeOrigin.JarWrite)
+        assertFalse(AndroidCookieChanges.current(clearSame))
+        AndroidCookieChanges.complete(writeSame)
+        AndroidCookieChanges.complete(clearSame)
+
+        val clearGlobal = AndroidCookieChanges.start(urlA.host, AndroidCookieChangeOrigin.HostClear)
+        val globalClear = AndroidCookieChanges.start(null, AndroidCookieChangeOrigin.HostClear)
+        assertFalse(AndroidCookieChanges.current(clearGlobal))
+        AndroidCookieChanges.complete(globalClear)
+        AndroidCookieChanges.complete(clearGlobal)
+
+        val clearAuthority = AndroidCookieChanges.start(urlA.host, AndroidCookieChangeOrigin.HostClear)
+        AndroidCookieChanges.authorityBoundary()
+        assertFalse(AndroidCookieChanges.current(clearAuthority))
+        AndroidCookieChanges.complete(clearAuthority)
+
+        val subA = "https://a.shared.example.test/".toHttpUrl()
+        val subB = "https://b.shared.example.test/".toHttpUrl()
+        val domainCookie = okhttp3.Cookie.Builder()
+            .name("sid")
+            .value("1")
+            .domain("shared.example.test")
+            .path("/")
+            .build()
+        val clearSubA = AndroidCookieChanges.start(subA.host, AndroidCookieChangeOrigin.HostClear)
+        val domainWriteFromB = AndroidCookieChanges.start(
+            target = AndroidCookieScopeTarget.forCookies(subB.host, listOf(domainCookie)),
+            origin = AndroidCookieChangeOrigin.JarWrite,
+            limited = true,
+            host = subB.host,
+        )
+        assertFalse(
+            "Domain cookie covering parent domain must supersede sibling subdomain clear",
+            AndroidCookieChanges.current(clearSubA),
+        )
+        AndroidCookieChanges.complete(domainWriteFromB)
+        AndroidCookieChanges.complete(clearSubA)
+    }
+
+    @Test fun revisitingRecordedSixteenthNavigationHostKeepsObservationActive() {
+        val watch = watch("nav-capacity")
+        val firstHost = "https://nav-1.example.test/".toHttpUrl()
+        val visit = AndroidCookieChanges.openWebView(firstHost)
+        for (index in 2..16) {
+            AndroidCookieChanges.webViewNavigation(visit, "https://nav-$index.example.test/".toHttpUrl())
+        }
+        val beforeRevisit = AndroidCookieChanges.events(watch).events.last().operation
+        AndroidCookieChanges.webViewNavigation(visit, "https://nav-16.example.test/other".toHttpUrl())
+        val afterRevisit = AndroidCookieChanges.events(watch).events.last().operation
+        AndroidCookieChanges.returnFromWebView(visit)
+        val latestSequence = AndroidCookieChanges.events(watch).events.last().sequence
+
+        assertTrue("Revisiting 16th host must still advance navigation operation", afterRevisit > beforeRevisit)
+        assertFalse(
+            "Revisiting an already-recorded 16th host must not mark observation unsupported",
+            AndroidCookieChanges.events(watch, latestSequence).rescanRequired,
+        )
+    }
 }

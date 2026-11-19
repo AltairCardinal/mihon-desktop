@@ -119,7 +119,7 @@ RS-03C 已完成；RS-03E 原批准上限3小时45分钟，按本批结论提前
 
 ### RS-03C-R — Android 本机清除并发与导航容量
 
-- [ ] **结果**：A 站清除不因无关 B 站的 host-only 写入而失败；在一次网页访问内重访已记录的第 16 个 host，仍能继续观察。
+- [x] **结果**：A 站清除不因无关 B 站的 host-only 写入而失败；在一次网页访问内重访已记录的第 16 个 host，仍能继续观察。
 - **审查基线**：`bdbd07999f`。原 RS-03C 的 23 项 JVM、23 项 ART 及 RS-03E 的 4 个研究入口保留原范围。两个新增反例来自生产调用和条件分支的静态审查，尚无设备现场复现。原 19 项已完成 6 项，含 1 项研究；本修正单列后共 20 项，余 14 项。
 - **实现与验收**：按[实现设计 §5.1](../architecture/source-browser-and-session-sync.md#51-数据契约)分两步取得行为红测，再分别修正失效范围与容量判断。第一步走真实 Jar/宿主清除入口，覆盖无关 host 成功与相交操作抑制；第二步走生产导航观察，覆盖 16 个 host 的重复回调及真正超界。复验所改的清除、观察契约和定向格式。无需重新验证父子 WebView 生命周期或热 profile。
 - **预算**：15–30 分钟确定可控交错与触发点，30–60 分钟修正，30–45 分钟定向验证和审查。
@@ -343,3 +343,9 @@ RS-03C 从现有 Android Cookie instrumentation、真实 WebView/HTTP 与清除�
 - 身份：最终Debug host SHA256 `0dae9815daefef69954660770cd35f3607c295cd0ce77b1835aafca2200824fe`，test `b3960d2fdebd02821ba7f8d6f9077329a6c18e390156558a27ab95fb2f94b3cc`；dev/test包、target36及既有debug证书核对，最终4入口均比对实际installed APK hash，入口之间不重装host。仅研究中间产物，不是用户候选。
 - 收尾：本轮唯一AVD `mihon-api36-task20` / emulator-5560 已正常退出；3980/84044退出码0、serial消失，无活跃构建，见 `rs03e-process-cleanup.json`。本轮未向实体发送任何命令。旧default的本轮Cookie与localStorage精确key已清理/flush；研究profile仅确认所选auth key过期并读回，不声称逻辑profile已删或整个profile为空。保留这一可重放限制，不删除native目录或其他profile。
 - 交付内聚性：7个文件是同一可行性研究的3个原生probe/adapter、1行测试依赖和3份内部结论/复跑指南；超过400行仍作为一个研究批次提交，不引入production后门或新持久框架。复用1名实施代理与主代理独立审查；15:04:35 UTC开始，16:12:30 UTC完成原生/进程收尾，文档与提交另计，提前于3小时45分钟上限。下一项仅03D，须另批预算；03F、正式跨端链和整个RS-03继续未完成。
+
+### RS-03C-R — Android 本机清除并发与导航容量修正（2026-11-19）
+
+- 基线 `0e68c1cf23`。先在 `AndroidCookieChangesContractTest` 取得有效行为红测 `rs03cr-unit-red`（8 项 4 失败：无关 host 写入错误使 `current(clearA)` 返回 false、重访第 16 个 host 错误触发 `unsupported = true`、以及 `authorityBoundary()` 未使 pending 清除失效）。
+- 最小实现：在 `AndroidCookieChanges` 引入按 `AndroidCookieScopeTarget`（`global` / `hostOnly` / `domainWide`）判定的 `PendingMutation.superseded`，保留全局单调 `operation` 作事件身份；`AndroidCookieSessions.save` 与 `AndroidCookieJar.remove` 按实际 Cookie 域（未知来源保守回退全局）登记影响范围，`authorityBoundary()` 与 `unsettled()` 保守标记全部 pending 为 superseded；`webViewNavigation` 仅在新增不同 host 时检查 16 上限，重访已记录 host 保持观察可用并继续推进导航代次。
+- 定向验证：JVM `AndroidCookieChangesContractTest` 8 项 + `AndroidNetworkHelperExtensionCompatibilityTest` 5 项全部通过（`rs03cr-focused-build`）；隔离 AVD `mihon-api36-task20`（`emulator-5560`，API 36 x86_64，未触碰实体设备）上，`AndroidCookieChangesInstrumentationTest` 7 项（含无公共域 A 站挂起清除期间 B 站受管 HTTP host-only 写入不取消 A 清除、A 站同 host 较新写入抑制旧清除）及独立进程 `AndroidCookieNavigationOverflowInstrumentationTest` 1 项（重访第 16 个 host 仍 Observed 且 rescanRequired=false，真实第 17 个不同 host 进入 NeedsAdapter）全部通过（0 失败/错误/跳过）。6 个本批 Kotlin 文件定向 Spotless（`rs03cr-format`）与 `git diff --check` 通过。Debug host APK SHA256 `196bce0b372caa66dc84750d8dee7bb49e9cd6b75e20f04cb4bfa06a4c8b0baa`，test APK SHA256 `040361c761bd785c5adc241f5d07d372afd23b30bfccc103f93e9f6ba06bccdc`（仅仪器中间产物）。未运行完整模块/全量。下一项 RS-03D。
