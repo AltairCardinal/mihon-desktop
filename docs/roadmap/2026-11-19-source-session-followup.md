@@ -70,6 +70,10 @@ H1 旧命名仓退役证据（2026-11-20）：`h1-activation-retire-named-red` �
 
 H1 命名仓预留证据（2026-11-20）：`h1-activation-reserve-provision-red` 复现准备动作返回待重启却未持久化预留，`h1-activation-reserve-budget-red` 复现应用启动拒绝含待核实名字的合法状态。`h1-prepare-profile-green-apks` 与 `h1-prepare-profile-replay-test-apk` 定向格式、 APK 构建通过。`h1-activation-reserve-provision-green` 两进程实际核对唯一空仓，同进程重复准备及重启后重复准备均未新增记录，默认仓继续返回原账号 200。`h1-activation-reserve-budget-green` 两进程验证两个不可核实旧名仍占同 host 容量、原生查询未创建它们、日志保持原样，既有冷补丁更新了受保护 HTTP 身份并保全两项无关 Cookie。设备签名、安装摘要和退出均已核对。预留尚未接入交换入口，下一段验证运行中原子切换、旧 HTTP 代次和网页绑定。
 
+H1 内部激活与 HTTP 证据（2026-11-20）：`h1-activation-activate-late-response-red` 确认空命名仓和旧请求已就绪后，复现激活返回 `NeedsRestart`。`h1-activate-late-response-green-apks3` 的两份 APK 和定向格式通过。`h1-activation-activate-late-response-green` 两进程验证首个新请求返回 200、迟到初始响应只更新默认仓，当前身份及主题、同名 `/local` Cookie 保持。`h1-activation-http-cold-guard-green` 两进程复验未读响应体继续阻止冷导入及嵌套客户端无法绕过冷准入。
+
+`h1-activate-extended-test-apk` 的定向格式和测试 APK 通过，使用相同宿主补验三组。`h1-activation-activate-late-trailers-green` 两进程验证旧读完和关闭响应时的尾部 Cookie 仅写旧仓，活跃仓观察没有产生旧写入事件，当前 HTTP 仍返回 200。`h1-activation-activate-revoked-before-commit-green` 三进程验证原生写完后调用方失效，日志保持原路由，已写的预留跨进程隔离，下一次准备选择另一原生名。`h1-activation-activate-after-restart-green` 三进程验证真实激活产出的日志驱动启动退役，仅清旧根路径 SID，主题及同名 `/local` 保留。各组核对 APK 签名与安装摘要，模拟器均退出。网页绑定、运行中退役及交换入口仍待验。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

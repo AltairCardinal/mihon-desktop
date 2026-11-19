@@ -10,6 +10,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import eu.kanade.presentation.more.settings.screen.clearWebsiteCookiesForSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -26,9 +27,11 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
+import okhttp3.Response
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -40,6 +43,8 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.IOException
 import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
@@ -206,6 +211,165 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         assertEquals(state, readActivationState())
         assertDefaultIdentity()
     }
+
+    @Test
+    fun aLateProductionResponseOnlyWritesThePreviousNativeProfile() = runBlocking<Unit> {
+        awaitRestart()
+        val reservedName = requireNotNull(receipts.getString("reservedProfile", null))
+        assertTrue(namedCookieHeader(reservedName).isEmpty())
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        val requestArrived = CountDownLatch(1)
+        val releaseResponse = CountDownLatch(1)
+        server { request ->
+            if (request.url.encodedPath != "/late-renew") return@server null
+            val header = request.headers["Cookie"].orEmpty()
+            requestArrived.countDown()
+            if (releaseResponse.await(20, TimeUnit.SECONDS) && "$SID=default-session" in header) {
+                MockResponse.Builder().code(204)
+                    .addHeader("Set-Cookie", "$SID=late-old; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600")
+                    .build()
+            } else {
+                MockResponse(code = 401)
+            }
+        }.use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val late = async(Dispatchers.IO) { request(server, "/late-renew") }
+            try {
+                assertTrue(withContext(Dispatchers.IO) { requestArrived.await(8, TimeUnit.SECONDS) })
+                assertEquals(
+                    AndroidCookieImportResult.Applied,
+                    activateReserved(old),
+                )
+                assertEquals(200 to "named|dark", request(server, "/protected"))
+            } finally {
+                releaseResponse.countDown()
+            }
+            assertEquals(204, late.await().first)
+            assertEquals(200 to "named|dark", request(server, "/protected"))
+            assertEquals(200 to "named-session,unmanaged", request(server, "/local/check"))
+        }
+        assertTrue("$SID=late-old" in defaultLocalCookies())
+        assertTrue("$SID=named-session" in namedCookieHeader(reservedName))
+        val state = readActivationState()
+        val route = requireNotNull(state["activeRoutes"]).jsonObject.getValue(HOST).jsonObject
+        assertEquals(reservedName, route["profile"]?.jsonObject?.get("name")?.jsonPrimitive?.content)
+        assertTrue(state["reservedProfiles"]?.jsonArray.orEmpty().isEmpty())
+        assertFalse(retirementConfirmed())
+    }
+
+    @Test
+    fun restartAfterProductionActivationRetiresThePreviousRoot() = runBlocking<Unit> {
+        awaitRestart()
+        val name = requireNotNull(receipts.getString("reservedProfile", null))
+        assertTrue("$SID=named-session" in namedCookieHeader(name))
+        assertTrue(retirementConfirmed())
+        val old = defaultLocalCookies()
+        assertTrue("$SID=unmanaged" in old)
+        assertTrue("$THEME=dark" in old)
+        assertFalse("$SID=late-old" in old)
+        assertNamedRouteHttp()
+    }
+
+    @Test
+    fun lateProductionTrailersFromReadAndCloseDoNotChangeActiveObservation() = runBlocking<Unit> {
+        awaitRestart()
+        val name = requireNotNull(receipts.getString("reservedProfile", null))
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        val watch = requireNotNull(AndroidCookieChanges.watch(reservedScope(), MANAGED, "https://$HOST/".toHttpUrl()))
+        try {
+            server { request ->
+                val value = when (request.url.encodedPath) {
+                    "/late-read" -> "late-read"
+                    "/late-close" -> "late-close"
+                    else -> return@server null
+                }
+                if ("$SID=default-session" !in request.headers["Cookie"].orEmpty()) {
+                    return@server MockResponse(code = 401)
+                }
+                MockResponse.Builder().chunkedBody("old body", 2)
+                    .trailers(Headers.headersOf("Set-Cookie", "$SID=$value; Path=/; Max-Age=3600"))
+                    .build()
+            }.use { server ->
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                openResponse(server, "/late-read").use { read ->
+                    openResponse(server, "/late-close").use { close ->
+                        assertEquals(200, read.code)
+                        assertEquals(200, close.code)
+                        assertTrue("$SID=default-session" in defaultLocalCookies())
+                        val before = requireNotNull(AndroidCookieChanges.hostOperationGeneration(HOST))
+                        assertEquals(AndroidCookieImportResult.Applied, activateReserved(old))
+                        val current = requireNotNull(AndroidCookieChanges.hostOperationGeneration(HOST))
+                        assertNotEquals(before, current)
+                        withContext(Dispatchers.IO) {
+                            assertEquals("old body", read.body.string())
+                            assertTrue(read.trailers()["Set-Cookie"].orEmpty().startsWith("$SID=late-read;"))
+                        }
+                        assertTrue("$SID=late-read" in defaultLocalCookies())
+                        withContext(Dispatchers.IO) { close.close() }
+                        assertTrue("$SID=late-close" in defaultLocalCookies())
+                        assertEquals(current, AndroidCookieChanges.hostOperationGeneration(HOST))
+                        val batch = AndroidCookieChanges.events(watch)
+                        assertTrue(batch.events.isEmpty())
+                        assertFalse(batch.rescanRequired)
+                        assertTrue("$SID=named-session" in namedCookieHeader(name))
+                        assertEquals(200 to "named|dark", request(server, "/protected"))
+                        assertEquals(200 to "named-session,unmanaged", request(server, "/local/check"))
+                    }
+                }
+            }
+        } finally {
+            AndroidCookieChanges.close(watch)
+        }
+    }
+
+    @Test
+    fun activationRechecksAuthorizationAfterNativeWrites() = runBlocking<Unit> {
+        awaitRestart()
+        val name = requireNotNull(receipts.getString("reservedProfile", null))
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        var checks = 0
+        assertEquals(AndroidCookieImportResult.Conflict, activateReserved(old) { ++checks == 1 })
+        assertEquals(2, checks)
+        assertTrue("$SID=named-session" in namedCookieHeader(name))
+        assertDefaultIdentity()
+        assertBlockedReservation(name)
+        assertEquals(AndroidCookieImportResult.NeedsRestart, activateReserved(old))
+    }
+
+    @Test
+    fun restartKeepsAnUncommittedNativeProfileOutOfRouting() = runBlocking<Unit> {
+        awaitRestart()
+        val name = requireNotNull(receipts.getString("reservedProfile", null))
+        assertBlockedReservation(name)
+        assertTrue("$SID=named-session" in namedCookieHeader(name))
+        assertDefaultIdentity()
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        assertEquals(AndroidCookieImportResult.NeedsRestart, activateReserved(old))
+        assertEquals(AndroidCookieImportResult.NeedsRestart, network.sessions.prepareHotProfile(reservedScope()))
+        val slots = requireNotNull(readActivationState()["reservedProfiles"]).jsonArray.map { it.jsonObject }
+        assertEquals(2, slots.size)
+        assertEquals(1, slots.count { it["writeStarted"]?.jsonPrimitive?.booleanOrNull == true })
+    }
+
+    private suspend fun assertBlockedReservation(name: String) {
+        val state = readActivationState()
+        assertTrue(requireNotNull(state["activeRoutes"]).jsonObject.isEmpty())
+        assertTrue(requireNotNull(state["pendingRetirements"]).jsonArray.isEmpty())
+        val slot = requireNotNull(state["reservedProfiles"]).jsonArray.single().jsonObject
+        assertEquals(name, slot["profile"]?.jsonObject?.get("name")?.jsonPrimitive?.content)
+        assertEquals(true, slot["writeStarted"]?.jsonPrimitive?.booleanOrNull)
+    }
+
+    private suspend fun activateReserved(
+        old: SessionCookie,
+        canCommit: () -> Boolean = { true },
+    ) = network.sessions.activatePreparedProfile(
+        reservedScope(),
+        listOf(old.copy(value = "named-session")),
+        listOf(old),
+        setOf(UNMANAGED, THEME_KEY),
+        canCommit,
+    )
 
     @Test
     fun seedDefaultWithTwoUnavailableReservedNames() = runBlocking<Unit> {
@@ -577,15 +741,21 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         assertEquals("dark", fixture.single { it.key == THEME_KEY }.value)
     }
 
-    private suspend fun request(server: MockWebServer, path: String, host: String = HOST): Pair<Int, String> =
+    private suspend fun openResponse(server: MockWebServer, path: String, host: String = HOST): Response =
         withContext(Dispatchers.IO) {
             val url = HttpUrl.Builder().scheme("http").host(host).port(server.port).encodedPath(path).build()
-            network.client.newCall(Request.Builder().url(url).build()).execute().use { it.code to it.body.string() }
+            network.client.newCall(Request.Builder().url(url).build()).execute()
         }
 
-    private fun server() = MockWebServer().apply {
+    private suspend fun request(server: MockWebServer, path: String, host: String = HOST): Pair<Int, String> =
+        withContext(Dispatchers.IO) {
+            openResponse(server, path, host).use { it.code to it.body.string() }
+        }
+
+    private fun server(extra: (RecordedRequest) -> MockResponse? = { null }) = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
+                extra(request)?.let { return it }
                 fun values(name: String) = request.headers.values("Cookie").flatMap { it.split(';') }
                     .map { it.trim() }.filter { it.substringBefore('=') == name }.map { it.substringAfter('=') }
                 return when (request.url.encodedPath) {
@@ -633,6 +803,9 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
             "retire-named-unavailable",
             "reserve-provision",
             "reserve-budget",
+            "activate-late-response",
+            "activate-late-trailers",
+            "activate-revoked-before-commit",
         )
     }
 }

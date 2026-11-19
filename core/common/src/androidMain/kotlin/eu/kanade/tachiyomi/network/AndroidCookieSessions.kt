@@ -38,12 +38,26 @@ object AndroidCookieSessions {
     @Volatile private var engine: AndroidCookieImportEngine? = null
     private var everCreated = false
     private var unsafe = false
+    private var hotUnsupported = false
+    private var hotApplying = false
+    private var writes = 0
+    private var writeRevision = 0L
     private var readers = 0
     private var nativePending = 0
     private var activationRoutes = emptyMap<String, CookieManager?>()
-    private val calls = mutableSetOf<Call>()
+    internal class CallRoutes(
+        val call: Call,
+        val managers: Map<String, CookieManager?>,
+    )
+    private val calls = mutableMapOf<Call, CallRoutes?>()
     private val denied = mutableSetOf<Call>()
-    private class Binding(val call: Call, var loads: Int = 0, var proof: Boolean = false)
+    private class Binding(
+        val call: Call,
+        val routes: CallRoutes?,
+        val body: Boolean = false,
+        var loads: Int = 0,
+        var proof: Boolean = false,
+    )
     private val bound = ThreadLocal<Binding?>()
     val status get() = synchronized(lock) { phase }
 
@@ -83,8 +97,20 @@ object AndroidCookieSessions {
     internal fun allowsDefaultHost(host: String): Boolean = synchronized(lock) { host !in activationRoutes }
 
     internal fun managerFor(host: String, default: CookieManager?): CookieManager? = synchronized(lock) {
-        if (host !in activationRoutes) return@synchronized default
-        activationRoutes[host] ?: throw IOException("Cookie profile recovery is pending for this host")
+        managerFor(activationRoutes, host, default)
+    }
+
+    internal fun requestManager(host: String, default: CookieManager?): CookieManager? = synchronized(lock) {
+        managerFor(bound.get()?.routes?.managers ?: activationRoutes, host, default)
+    }
+
+    private fun managerFor(
+        routes: Map<String, CookieManager?>,
+        host: String,
+        default: CookieManager?,
+    ): CookieManager? {
+        if (host !in routes) return default
+        return routes[host] ?: throw IOException("Cookie profile recovery is pending for this host")
     }
 
     internal fun requireDefaultHost(host: String) {
@@ -108,10 +134,61 @@ object AndroidCookieSessions {
     suspend fun prepareHotProfile(scope: CookieScope): AndroidCookieImportResult =
         engine?.prepareHotProfile(scope) ?: AndroidCookieImportResult.NeedsAdapter
 
-    internal fun callStart(call: Call) = synchronized(lock) {
-        if (phase == AndroidCookieSessionStatus.Ready) calls.add(call) else denied.add(call)
+    suspend fun activatePreparedProfile(
+        scope: CookieScope,
+        cookies: List<SessionCookie>,
+        expected: List<SessionCookie>,
+        preserve: Set<CookieKey>,
+        canCommit: () -> Boolean,
+    ): AndroidCookieImportResult =
+        engine?.activatePreparedProfile(scope, cookies, expected, preserve, canCommit)
+            ?: AndroidCookieImportResult.NeedsAdapter
+
+    internal fun beginHot(): AndroidCookieImportResult? = synchronized(lock) {
+        when {
+            phase == AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.RepairRequired
+            phase != AndroidCookieSessionStatus.Ready || hotApplying -> AndroidCookieImportResult.Busy
+            everCreated -> AndroidCookieImportResult.NeedsRestart
+            hotUnsupported -> AndroidCookieImportResult.NeedsAdapter
+            else -> {
+                hotApplying = true
+                null
+            }
+        }
+    }
+
+    internal fun endHot() = synchronized(lock) { hotApplying = false }
+
+    internal fun hotWriteRevision(): Long? = synchronized(lock) {
+        writeRevision.takeIf { hotApplying && !everCreated && !hotUnsupported && writes == 0 && nativePending == 0 }
+    }
+
+    internal fun publishHot(
+        host: String,
+        manager: CookieManager,
+        revision: Long,
+        canCommit: () -> Boolean,
+        persist: () -> Boolean,
+    ): AndroidCookieImportResult = synchronized(lock) {
+        if (hotWriteRevision() != revision || !canCommit()) return@synchronized AndroidCookieImportResult.Conflict
+        if (!persist()) return@synchronized AndroidCookieImportResult.StorageFailure
+        AndroidCookieChanges.authorityBoundary()
+        activationRoutes = activationRoutes + (host to manager)
+        AndroidCookieImportResult.Applied
+    }
+
+    internal fun callStart(call: Call, canPin: Boolean) = synchronized(lock) {
+        if (phase == AndroidCookieSessionStatus.Ready) {
+            if (!canPin) hotUnsupported = true
+            calls[call] = if (canPin) CallRoutes(call, activationRoutes) else null
+        } else {
+            denied.add(call)
+        }
         Unit
     }
+
+    internal fun callRoutes(call: Call): CallRoutes? = synchronized(lock) { calls[call] }
+
     internal fun callFinished(call: Call) = synchronized(lock) {
         calls.remove(call)
         denied.remove(call)
@@ -123,7 +200,7 @@ object AndroidCookieSessions {
             if (call in denied) throw IOException("Cookie recovery is pending")
             if (call in calls) {
                 readers++
-                Binding(call)
+                Binding(call, calls[call])
             } else {
                 null
             }
@@ -135,9 +212,20 @@ object AndroidCookieSessions {
             if (frame != null) {
                 synchronized(lock) {
                     if (frame.loads != 1 || !frame.proof) unsafe = true
+                    if (frame.loads > 1) hotUnsupported = true
                     readers--
                 }
             }
+            bound.set(previous)
+        }
+    }
+
+    internal fun <T> bindBody(routes: CallRoutes, action: () -> T): T {
+        val previous = bound.get()
+        bound.set(Binding(routes.call, routes, body = true))
+        return try {
+            action()
+        } finally {
             bound.set(previous)
         }
     }
@@ -152,7 +240,7 @@ object AndroidCookieSessions {
     internal fun <T> access(unknown: Boolean = false, action: () -> T): T {
         synchronized(lock) {
             ready()
-            if (unknown && bound.get() == null) unsafe = true
+            if (unknown && bound.get() == null) markUnsafe()
             readers++
         }
         return try {
@@ -172,7 +260,7 @@ object AndroidCookieSessions {
             recovery && phase != AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.Busy
             !recovery && phase == AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.RepairRequired
             !recovery && phase != AndroidCookieSessionStatus.Ready -> AndroidCookieImportResult.Busy
-            calls.isNotEmpty() || readers != 0 || nativePending != 0 -> AndroidCookieImportResult.Busy
+            hotApplying || calls.isNotEmpty() || readers != 0 || nativePending != 0 -> AndroidCookieImportResult.Busy
             !recovery && everCreated -> AndroidCookieImportResult.NeedsRestart
             !recovery && unsafe -> AndroidCookieImportResult.NeedsAdapter
             else -> {
@@ -199,9 +287,12 @@ object AndroidCookieSessions {
         Unit
     }
     internal fun nativeSettled() = synchronized(lock) { nativePending == 0 }
-    internal fun markUnsafe() = synchronized(lock) { unsafe = true }
+    internal fun markUnsafe() = synchronized(lock) {
+        unsafe = true
+        hotUnsupported = true
+    }
 
-    internal fun hasManagedBinding(): Boolean = bound.get() != null && engine != null
+    internal fun hasManagedBinding(): Boolean = bound.get()?.body == false && engine != null
 
     internal fun save(
         defaultManager: CookieManager,
@@ -209,27 +300,56 @@ object AndroidCookieSessions {
         url: HttpUrl,
         cookies: List<Cookie>,
     ) = access(unknown = true) {
-        val manager = managerFor(url.host, defaultManager) ?: return@access
-        markUnsafe()
-        if (cookies.isEmpty()) return@access
+        val (manager, active) = synchronized(lock) {
+            val pinned = bound.get()?.routes
+            if (pinned == null && url.host in activationRoutes) {
+                throw IOException("Cookie write has no profile route for this call")
+            }
+            val native = managerFor(pinned?.managers ?: activationRoutes, url.host, defaultManager)
+                ?: return@access
+            unsafe = true
+            if (cookies.isEmpty()) return@access
+            val active = native === managerFor(activationRoutes, url.host, defaultManager)
+            if (writeRevision == Long.MAX_VALUE) hotUnsupported = true else writeRevision++
+            writes++
+            native to active
+        }
+        try {
+            writeResponseCookies(manager, active, jar, url, cookies)
+        } finally {
+            synchronized(lock) { writes-- }
+        }
+    }
+
+    private fun writeResponseCookies(
+        manager: CookieManager,
+        active: Boolean,
+        jar: AndroidCookieJar,
+        url: HttpUrl,
+        cookies: List<Cookie>,
+    ) {
         val managed = hasManagedBinding()
-        val change = AndroidCookieChanges.start(
-            target = if (managed) {
-                AndroidCookieScopeTarget.forCookies(url.host, cookies)
-            } else {
-                AndroidCookieScopeTarget.Global
-            },
-            origin = AndroidCookieChangeOrigin.JarWrite,
-            limited = true,
-            host = if (managed) url.host else null,
-        )
-        if (!managed) {
+        val change = if (active) {
+            AndroidCookieChanges.start(
+                target = if (managed) {
+                    AndroidCookieScopeTarget.forCookies(url.host, cookies)
+                } else {
+                    AndroidCookieScopeTarget.Global
+                },
+                origin = AndroidCookieChangeOrigin.JarWrite,
+                limited = true,
+                host = if (managed) url.host else null,
+            )
+        } else {
+            null
+        }
+        if (!managed && bound.get()?.routes == null) {
             try {
                 cookies.forEach { manager.setCookie(url.toString(), it.toString()) }
             } finally {
-                AndroidCookieChanges.unsettled(change)
+                change?.let(AndroidCookieChanges::unsettled)
             }
-            return@access
+            return
         }
         run {
             val submitted = CountDownLatch(1)
@@ -238,7 +358,11 @@ object AndroidCookieSessions {
             val deleted = java.util.concurrent.ConcurrentHashMap.newKeySet<CookieKey>()
             val watches = AndroidCookieChanges.declarations(url.host)
             fun finish() {
-                if (remaining.decrementAndGet() != 0) return
+                if (remaining.decrementAndGet() != 0 || change == null) return
+                if (!managed) {
+                    AndroidCookieChanges.unsettled(change)
+                    return
+                }
                 val verified = if (AndroidCookieChanges.current(change)) {
                     watches.filter { watch ->
                         watch.key in deleted && AndroidCookieChanges.current(change) &&
@@ -260,15 +384,21 @@ object AndroidCookieSessions {
                             ) {
                                 deleted.add(CookieKey(cookie.name, cookie.domain, cookie.path))
                             }
-                            nativeEnd()
-                            finish()
-                            done.countDown()
+                            try {
+                                finish()
+                            } finally {
+                                nativeEnd()
+                                done.countDown()
+                            }
                         }
                     } catch (_: RuntimeException) {
-                        synchronized(lock) { unsafe = true }
-                        nativeEnd()
-                        finish()
-                        done.countDown()
+                        markUnsafe()
+                        try {
+                            finish()
+                        } finally {
+                            nativeEnd()
+                            done.countDown()
+                        }
                     }
                 }
                 submitted.countDown()

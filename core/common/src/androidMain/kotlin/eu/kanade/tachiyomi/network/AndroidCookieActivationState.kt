@@ -36,7 +36,7 @@ internal data class AndroidCookieActivationState(
     )
 
     @Serializable
-    data class Reservation(val host: String, val profile: Profile)
+    data class Reservation(val host: String, val profile: Profile, val writeStarted: Boolean = false)
 
     data class Restored(
         val recorded: String,

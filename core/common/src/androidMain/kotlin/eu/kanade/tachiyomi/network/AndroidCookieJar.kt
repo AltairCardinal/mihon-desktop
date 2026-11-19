@@ -101,19 +101,18 @@ class AndroidCookieJar : CookieJar {
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         return AndroidCookieSessions.access(unknown = true) {
             AndroidCookieSessions.bridgeLoad()
-            getNative(url)
+            getNative(url, AndroidCookieSessions.requestManager(url.host, manager))
         }
     }
 
     fun get(url: HttpUrl): List<Cookie> {
         return AndroidCookieSessions.access(unknown = true) {
             AndroidCookieSessions.markUnsafe()
-            getNative(url)
+            getNative(url, AndroidCookieSessions.managerFor(url.host, manager))
         }
     }
 
-    private fun getNative(url: HttpUrl): List<Cookie> {
-        val native = AndroidCookieSessions.managerFor(url.host, manager)
+    private fun getNative(url: HttpUrl, native: CookieManager?): List<Cookie> {
         observe(url)
         val cookies = native?.getCookie(url.toString())
 

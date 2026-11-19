@@ -36,7 +36,7 @@ internal class AndroidCookieImportEngine(
     private val recovery = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val reservationMutex = Mutex()
     private val reservedThisProcess = mutableSetOf<String>()
-    private var restoredReservations = emptySet<AndroidCookieActivationState.Profile>()
+    private var restoredReservations = emptyMap<AndroidCookieActivationState.Profile, CookieManager>()
 
     @Volatile private var activationRead = activationJournal == null
 
@@ -46,9 +46,9 @@ internal class AndroidCookieImportEngine(
                 val routes = activationJournal?.let { AndroidCookieActivationState.restore(it) }
                 if (activationJournal != null) {
                     if (routes != null) {
-                        restoredReservations = routes.state.reservedProfiles.mapNotNullTo(mutableSetOf()) {
-                            it.profile.takeIf { profile -> routes.namedManagers[profile] != null }
-                        }
+                        restoredReservations = routes.state.reservedProfiles.mapNotNull { reservation ->
+                            routes.namedManagers[reservation.profile]?.let { reservation.profile to it }
+                        }.toMap()
                     }
                     gate.restoreActivationRoutes(routes?.managers.orEmpty())
                     activationRead = true
@@ -83,7 +83,7 @@ internal class AndroidCookieImportEngine(
             val recorded = activation.read()
             val state = AndroidCookieActivationState.decode(recorded)
             if (host in reservedThisProcess ||
-                state.reservedProfiles.any { it.host == host && it.profile in restoredReservations }
+                state.reservedProfiles.any { it.host == host && !it.writeStarted && it.profile in restoredReservations }
             ) {
                 return@owned AndroidCookieImportResult.NeedsRestart
             }
@@ -101,6 +101,98 @@ internal class AndroidCookieImportEngine(
                 AndroidCookieImportResult.NeedsRestart
             } else {
                 AndroidCookieImportResult.NativeFailure
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            AndroidCookieImportResult.StorageFailure
+        } finally {
+            reservationMutex.unlock()
+        }
+    }
+
+    suspend fun activatePreparedProfile(
+        scope: CookieScope,
+        cookies: List<SessionCookie>,
+        expected: List<SessionCookie>,
+        preserve: Set<CookieKey>,
+        canCommit: () -> Boolean,
+    ): AndroidCookieImportResult = owned { caller ->
+        val host = scope.allowedHosts.singleOrNull() ?: return@owned AndroidCookieImportResult.NeedsAdapter
+        val activation = activationJournal ?: return@owned AndroidCookieImportResult.NeedsAdapter
+        val managed = cookies.mapTo(linkedSetOf()) { it.key }
+        val keys = managed + preserve
+        if (keys.size > limits.maxCookies) return@owned AndroidCookieImportResult.BudgetExceeded
+        if (managed.isEmpty() || managed.size != cookies.size ||
+            expected.size != expected.map { it.key }.toSet().size ||
+            expected.any { it.key !in managed } || managed.any { it in preserve } ||
+            !supported(scope, keys, cookies) || !supported(scope, keys, expected)
+        ) {
+            return@owned AndroidCookieImportResult.NeedsAdapter
+        }
+        if (!reservationMutex.tryLock()) return@owned AndroidCookieImportResult.Busy
+        try {
+            gate.beginHot()?.let { return@owned it }
+            try {
+                val recorded = activation.read()
+                val state = AndroidCookieActivationState.decode(recorded)
+                val standby = state.reservedProfiles.firstOrNull {
+                    it.host == host && !it.writeStarted && it.profile in restoredReservations
+                } ?: return@owned AndroidCookieImportResult.NeedsRestart
+                val manager = restoredReservations.getValue(standby.profile)
+                val current = gate.managerFor(host, CookieManager.getInstance())
+                    ?: return@owned AndroidCookieImportResult.NeedsAdapter
+                val revision = gate.hotWriteRevision() ?: return@owned AndroidCookieImportResult.Busy
+                val old = read(keys, current) ?: return@owned AndroidCookieImportResult.NeedsAdapter
+                if (!supported(scope, keys, old) || read(keys, manager)?.isEmpty() != true) {
+                    return@owned AndroidCookieImportResult.NeedsAdapter
+                }
+                if (old.filter { it.key in managed }.toSet() != expected.toSet()) {
+                    return@owned AndroidCookieImportResult.Conflict
+                }
+                val desired = cookies + old.filter { it.key in preserve }
+                val before = snapshot(scope, keys, old)
+                val validation = SourceSessionMerge.validateImport(
+                    before,
+                    before.copy(cookies = desired),
+                    limits = limits,
+                )
+                if (validation != null) {
+                    return@owned AndroidCookieImportResult.NeedsAdapter
+                }
+                val stagedReservations = state.reservedProfiles.map {
+                    if (it == standby) it.copy(writeStarted = true) else it
+                }
+                val staged = state.copy(
+                    reservedProfiles = stagedReservations,
+                ).encode()
+                val previous = state.activeRoutes[host]
+                if (previous?.generation == Long.MAX_VALUE) return@owned AndroidCookieImportResult.BudgetExceeded
+                val generation = previous?.generation ?: 0L
+                val activeRoute = AndroidCookieActivationState.Route(generation + 1, standby.profile)
+                val next = state.copy(
+                    activeRoutes = state.activeRoutes + (host to activeRoute),
+                    pendingRetirements = state.pendingRetirements +
+                        AndroidCookieActivationState.Retirement(host, generation, managed, profile = previous?.profile),
+                    reservedProfiles = state.reservedProfiles - standby,
+                ).encode()
+                caller.ensureActive()
+                if (!canCommit()) return@owned AndroidCookieImportResult.Conflict
+                if (!activation.compareAndSet(recorded, staged)) return@owned AndroidCookieImportResult.StorageFailure
+                if (!write(keys, desired, manager)) return@owned AndroidCookieImportResult.NativeFailure
+                if (read(keys, current)?.toSet() != old.toSet()) return@owned AndroidCookieImportResult.Conflict
+                gate.publishHot(
+                    host,
+                    manager,
+                    revision,
+                    canCommit = {
+                        caller.ensureActive()
+                        canCommit()
+                    },
+                    persist = { activation.compareAndSet(staged, next) },
+                )
+            } finally {
+                gate.endHot()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

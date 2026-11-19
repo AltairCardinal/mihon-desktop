@@ -67,6 +67,10 @@ class NetworkHelper(
         )
         .build()
 
+    init {
+        cookieGuard.pinClients(nonCloudflareClient, client)
+    }
+
     fun clientForSource(sourceId: Long): OkHttpClient = client
 
     /**
