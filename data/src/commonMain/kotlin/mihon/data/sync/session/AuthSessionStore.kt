@@ -255,6 +255,17 @@ class AuthSessionStore(
                     record.opaqueScopeId,
                     superseded,
                 )
+                if (record.kind == AuthRecordKind.SESSION && ephemeralPolicy == null &&
+                    outcome == AuthIngestOutcome.ACCEPTED_ACTIVE
+                ) {
+                    sync_authQueries.discardSupersededQueuedAuthSessions(
+                        spaceId,
+                        generation,
+                        record.opaqueScopeId,
+                        record.actorId,
+                        superseded,
+                    )
+                }
             }
             sync_authQueries.upsertAuthOutbox(
                 space_id = spaceId,

@@ -152,6 +152,12 @@ UPDATE sync_auth_outbox
 SET status = ?
 WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND record_id = ?;
 
+discardSupersededQueuedAuthSessions:
+UPDATE sync_auth_outbox
+SET status = 'DISCARDED'
+WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND actor_id = ?
+  AND record_id IN :supersededIds AND status = 'QUEUED' AND record_kind = 'SESSION' AND ephemeral = 0;
+
 discardStaleEphemeralOutbox:
 UPDATE sync_auth_outbox
 SET status = 'DISCARDED'

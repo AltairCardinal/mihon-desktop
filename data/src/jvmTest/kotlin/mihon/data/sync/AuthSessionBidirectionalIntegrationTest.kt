@@ -26,6 +26,7 @@ import mihon.data.sync.runtime.SyncRuntime
 import mihon.data.sync.runtime.SyncSetupStep
 import mihon.data.sync.session.AuthConflictChoice
 import mihon.data.sync.session.AuthInboxStatus
+import mihon.data.sync.session.AuthOutboxStatus
 import mihon.data.sync.session.AuthScopeDeliveryState
 import mihon.data.sync.session.AuthSessionStore
 import mihon.data.sync.session.AuthSourceSessionExchangePort
@@ -160,6 +161,46 @@ class AuthSessionBidirectionalIntegrationTest {
                 val snapshot = transport.readSnapshot(repository, space, generation).getOrThrow()
                 val remote = mihon.data.sync.transport.AuthGitChannel(transport).receive(repository, material, snapshot)
                 assertEquals(listOf(original.recordId), remote.records.map { it.recordId })
+            }
+        }
+    }
+
+    @Test
+    fun `changed local login retires only the superseded queued session`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "session-queue-replaces-older-material",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                assertEquals(200, peer.login("alice"))
+                val (material, repository, _) = peer.connectionInfo()
+                val space = material.descriptor.spaceId
+                val generation = material.descriptor.generation
+                val fixture = requireNotNull(peer.ownerFixture).git
+                fixture.nextCreateBlobResponse = MockResponse(code = 500)
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                val original = peer.store.queuedOutbox(space, generation).single()
+
+                assertEquals(200, peer.login("bob"))
+                assertEquals(200 to "user:bob", peer.getProtected())
+                fixture.nextCreateBlobResponse = MockResponse(code = 500)
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                val remaining = peer.store.queuedOutbox(space, generation)
+                assertEquals(1, remaining.size)
+                val latest = remaining.single()
+                assertNotEquals(original.recordId, latest.recordId)
+                val old = peer.store.outboxRecord(space, generation, original.opaqueScopeId, original.recordId)
+                assertEquals(AuthOutboxStatus.DISCARDED, old?.status)
+
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                assertTrue(peer.store.queuedOutbox(space, generation).isEmpty())
+                val transport = peer.transport(material)
+                val snapshot = transport.readSnapshot(repository, space, generation).getOrThrow()
+                val remote = mihon.data.sync.transport.AuthGitChannel(transport).receive(repository, material, snapshot)
+                assertEquals(listOf(latest.recordId), remote.records.map { it.recordId })
+                val graph = requireNotNull(remote.index).scopes.getValue(latest.opaqueScopeId)
+                assertTrue(original.recordId in graph.parentRefsByRecord.getValue(latest.recordId))
             }
         }
     }
