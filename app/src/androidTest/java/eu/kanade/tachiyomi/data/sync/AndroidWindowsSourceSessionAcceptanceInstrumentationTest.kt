@@ -1,17 +1,24 @@
 package eu.kanade.tachiyomi.data.sync
 
 import android.content.Context
+import android.content.Intent
 import android.os.Process
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.test.platform.app.InstrumentationRegistry
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
+import eu.kanade.tachiyomi.network.AndroidCookieImportResult
 import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
+import eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases
 import eu.kanade.tachiyomi.network.CookieKey
+import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.ui.webview.WebViewActivity
 import eu.kanade.tachiyomi.util.system.WebViewUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +34,7 @@ import mihon.data.sync.runtime.SyncPanelController
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.data.sync.runtime.SyncSetupStep
 import mihon.data.sync.session.AuthInboxStatus
+import mihon.data.sync.session.AuthScopeDeliveryState
 import mihon.data.sync.session.AuthSessionStore
 import mihon.data.sync.session.AuthSourceSessionExchangePort
 import mihon.domain.sync.SyncMutationContext
@@ -69,17 +77,7 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
     @Test
     fun joinWhileWarmAndQueueWindowsSession() = runBlocking<Unit> {
         awaitCookieRecovery()
-        val file = File(requireNotNull(context.externalCacheDir), "fixtures.sourcesession.apk")
-        assertTrue("Signed loopback APK has not been staged", file.isFile)
-        val sources = Injekt.get<SourceManager>()
-        val extensions = Injekt.get<ExtensionManager>()
-        withTimeout(15_000) {
-            extensions.isInitialized.first { it }
-            sources.isInitialized.first { it }
-        }
-        Injekt.get<TrustExtension>().trust(PACKAGE, 1, SIGNER)
-        assertTrue(ExtensionLoader.installPrivateExtensionFile(context, file))
-        val source = awaitInstalledSource()
+        val source = installLoopbackSource()
         val runtime = runtime()
         try {
             runtime.preferences.startup.set(false)
@@ -120,6 +118,51 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
             }
             assertEquals(401 to "signed-out|dark", request(source, "/protected"))
             assertTrue(receipts.edit().putInt("warmPID", Process.myPid()).commit())
+        } finally {
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun prepareSignedLoopbackProfileForWarmAndroid() = runBlocking<Unit> {
+        assumeTrue(args.getString("b3HotAndroid") == "true")
+        awaitCookieRecovery()
+        installLoopbackSource()
+        assertEquals(
+            AndroidCookieImportResult.NeedsRestart,
+            network.sessions.prepareHotProfile(CookieScope("b3-signed-loopback", setOf("127.0.0.1"))),
+        )
+        assertTrue(receipts.edit().putInt("prepareHotPID", Process.myPid()).commit())
+    }
+
+    @Test
+    fun joinAfterRealBrowserAndHttpAndApplyWindowsSessionWithoutRestart() = runBlocking<Unit> {
+        assumeTrue(args.getString("b3HotAndroid") == "true")
+        awaitCookieRecovery()
+        val prepared = receipts.getInt("prepareHotPID", -1)
+        assertTrue(prepared > 0)
+        assertNotEquals(prepared, Process.myPid())
+        val pid = Process.myPid()
+        val source = awaitInstalledSource()
+        val runtime = runtime()
+        try {
+            runtime.preferences.startup.set(false)
+            assertEquals(204, request(source, "/local/preferences").first)
+            openAndReleaseSourceBrowser("$site/local/check")
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            joinProtectedSpace(runtime)
+            val connection = requireNotNull(runtime.connection())
+            assertEquals(args.getString("b3Space"), connection.spaceId)
+            val port = requireNotNull(runtime.authSourceSessionPort)
+            assertEquals(AuthScopeDeliveryState.APPLIED, port.scopeStates.value[SOURCE_ID]?.deliveryState)
+            assertEquals(200 to "alice|dark", request(source, "/protected"))
+            assertEquals(200 to "session-alice,unmanaged", request(source, "/local/check"))
+            assertEquals(pid, Process.myPid())
+            val manga = Injekt.get<MangaRepository>()
+            assertTrue(manga.getMangaByUrlAndSourceId("/b3-windows", SOURCE_ID)?.favorite == true)
+            val repeated = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+            assertEquals(repeated.toString(), SyncRunStatus.SUCCESS, repeated.status)
+            assertEquals(200 to "alice|dark", request(source, "/protected"))
         } finally {
             runtime.stopPanel()
         }
@@ -211,26 +254,28 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
     private fun runtime(): SyncRuntime {
         val sources = Injekt.get<SourceManager>()
         val extensionManager = Injekt.get<ExtensionManager>()
-        val contracts = SourceSessionCookieContracts(
-            listOf(
-                SourceSessionCookieContract(
-                    "b3-loopback-sid",
-                    1,
-                    PACKAGE,
-                    SIGNER,
-                    setOf(SOURCE_ID),
-                    ORIGIN,
-                    setOf(CookieKey("sid", "127.0.0.1", "/")),
-                ),
-            ),
+        val contract = SourceSessionCookieContract(
+            "b3-loopback-sid",
+            1,
+            PACKAGE,
+            SIGNER,
+            setOf(SOURCE_ID),
+            ORIGIN,
+            setOf(CookieKey("sid", "127.0.0.1", "/")),
         )
+        val preserveKeys = if (args.getString("b3HotAndroid") == "true") {
+            mapOf(contract to setOf(CookieKey("theme", "127.0.0.1", "/"), CookieKey("sid", "127.0.0.1", "/local")))
+        } else {
+            emptyMap()
+        }
         val port = AuthSourceSessionExchangePort(
             Injekt.get(),
             AndroidSourceSessionPlatformAdapter(
                 cookieJar = network.cookieJar,
                 sourceProvider = sources::getOnlineSources,
                 trustResolver = extensionManager::sourceSessionTrust,
-                contracts = contracts,
+                contracts = SourceSessionCookieContracts(listOf(contract)),
+                hotProfilePreserveKeys = preserveKeys,
             ),
         )
         return SyncRuntime(
@@ -273,6 +318,49 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
             if (source == null) delay(25)
         }
         requireNotNull(source)
+    }
+
+    private suspend fun installLoopbackSource(): HttpSource {
+        val file = File(requireNotNull(context.externalCacheDir), "fixtures.sourcesession.apk")
+        assertTrue("Signed loopback APK has not been staged", file.isFile)
+        val sources = Injekt.get<SourceManager>()
+        val extensions = Injekt.get<ExtensionManager>()
+        withTimeout(15_000) {
+            extensions.isInitialized.first { it }
+            sources.isInitialized.first { it }
+        }
+        Injekt.get<TrustExtension>().trust(PACKAGE, 1, SIGNER)
+        assertTrue(ExtensionLoader.installPrivateExtensionFile(context, file))
+        return awaitInstalledSource()
+    }
+
+    private suspend fun openAndReleaseSourceBrowser(url: String) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = instrumentation.startActivitySync(
+            WebViewActivity.newIntent(context, url, SOURCE_ID).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        fun containsLoadedWebView(view: View): Boolean = when (view) {
+            is WebView -> view.url == url && view.progress == 100
+            is ViewGroup -> (0 until view.childCount).any { containsLoadedWebView(view.getChildAt(it)) }
+            else -> false
+        }
+        try {
+            withTimeout(8_000) {
+                while (!withContext(Dispatchers.Main.immediate) {
+                        containsLoadedWebView(activity.window.decorView)
+                    }
+                ) {
+                    delay(25)
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+        }
+        withTimeout(8_000) {
+            while (!withContext(Dispatchers.Main.immediate) { activity.isDestroyed }) delay(25)
+            while (AndroidCookieWebViewReleases.hasPending) delay(25)
+        }
     }
 
     private suspend fun awaitCookieRecovery() = withTimeout(10_000) {

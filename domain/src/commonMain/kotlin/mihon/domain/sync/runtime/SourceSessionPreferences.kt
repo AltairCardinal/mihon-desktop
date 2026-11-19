@@ -42,6 +42,9 @@ class SourceSessionPreferences(private val store: PreferenceStore) {
 
     fun setSource(key: SourceKey, enabled: Boolean) = write(key(key), enabled)
 
+    /** Shares the policy lock with opt-out writes through the final native commit. */
+    fun <T> withCommittedPolicy(action: () -> T): T = synchronized(authority) { action() }
+
     private fun read(key: String): Flag = synchronized(authority) {
         if (authority.failure != null) throw SourceSessionPolicyStorageException()
         try {

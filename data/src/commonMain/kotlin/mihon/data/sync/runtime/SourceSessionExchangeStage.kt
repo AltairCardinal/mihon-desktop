@@ -95,12 +95,21 @@ interface SourceSessionExchangePort {
 
 class SourceSessionExchangeLease internal constructor(
     val stamp: SourceSessionPolicyStamp,
+    private val nativeCommit: ((SourceSessionAccountIdentity?, () -> Unit) -> Boolean)? = null,
     private val check: suspend (SourceSessionDirection, SourceSessionAccountIdentity?) -> Boolean,
 ) {
+    val allowsNativeCommit get() = nativeCommit != null
+
     suspend fun canTransfer(
         direction: SourceSessionDirection,
         existingAccount: SourceSessionAccountIdentity? = null,
     ): Boolean = check(direction, existingAccount)
+
+    internal suspend fun commitApply(existingAccount: SourceSessionAccountIdentity?, action: () -> Unit): Boolean {
+        val commit = nativeCommit ?: return false
+        if (!canTransfer(SourceSessionDirection.APPLY, existingAccount)) return false
+        return commit(existingAccount, action)
+    }
 
     override fun toString(): String = "SourceSessionExchangeLease(<redacted>)"
 }
@@ -119,6 +128,7 @@ class SourceSessionExchangeStage(
         material: SyncSpaceMaterial,
         exchangeContext: SourceSessionExchangeContext? = null,
         localOnly: Boolean = false,
+        nativeCommitUnderConnectionLock: Boolean = false,
         stillConnected: suspend () -> Boolean,
     ) {
         val owner = currentCoroutineContext().job
@@ -148,25 +158,15 @@ class SourceSessionExchangeStage(
                 val portable = portable(candidate) ?: continue
                 val admitted = candidate.copy(materials = candidate.materials.filter { it.id in portable.ids })
                 val active = AtomicBoolean(true)
-                val identity = scopeIdentity(candidate.scope)
-                val lease = SourceSessionExchangeLease(initial.stamp) { direction, existingAccount ->
-                    if (!active.get() || !owner.isActive) {
-                        false
-                    } else {
-                        // Last suspension precedes every admission snapshot, including the catalog.
-                        val connected = stillConnected()
-                        val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES }
-                            ?.filter { scopeIdentity(it.scope) == identity }?.singleOrNull()
-                        val checked = current?.let {
-                            evaluate(it, descriptor, { connected }, direction, existingAccount)
-                        }
-                        val valid =
-                            active.get() && owner.isActive && checked?.effective == true &&
-                                checked.stamp == initial.stamp
-                        if (!valid) active.set(false)
-                        valid
-                    }
-                }
+                val lease = createLease(
+                    descriptor,
+                    candidate,
+                    initial.stamp,
+                    stillConnected,
+                    owner,
+                    active,
+                    nativeCommitUnderConnectionLock,
+                )
                 try {
                     if (localOnly) {
                         if (lease.canTransfer(SourceSessionDirection.APPLY)) {
@@ -191,25 +191,62 @@ class SourceSessionExchangeStage(
         candidate: SourceSessionExchangeCandidate,
         stillConnected: suspend () -> Boolean,
         owner: kotlinx.coroutines.Job,
+        nativeCommitUnderConnectionLock: Boolean = false,
     ): SourceSessionExchangeLease? {
         val snapshot = catalog(descriptor) ?: return null
         if (snapshot.size > MAX_CANDIDATES) return null
         val initial = evaluate(candidate, descriptor, stillConnected)
         if (!initial.effective) return null
-        val active = AtomicBoolean(true)
+        return createLease(
+            descriptor,
+            candidate,
+            initial.stamp,
+            stillConnected,
+            owner,
+            AtomicBoolean(true),
+            nativeCommitUnderConnectionLock,
+        )
+    }
+
+    private fun createLease(
+        descriptor: SyncSpaceDescriptor,
+        candidate: SourceSessionExchangeCandidate,
+        stamp: SourceSessionPolicyStamp,
+        stillConnected: suspend () -> Boolean,
+        owner: kotlinx.coroutines.Job,
+        active: AtomicBoolean,
+        nativeCommitUnderConnectionLock: Boolean,
+    ): SourceSessionExchangeLease {
         val identity = scopeIdentity(candidate.scope)
-        return SourceSessionExchangeLease(initial.stamp) { direction, existingAccount ->
-            if (!active.get() || !owner.isActive) {
-                false
+
+        fun current(
+            connected: Boolean,
+            direction: SourceSessionDirection,
+            existingAccount: SourceSessionAccountIdentity?,
+        ): Boolean {
+            val candidateNow = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES }
+                ?.filter { scopeIdentity(it.scope) == identity }?.singleOrNull()
+            val decision = candidateNow?.let { evaluateSnapshot(it, descriptor, connected, direction, existingAccount) }
+            val valid = active.get() && owner.isActive && decision?.effective == true && decision.stamp == stamp
+            if (!valid) active.set(false)
+            return valid
+        }
+
+        val nativeCommit: ((SourceSessionAccountIdentity?, () -> Unit) -> Boolean)? =
+            if (nativeCommitUnderConnectionLock) {
+                { account, action ->
+                    preferences.withCommittedPolicy {
+                        if (!current(true, SourceSessionDirection.APPLY, account)) return@withCommittedPolicy false
+                        action()
+                        true
+                    }
+                }
             } else {
-                val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES }
-                    ?.filter { scopeIdentity(it.scope) == identity }?.singleOrNull()
-                val checked = current?.let { evaluate(it, descriptor, stillConnected, direction, existingAccount) }
-                val valid =
-                    active.get() && owner.isActive && checked?.effective == true && checked.stamp == initial.stamp
-                if (!valid) active.set(false)
-                valid
+                null
             }
+
+        return SourceSessionExchangeLease(stamp, nativeCommit) { direction, existingAccount ->
+            active.get() && owner.isActive && current(stillConnected(), direction, existingAccount)
         }
     }
 
@@ -236,6 +273,20 @@ class SourceSessionExchangeStage(
         stillConnected: suspend () -> Boolean,
         direction: SourceSessionDirection = SourceSessionDirection.PUBLISH,
         existingAccount: SourceSessionAccountIdentity? = null,
+    ): SourceSessionPolicyDecision = try {
+        evaluateSnapshot(candidate, descriptor, stillConnected(), direction, existingAccount)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        blocked(SourceSessionEffectiveState.REPAIR_REQUIRED)
+    }
+
+    private fun evaluateSnapshot(
+        candidate: SourceSessionExchangeCandidate,
+        descriptor: SyncSpaceDescriptor,
+        connected: Boolean,
+        direction: SourceSessionDirection,
+        existingAccount: SourceSessionAccountIdentity?,
     ): SourceSessionPolicyDecision {
         val scope = candidate.scope
         val base = SourceSessionPolicyInput(
@@ -261,7 +312,6 @@ class SourceSessionExchangeStage(
             return blocked(SourceSessionEffectiveState.INVALID_SCOPE)
         }
         return try {
-            val connected = stillConnected()
             val global = preferences.global()
             val flags = scope.sharingSources.associateWith { source ->
                 preferences.source(

@@ -134,6 +134,7 @@ internal class AndroidCookieImportEngine(
         cookies: List<SessionCookie>,
         expected: List<SessionCookie>,
         preserve: Set<CookieKey>,
+        authorizeCommit: suspend (operation: () -> AndroidCookieImportResult) -> AndroidCookieImportResult,
         canCommit: () -> Boolean,
     ): AndroidCookieImportResult = owned { caller ->
         val host = scope.allowedHosts.singleOrNull() ?: return@owned AndroidCookieImportResult.NeedsAdapter
@@ -204,16 +205,18 @@ internal class AndroidCookieImportEngine(
                 if (!activation.compareAndSet(recorded, staged)) return@owned AndroidCookieImportResult.StorageFailure
                 if (!write(keys, desired, manager)) return@owned AndroidCookieImportResult.NativeFailure
                 if (read(keys, current)?.toSet() != old.toSet()) return@owned AndroidCookieImportResult.Conflict
-                val result = gate.publishHot(
-                    host,
-                    AndroidCookieSessions.NamedBackend(activeRoute, manager),
-                    revision,
-                    canCommit = {
-                        caller.ensureActive()
-                        canCommit()
-                    },
-                    persist = { activation.compareAndSet(staged, next) },
-                )
+                val result = authorizeCommit {
+                    gate.publishHot(
+                        host,
+                        AndroidCookieSessions.NamedBackend(activeRoute, manager),
+                        revision,
+                        canCommit = {
+                            caller.ensureActive()
+                            canCommit()
+                        },
+                        persist = { activation.compareAndSet(staged, next) },
+                    )
+                }
                 if (result == AndroidCookieImportResult.Applied) {
                     runtimeRetirements += RuntimeRetirement(retirement, current)
                     hasRunnableRetirements = true

@@ -175,6 +175,13 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                                 "sourceSigner=$signer\nspace=${connection.spaceId}\n",
                         )
                         check(ready.renameTo(File(exchangeDir, "windows-ready.properties")))
+                        if (java.lang.Boolean.getBoolean("mihon.b3.hotAndroidOnly")) {
+                            awaitPeer(exchangeDir, "android-hot-applied")
+                            assertEquals(initialAuthWrites, authPathWrites())
+                            assertEquals(alice.recordId, remoteSession().recordId)
+                            assertEquals(200 to "alice|dark", get(source, site, "/protected"))
+                            return@runBlocking
+                        }
                         awaitPeer(exchangeDir, "android-bob-while-disabled")
                         assertEquals(initialAuthWrites, authPathWrites())
                         val booksOnly = runtime.coordinator.synchronize(SyncTrigger.MANUAL)

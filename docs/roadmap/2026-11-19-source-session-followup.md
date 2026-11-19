@@ -84,6 +84,8 @@ H1 运行中退役证据（2026-11-20）：`h1-activation-retire-live-red` 验�
 
 H1 命名仓冷回退证据（2026-11-20）：`h1-activation-named-cold-budget-red` 在两项不可核实预留占满容量、命名仓本身可读时，复现冷补丁返回 `NeedsAdapter`。`h1-named-cold-green-apks2` 的两份 APK 和定向格式通过。`h1-activation-named-cold-budget-green` 两进程验证现有命名仓受保护请求更新为 200，默认仓原账号、主题和同名 `/local` 保留，预留日志保持。`h1-activation-named-cold-crash-green` 在持久化完整命名路由身份后主动终止真实进程，第三进程恢复正确命名仓原账号并清除待恢复记录。`h1-activation-named-cold-legacy-regression` 重跑既有默认仓中断与恢复。三组均核对安装摘要、签名和设备退出。
 
+H1 正式交换热接收证据（2026-11-20）：`b3-e2e-h1-warm-red` 在同一真实 Windows Git 夹具已发布会话、Android 已通过受信签名 APK 使用网页和 HTTP 后，复现正常加入同步空间的结果仍为 `NEEDS_RESTART`。`h1-b3-warm-green-apks3` 的两份 APK、定向格式和 12 项运行时授权测试通过。`b3-e2e-h1-warm-green` 由一轮 Windows 及两轮 Android 进程验证正式加入在已使用网页和 HTTP 的 Android 进程内应用会话，受保护请求由 401 变为 200，主题、同名 `/local` 和书架项目保留，重复同步不增加远端会话写入。已声明本机保留键的唯一验收契约是签名回环源。`b3-e2e-h1-b3-cold-regression` 同版本复验原 B3 Windows 与 Android 五阶段。两组核对签名、安装摘要及设备退出。显式热应用、撤销及停用竞态仍待验证。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

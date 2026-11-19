@@ -68,6 +68,19 @@ sealed interface PlatformSessionApplyOutcome {
     data class Failed(val reason: String) : PlatformSessionApplyOutcome
 }
 
+class PlatformSessionApplyPermit internal constructor(
+    val expectedLocalGeneration: Long,
+    private val lease: SourceSessionExchangeLease,
+    private val existingAccount: SourceSessionAccountIdentity?,
+) {
+    suspend fun stillAllowed() = lease.canTransfer(SourceSessionDirection.APPLY, existingAccount)
+
+    suspend fun <T : Any> commitIfCurrent(action: () -> T): T? {
+        var result: T? = null
+        return if (lease.commitApply(existingAccount) { result = action() }) result else null
+    }
+}
+
 interface SourceSessionPlatformAdapter {
     val supportsHotApply: Boolean
 
@@ -91,6 +104,15 @@ interface SourceSessionPlatformAdapter {
         clearScope: Boolean,
         extraMaterials: List<AuthMaterialItem> = emptyList(),
     ): PlatformSessionApplyOutcome
+
+    suspend fun applyAuthorized(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        expectedPreimage: List<SessionCookie>,
+        clearScope: Boolean,
+        extraMaterials: List<AuthMaterialItem>,
+        permit: PlatformSessionApplyPermit,
+    ): PlatformSessionApplyOutcome = apply(candidate, cookies, expectedPreimage, clearScope, extraMaterials)
 }
 
 enum class AuthScopeDeliveryState {
@@ -1126,6 +1148,7 @@ class AuthSourceSessionExchangePort(
             resolvedKeepingHeadId = null,
             lease = lease,
             existingAccountForLease = existingAccountForLease,
+            expectedLocalGeneration = localCapture.localOperationGeneration,
         )
         return true
     }
@@ -1139,6 +1162,7 @@ class AuthSourceSessionExchangePort(
         resolvedKeepingHeadId: String?,
         lease: SourceSessionExchangeLease? = null,
         existingAccountForLease: SourceSessionAccountIdentity? = null,
+        expectedLocalGeneration: Long? = null,
     ): PlatformSessionApplyOutcome {
         if (!canUseCandidate(candidate) || record.scopeId != platformAdapter.canonicalScopeKey(candidate) ||
             record.adapterId != candidate.scope.adapter.id || record.adapterVersion != candidate.scope.adapter.version
@@ -1167,13 +1191,13 @@ class AuthSourceSessionExchangePort(
         if (lease != null && !lease.canTransfer(SourceSessionDirection.APPLY, existingAccountForLease)) {
             return PlatformSessionApplyOutcome.LocalNewerOrConflict
         }
-        val outcome = platformAdapter.apply(
-            candidate = candidate,
-            cookies = cookies,
-            expectedPreimage = expectedPreimage,
-            clearScope = record.kind == AuthRecordKind.REVOKE,
-            extraMaterials = extraMaterials,
-        )
+        val clearScope = record.kind == AuthRecordKind.REVOKE
+        val outcome = if (lease?.allowsNativeCommit == true && expectedLocalGeneration != null) {
+            val permit = PlatformSessionApplyPermit(expectedLocalGeneration, lease, existingAccountForLease)
+            platformAdapter.applyAuthorized(candidate, cookies, expectedPreimage, clearScope, extraMaterials, permit)
+        } else {
+            platformAdapter.apply(candidate, cookies, expectedPreimage, clearScope, extraMaterials)
+        }
 
         when (outcome) {
             is PlatformSessionApplyOutcome.Applied -> {

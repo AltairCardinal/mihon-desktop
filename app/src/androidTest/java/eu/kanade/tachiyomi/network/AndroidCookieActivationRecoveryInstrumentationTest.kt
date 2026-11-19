@@ -381,7 +381,7 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         listOf(old.copy(value = "named-session")),
         listOf(old),
         setOf(UNMANAGED, THEME_KEY),
-        canCommit,
+        canCommit = canCommit,
     )
 
     @Test

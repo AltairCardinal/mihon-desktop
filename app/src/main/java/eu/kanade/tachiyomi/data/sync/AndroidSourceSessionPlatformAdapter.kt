@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.network.AndroidCookieExportResult
 import eu.kanade.tachiyomi.network.AndroidCookieImportResult
 import eu.kanade.tachiyomi.network.AndroidCookieJar
 import eu.kanade.tachiyomi.network.AndroidCookieSessions
+import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -13,6 +14,7 @@ import mihon.data.sync.runtime.SourceSessionExchangeCandidate
 import mihon.data.sync.session.DeclaredCookieSessionCatalog
 import mihon.data.sync.session.InstalledCookieSessionSource
 import mihon.data.sync.session.PlatformSessionApplyOutcome
+import mihon.data.sync.session.PlatformSessionApplyPermit
 import mihon.data.sync.session.PlatformSessionCapture
 import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.domain.sync.session.AuthMaterialItem
@@ -27,7 +29,7 @@ import mihon.domain.sync.session.SourceSessionSourceTrust
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
-/** Declared-key projection over the native authority, retaining the existing cold-import boundary. */
+/** Declared-key projection over the native authority. Hot imports require a host-owned local preservation policy. */
 class AndroidSourceSessionPlatformAdapter(
     private val cookieJar: AndroidCookieJar,
     private val sourceProvider: () -> List<HttpSource>,
@@ -37,10 +39,20 @@ class AndroidSourceSessionPlatformAdapter(
     contracts: SourceSessionCookieContracts = SourceSessionCookieContracts(),
     private val registrationRevision: () -> String = { "" },
     private val logoutContracts: SourceSessionLogoutContracts = SourceSessionLogoutContracts(),
+    hotProfilePreserveKeys: Map<SourceSessionCookieContract, Set<CookieKey>> = emptyMap(),
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
     private val logout = AndroidSourceLogoutCoordinator(this, clock)
-    override val supportsHotApply = false
+    private val localPreserveKeys = hotProfilePreserveKeys.mapValues { it.value.toSet() }
+    override val supportsHotApply get() = localPreserveKeys.isNotEmpty()
+
+    init {
+        localPreserveKeys.forEach { (contract, keys) ->
+            require((keys + contract.cookieKeys).size <= 16)
+            require(keys.all { it.canonicalDomain == contract.host && it.partitionKey == null })
+            require(keys.none { it in contract.cookieKeys })
+        }
+    }
 
     fun logoutContract(candidate: SourceSessionExchangeCandidate) = authorized(candidate)?.let(logoutContracts::find)
 
@@ -124,6 +136,38 @@ class AndroidSourceSessionPlatformAdapter(
         expectedPreimage: List<SessionCookie>,
         clearScope: Boolean,
         extraMaterials: List<AuthMaterialItem>,
+    ): PlatformSessionApplyOutcome = applyCookies(
+        candidate,
+        cookies,
+        expectedPreimage,
+        clearScope,
+        extraMaterials,
+        null,
+    )
+
+    override suspend fun applyAuthorized(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        expectedPreimage: List<SessionCookie>,
+        clearScope: Boolean,
+        extraMaterials: List<AuthMaterialItem>,
+        permit: PlatformSessionApplyPermit,
+    ): PlatformSessionApplyOutcome = applyCookies(
+        candidate,
+        cookies,
+        expectedPreimage,
+        clearScope,
+        extraMaterials,
+        permit,
+    )
+
+    private suspend fun applyCookies(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        expectedPreimage: List<SessionCookie>,
+        clearScope: Boolean,
+        extraMaterials: List<AuthMaterialItem>,
+        permit: PlatformSessionApplyPermit?,
     ): PlatformSessionApplyOutcome {
         val contract = authorized(candidate) ?: return PlatformSessionApplyOutcome.NeedsAdapter
         if (extraMaterials.isNotEmpty() || expectedPreimage.any { it.key !in contract.cookieKeys }) {
@@ -146,16 +190,17 @@ class AndroidSourceSessionPlatformAdapter(
         }
         val deletes = contract.cookieKeys - target.map { it.key }.toSet()
         if (authorized(candidate) == null) return PlatformSessionApplyOutcome.NeedsAdapter
-        return when (
-            val result = AndroidCookieSessions.applyPatch(
-                scope = CookieScope("host:${contract.host}", setOf(contract.host)),
-                cookies = target,
-                deletes = deletes,
-                expected = expectedPreimage,
-            )
-        ) {
+        val scope = CookieScope("host:${contract.host}", setOf(contract.host))
+        val cold = AndroidCookieSessions.applyPatch(scope, target, deletes, expectedPreimage)
+        val preserve = localPreserveKeys[contract]
+        val hot = if (!clearScope && permit != null && preserve != null && cold in HOT_FALLBACK_RESULTS) {
+            applyHot(candidate, contract, scope, target, expectedPreimage, preserve, permit)
+        } else {
+            null
+        }
+        return when (val result = hot ?: cold) {
             AndroidCookieImportResult.Applied -> PlatformSessionApplyOutcome.Applied(
-                "android-cold-${UUID.randomUUID()}",
+                "android-${if (hot != null) "hot" else "cold"}-${UUID.randomUUID()}",
                 AndroidCookieChanges.hostOperationGeneration(contract.host) ?: 0L,
             )
             AndroidCookieImportResult.NeedsRestart -> PlatformSessionApplyOutcome.NeedsRestart
@@ -171,12 +216,47 @@ class AndroidSourceSessionPlatformAdapter(
         }
     }
 
+    private suspend fun applyHot(
+        candidate: SourceSessionExchangeCandidate,
+        contract: SourceSessionCookieContract,
+        scope: CookieScope,
+        target: List<SessionCookie>,
+        expected: List<SessionCookie>,
+        preserve: Set<CookieKey>,
+        permit: PlatformSessionApplyPermit,
+    ): AndroidCookieImportResult {
+        if (!permit.stillAllowed()) return AndroidCookieImportResult.Conflict
+        fun localStillCurrent(): Boolean = authorized(candidate) === contract &&
+            AndroidCookieChanges.hostOperationGeneration(contract.host) == permit.expectedLocalGeneration
+
+        val result = AndroidCookieSessions.activatePreparedProfile(
+            scope,
+            target,
+            expected,
+            preserve,
+            authorizeCommit = { commit -> permit.commitIfCurrent(commit) ?: AndroidCookieImportResult.Conflict },
+            canCommit = ::localStillCurrent,
+        )
+        if (result != AndroidCookieImportResult.NeedsRestart) return result
+        if (!permit.stillAllowed() || !localStillCurrent()) return AndroidCookieImportResult.Conflict
+        return when (val prepared = AndroidCookieSessions.prepareHotProfile(scope)) {
+            AndroidCookieImportResult.BudgetExceeded -> AndroidCookieImportResult.NeedsRestart
+            else -> prepared
+        }
+    }
+
     private fun authorized(candidate: SourceSessionExchangeCandidate): SourceSessionCookieContract? =
         catalog.authorize(candidate, candidates("", 0))
 
     companion object {
         val ADAPTER_IDENTITY = SourceSessionCookieContract.ADAPTER_IDENTITY
         const val BUILTIN_SIGNER_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+        private val HOT_FALLBACK_RESULTS = setOf(
+            AndroidCookieImportResult.NeedsRestart,
+            AndroidCookieImportResult.Busy,
+            AndroidCookieImportResult.NeedsAdapter,
+        )
 
         fun defaultTrustResolver(
             packageLookup: (Long) -> String?,

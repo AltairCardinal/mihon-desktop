@@ -1403,6 +1403,7 @@ class SyncRuntime(
             )
             sourceSessions.run(
                 material = material,
+                nativeCommitUnderConnectionLock = true,
                 exchangeContext = SourceSessionExchangeContext(
                     repository = connection.repository,
                     actorId = actor.actor_id,
