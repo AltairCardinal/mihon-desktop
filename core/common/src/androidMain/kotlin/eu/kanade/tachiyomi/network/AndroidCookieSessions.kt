@@ -515,6 +515,7 @@ object AndroidCookieSessions {
             val done = CountDownLatch(cookies.size)
             val remaining = java.util.concurrent.atomic.AtomicInteger(cookies.size)
             val deleted = java.util.concurrent.ConcurrentHashMap.newKeySet<CookieKey>()
+            val changed = java.util.concurrent.ConcurrentHashMap.newKeySet<CookieKey>()
             val watches = AndroidCookieChanges.declarations(url.host)
             fun finish() {
                 if (remaining.decrementAndGet() != 0 || change == null) return
@@ -531,17 +532,20 @@ object AndroidCookieSessions {
                 } else {
                     emptySet()
                 }
-                AndroidCookieChanges.complete(change, verified)
+                AndroidCookieChanges.complete(change, verified, changed)
             }
             cookies.forEach { nativeStart() }
             val write = Runnable {
                 cookies.forEach { cookie ->
                     try {
                         manager.setCookie(url.toString(), cookie.toString()) { accepted ->
-                            if (accepted && cookie.persistent && cookie.hostOnly && cookie.domain == url.host &&
-                                cookie.expiresAt <= System.currentTimeMillis()
-                            ) {
-                                deleted.add(CookieKey(cookie.name, cookie.domain, cookie.path))
+                            if (accepted && cookie.persistent && cookie.hostOnly && cookie.domain == url.host) {
+                                val key = CookieKey(cookie.name, cookie.domain, cookie.path)
+                                if (cookie.expiresAt <= System.currentTimeMillis()) {
+                                    deleted.add(key)
+                                } else if (change != null && AndroidCookieChanges.localChanges.watches(key)) {
+                                    changed.add(key)
+                                }
                             }
                             try {
                                 finish()

@@ -276,6 +276,17 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                                 "android-hot-applied"
                             }
                             awaitPeer(exchangeDir, signal)
+                            if (System.getenv("MIHON_H2_DIRTY_ANDROID") == "true" &&
+                                System.getenv("MIHON_H2_STALE_BROWSER") != "true"
+                            ) {
+                                val bob = remoteSession()
+                                assertTrue(bob.actorId != alice.actorId)
+                                assertTrue(
+                                    bob.materials.single().value == "session-bob",
+                                    "Android Worker must publish Bob",
+                                )
+                                return@runBlocking
+                            }
                             assertEquals(initialAuthWrites, authPathWrites())
                             assertEquals(alice.recordId, remoteSession().recordId)
                             assertEquals(200 to "alice|dark", get(source, site, "/protected"))

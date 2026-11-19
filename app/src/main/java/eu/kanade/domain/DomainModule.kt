@@ -158,6 +158,7 @@ class DomainModule : InjektModule {
                 cookieJar = get<NetworkHelper>().cookieJar,
                 sourceProvider = { sources.getOnlineSources() },
                 trustResolver = extensions::sourceSessionTrust,
+                registrationRevision = extensions::sourceSessionCatalogRevision,
                 contracts = get(),
                 logoutContracts = get(),
             )

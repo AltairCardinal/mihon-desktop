@@ -150,6 +150,8 @@ class ExtensionManager internal constructor(
     val untrustedExtensionsFlow = untrustedExtensionMapFlow.mapValues()
 
     private val installationStateLock = Any()
+
+    @Volatile private var sourceSessionCatalogGeneration = 0L
     private val loadTokens = mutableMapOf<String, Any>()
     private val sourceSessionBlockedLoads = mutableSetOf<String>()
     private val loadRetryTokens = mutableMapOf<String, Any>()
@@ -202,6 +204,8 @@ class ExtensionManager internal constructor(
             "${extension.versionName}+${extension.versionCode}"
         }
     }
+
+    fun sourceSessionCatalogRevision(): String = sourceSessionCatalogGeneration.toString()
 
     /** Bind disclosure to the trusted load that created this exact Source, including broadcast gaps. */
     fun sourceSessionTrust(
@@ -323,6 +327,7 @@ class ExtensionManager internal constructor(
                 val replayedEvents = pendingInstallationEvents.isNotEmpty()
                 pendingInstallationEvents.clear()
                 installedExtensionMapFlow.value = installedExtensions
+                sourceSessionCatalogGeneration++
                 untrustedExtensionMapFlow.value = untrustedExtensions
                 mutableLoadFailures.value = loadFailures
                 (installedExtensions.keys + untrustedExtensions.keys + loadFailures.keys).forEach {
@@ -343,6 +348,7 @@ class ExtensionManager internal constructor(
                     untrustedExtensionMapFlow.update(event::applyToUntrusted)
                     mutableLoadFailures.update(event::applyToFailures)
                     sourceSessionBlockedLoads.remove(event.packageName)
+                    sourceSessionCatalogGeneration++
                 }
                 pendingInstallationEvents.clear()
                 installationEventsLive = true
@@ -415,6 +421,7 @@ class ExtensionManager internal constructor(
         synchronized(installationStateLock) {
             if (installedExtensionMapFlow.value[owner.pkgName] !== owner) return null
             installedExtensionMapFlow.update { it - owner.pkgName }
+            sourceSessionCatalogGeneration++
             mutableLoadFailures.update { it + (owner.pkgName to failure) }
             // This is feedback about an existing runtime, not a new package load attempt.
             // Never invalidate an in-flight replacement's owner token.
@@ -427,6 +434,7 @@ class ExtensionManager internal constructor(
         // Callers hold installationStateLock. A superseded retry may still finish, but owns no UI state.
         loadTokens[pkgName] = owner
         sourceSessionBlockedLoads.add(pkgName)
+        sourceSessionCatalogGeneration++
         loadRetryTokens.remove(pkgName)
         mutableLoadRetries.update { it - pkgName }
     }
@@ -1002,6 +1010,7 @@ class ExtensionManager internal constructor(
                 untrustedExtensionMapFlow.update(event::applyToUntrusted)
                 mutableLoadFailures.update(event::applyToFailures)
                 sourceSessionBlockedLoads.remove(event.packageName)
+                sourceSessionCatalogGeneration++
                 true
             }
         }

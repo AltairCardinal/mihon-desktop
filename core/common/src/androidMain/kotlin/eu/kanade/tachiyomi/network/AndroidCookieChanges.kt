@@ -75,6 +75,7 @@ class AndroidCookieMutation internal constructor(
     internal val host: String?,
     internal val origin: AndroidCookieChangeOrigin,
     internal val target: AndroidCookieScopeTarget = AndroidCookieScopeTarget.forHost(host),
+    internal val localAuthorization: LocalCookieChanges.Authorization? = null,
 )
 class AndroidCookieVisit internal constructor(internal val identity: String)
 enum class AndroidCookieChangeOrigin { JarWrite, WebViewReturn, HostClear, WebViewOpened, AccountChanged }
@@ -103,6 +104,8 @@ sealed interface AndroidCookieObservation {
 
 /** Local-operation observations only; native CookieManager remains the only Cookie value authority. */
 object AndroidCookieChanges {
+    val localChanges = LocalCookieChanges()
+
     private class Slot(val watch: AndroidCookieWatch, var operation: Long) {
         val events = ArrayDeque<AndroidCookieChangeEvent>()
         var dropped = 0L
@@ -116,6 +119,7 @@ object AndroidCookieChanges {
     private class VisitState(
         val hosts: MutableSet<String>,
         private val profile: AndroidCookieSessions.BrowserProfile?,
+        val localAuthorization: LocalCookieChanges.Authorization,
     ) {
         fun isCurrent() = profile?.isCurrent() != false
     }
@@ -308,7 +312,8 @@ object AndroidCookieChanges {
             unsupported = true
             pending.values.forEach { it.superseded = true }
         }
-        val op = AndroidCookieMutation(++operation, host, origin, target)
+        val authorization = if (origin == AndroidCookieChangeOrigin.JarWrite) localChanges.authorization() else null
+        val op = AndroidCookieMutation(++operation, host, origin, target, authorization)
         pending.values.forEach { entry ->
             if (unsupported || entry.op.target.intersects(target)) {
                 entry.superseded = true
@@ -335,8 +340,12 @@ object AndroidCookieChanges {
         op
     }
 
-    internal fun complete(op: AndroidCookieMutation, deleted: Set<String> = emptySet()) = synchronized(lock) {
-        if (pending.remove(op.id) == null) return@synchronized
+    internal fun complete(
+        op: AndroidCookieMutation,
+        deleted: Set<String> = emptySet(),
+        changedKeys: Set<CookieKey> = emptySet(),
+    ) = synchronized(lock) {
+        val entry = pending.remove(op.id) ?: return@synchronized
         slots.values.filter { op.target.matchesHost(it.watch.url.host) }.forEach { slot ->
             if (slot.operation == op.id &&
                 slot.watch.identity in deleted
@@ -353,6 +362,9 @@ object AndroidCookieChanges {
                 ),
             )
             if (slot.events.size > 64) slot.dropped = slot.events.removeFirst().sequence
+        }
+        if (!unsupported && !entry.superseded && op.localAuthorization != null) {
+            localChanges.record(changedKeys, authorization = op.localAuthorization)
         }
     }
 
@@ -422,7 +434,8 @@ object AndroidCookieChanges {
         profile: AndroidCookieSessions.BrowserProfile?,
     ): AndroidCookieVisit = synchronized(lock) {
         val visit = AndroidCookieVisit(UUID.randomUUID().toString())
-        val state = VisitState(url?.let { linkedSetOf(it.host) } ?: linkedSetOf(), profile)
+        val hosts = url?.host?.let { linkedSetOf(it) } ?: linkedSetOf()
+        val state = VisitState(hosts, profile, localChanges.authorization())
         if (visits.size >=
             64
         ) {
@@ -450,6 +463,7 @@ object AndroidCookieChanges {
         visits.remove(visit.identity)?.takeIf(VisitState::isCurrent)?.let {
             val op = start(AndroidCookieScopeTarget.Global, AndroidCookieChangeOrigin.WebViewReturn, limited = true)
             complete(op)
+            if (!unsupported) localChanges.record(browserHosts = it.hosts, authorization = it.localAuthorization)
         }
     }
 

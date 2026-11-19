@@ -38,6 +38,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -83,7 +84,9 @@ import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.registry.default.DefaultRegistrar
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE, application = Application::class)
@@ -438,6 +441,61 @@ class AndroidSyncRuntimeWiringTest {
     }
 
     @Test
+    fun `a running recovery worker can schedule its network retry before returning`() = runBlocking {
+        val startup = CompletableDeferred<Unit>()
+        val startupDeadlineChecked = CompletableDeferred<Unit>()
+        val returnedFromExchange = CompletableDeferred<Unit>()
+        val releaseWorker = CompletableDeferred<Unit>()
+        val armed = AtomicBoolean()
+        val deadline = AtomicLong()
+        val runtime = runtime {
+            deadline.set(15_000L)
+            SyncRunResult(SyncRunStatus.FAILED, problem = SyncRunProblem.NETWORK)
+        }
+        runtime.preferences.startup.set(false)
+        coEvery { runtime.scheduledRecoveryDelayMillis() } answers {
+            if (armed.get()) {
+                deadline.get()
+            } else {
+                startupDeadlineChecked.complete(Unit)
+                null
+            }
+        }
+        coEvery { runtime.resumeIfNeeded() } coAnswers {
+            if (!armed.get()) {
+                startup.complete(Unit)
+                false
+            } else {
+                runtime.coordinator.synchronize(SyncTrigger.RECOVERY)
+                returnedFromExchange.complete(Unit)
+                releaseWorker.await()
+                true
+            }
+        }
+        AndroidSyncScheduler(context, runtime).start(scope)
+        withTimeout(5_000) { startup.await() }
+        withTimeout(5_000) { startupDeadlineChecked.await() }
+        armed.set(true)
+        val request = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setInputData(workDataOf(SyncWorker.RECOVERY_KEY to true)).build()
+        manager.enqueueUniqueWork(AndroidSyncScheduler.RECOVERY_WORK_NAME, ExistingWorkPolicy.KEEP, request)
+            .result.get(5, TimeUnit.SECONDS)
+        try {
+            withTimeout(5_000) { returnedFromExchange.await() }
+            assertEquals(WorkInfo.State.RUNNING, manager.getWorkInfoById(request.id).get()?.state)
+            withTimeout(5_000) {
+                while (manager.getWorkInfosForUniqueWork(AndroidSyncScheduler.RECOVERY_WORK_NAME).get()
+                        .none { it.id != request.id && it.state == WorkInfo.State.BLOCKED }
+                ) {
+                    delay(25)
+                }
+            }
+        } finally {
+            releaseWorker.complete(Unit)
+        }
+    }
+
+    @Test
     fun `stopping the production worker cancels the coordinator exchange`() = runBlocking {
         val entered = CompletableDeferred<SyncTrigger>()
         val cancelled = CompletableDeferred<Unit>()
@@ -468,6 +526,8 @@ class AndroidSyncRuntimeWiringTest {
         return mockk<SyncRuntime> {
             every { this@mockk.coordinator } returns coordinator
             every { this@mockk.preferences } returns prefs
+            every { this@mockk.sourceSessionWake } returns MutableStateFlow(0L)
+            coEvery { this@mockk.observeLocalSourceChanges() } returns Unit
             coEvery { this@mockk.scheduledRecoveryDelayMillis() } returns null
             coEvery { this@mockk.resumeIfNeeded() } returns false
         }.also { Injekt.addSingleton(it) }

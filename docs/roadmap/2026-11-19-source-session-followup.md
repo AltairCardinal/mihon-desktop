@@ -106,6 +106,10 @@ H2 调度恢复证据（2026-11-20）：`h2-auth-scheduled-red` 复现有授权�
 
 H2 Windows 本机变更证据（2026-11-20）：`h2-dirty-windows-red` 复现签名图源通过受管 HTTP 登入后没有自动发布。`h2-dirty-windows-green2` 验证连写同一范围只发布一条会话与索引，相邻 Cookie 产生零 Git 请求，停用保留本机账号且待执行唤醒产生零 Git 请求。`h2-dirty-snapshot-red` 和 `h2-dirty-snapshot-green` 复现并修复首次 Git 快照返回 500 时本机变化丢失，按退避自动恢复同一阶段。`h2-dirty-auth-epoch-red` 在连接繁忙时切换停用并重开，复现旧事件取得新权限并多写一条会话。`h2-dirty-auth-epoch-green` 证明旧事件不再写入，同时本机更新的账号保持。`h2-dirty-windows-focused` 的 HTTP Cookie、双向交换、连接切换及 Windows 调度行为共 45 项通过，`h2-dirty-auth-epoch-format` 定向复验授权竞态和格式通过。
 
+H2 Android 本机变更证据（2026-11-20）：`b3-e2e-h2-dirty-android-red` 实际 HTTP 登入 Bob 并得到保护请求 200，未唤醒恢复。`b3-e2e-h2-dirty-android-worker2` 证明受管写入自动入队，经隔离宿主唤醒对应 WorkManager 系统任务后，真实 Worker 发布 Bob，Windows 验证同一 Git 仓库的新记录。`b3-e2e-h2-dirty-android-browser-red` 实际网页写入 Bob，关闭网页无本机信号。`b3-e2e-h2-dirty-android-browser-foreground` 证明归还网页自动入队，生产前台恢复入口消费并发布。`b3-e2e-h2-dirty-android-stale-browser-red` 和同名 `green` 复现并修复网页打开期间关闭再重开授权会导致旧网页触发新唤醒，修复后本机账号仍为 Bob，远端保留原记录。`h2-android-worker-successor-red` 复现运行中的恢复 Worker 发出网络失败后无法追加后继。`h2-dirty-android-stale-browser-green-apks2` 验证后继进入 WorkManager 等待队列、13 项定向及格式通过。隔离模拟器 Wi‑Fi 未被系统标为已验证网络，设备自然联网后的 Worker 唤醒仍待补验。
+
+同一候选的 `b3-e2e-h2-dirty-android-browser-final` 与 `b3-e2e-h2-dirty-android-http-final` 复验正向网页返回和受管 HTTP。两组均核对 APK 安装摘要、签名及模拟器与专属 ADB 退出；Windows 同仓核实 Android 发布的会话。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

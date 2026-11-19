@@ -42,9 +42,15 @@ class AndroidSourceSessionPlatformAdapter(
     hotProfilePreserveKeys: Map<SourceSessionCookieContract, Set<CookieKey>> = emptyMap(),
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
+    private val observedKeys = contracts.observedKeysByScope()
     private val logout = AndroidSourceLogoutCoordinator(this, clock)
     private val localPreserveKeys = hotProfilePreserveKeys.mapValues { it.value.toSet() }
     override val supportsHotApply get() = localPreserveKeys.isNotEmpty()
+
+    override fun localCookieChanges(authorizationVersion: () -> String) =
+        AndroidCookieChanges.localChanges.revisions(observedKeys, authorizationVersion)
+
+    override fun localCookieCatalogVersion(): String = registrationRevision()
 
     init {
         localPreserveKeys.forEach { (contract, keys) ->

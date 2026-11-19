@@ -7,16 +7,21 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.domain.sync.runtime.SyncPreferences
 import mihon.domain.sync.runtime.SyncRunProblem
@@ -33,12 +38,24 @@ class AndroidSyncScheduler(
 ) {
     private var running: Job? = null
     private var foregroundRecovery: Job? = null
+    private val recoveryQueue = Mutex()
 
     @Synchronized
     fun start(scope: CoroutineScope): Job {
         running?.takeIf { it.isActive }?.let { return it }
         val initialCompletion = runtime.coordinator.activity.value.completion
         return scope.launch(Dispatchers.IO) {
+            launch { runtime.observeLocalSourceChanges() }
+            launch {
+                val wake = runtime.sourceSessionWake
+                var observed = 0L
+                wake.collect { revision ->
+                    if (revision == observed) return@collect
+                    delay(750L)
+                    observed = wake.value
+                    runtime.scheduledRecoveryDelayMillis()?.let { enqueueRecovery(it) }
+                }
+            }
             launch {
                 try {
                     sourceReadiness().first { it }
@@ -57,7 +74,7 @@ class AndroidSyncScheduler(
                     if (activity.completedTrigger != SyncTrigger.RECOVERY ||
                         activity.result?.problem == SyncRunProblem.NETWORK
                     ) {
-                        runtime.scheduledRecoveryDelayMillis()?.let(::enqueueRecovery)
+                        runtime.scheduledRecoveryDelayMillis()?.let { enqueueRecovery(it) }
                     }
                 }
             }
@@ -85,7 +102,7 @@ class AndroidSyncScheduler(
                 if (!resumed && runtime.preferences.startup.get()) {
                     runtime.coordinator.synchronize(SyncTrigger.STARTUP)
                 }
-                runtime.scheduledRecoveryDelayMillis()?.let(::enqueueRecovery)
+                runtime.scheduledRecoveryDelayMillis()?.let { enqueueRecovery(it) }
             }
         }.also { running = it }
     }
@@ -99,16 +116,24 @@ class AndroidSyncScheduler(
         }.also { foregroundRecovery = it }
     }
 
-    private fun enqueueRecovery(delayMillis: Long) {
-        WorkManager.getInstance(context).enqueueUniqueWork(
+    private suspend fun enqueueRecovery(delayMillis: Long): Unit = recoveryQueue.withLock {
+        val manager = WorkManager.getInstance(context)
+        val work = manager.getWorkInfosForUniqueWorkFlow(RECOVERY_WORK_NAME).first()
+        if (work.any { it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }) return@withLock
+        val policy = if (work.any { it.state == WorkInfo.State.RUNNING }) {
+            ExistingWorkPolicy.APPEND_OR_REPLACE
+        } else {
+            ExistingWorkPolicy.KEEP
+        }
+        manager.enqueueUniqueWork(
             RECOVERY_WORK_NAME,
-            ExistingWorkPolicy.KEEP,
+            policy,
             OneTimeWorkRequestBuilder<SyncWorker>()
                 .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
                 .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
                 .setInputData(androidx.work.workDataOf(SyncWorker.RECOVERY_KEY to true))
                 .build(),
-        )
+        ).await()
     }
 
     private fun schedule(minutes: Int, deadline: Long) {

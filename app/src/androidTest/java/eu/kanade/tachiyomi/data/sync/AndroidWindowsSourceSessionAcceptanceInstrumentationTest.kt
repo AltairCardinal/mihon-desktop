@@ -1,9 +1,12 @@
 package eu.kanade.tachiyomi.data.sync
 
+import android.app.job.JobScheduler
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.view.View
 import android.view.ViewGroup
@@ -11,6 +14,8 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.ProfileStore
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
@@ -33,6 +38,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
@@ -67,8 +73,11 @@ import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.InjektRegistrar
+import uy.kohesive.injekt.api.InjektScope
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.lang.reflect.Type
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -176,9 +185,123 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
             val repeated = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
             assertEquals(repeated.toString(), SyncRunStatus.SUCCESS, repeated.status)
             assertEquals(200 to "alice|dark", request(source, "/protected"))
+            if (args.getString("b3DirtyAndroid") == "true") publishAndroidEditThroughWorker(runtime, source)
         } finally {
             runtime.stopPanel()
         }
+    }
+
+    private suspend fun publishAndroidEditThroughWorker(runtime: SyncRuntime, source: HttpSource) {
+        val previous = Injekt
+        val sources = previous.get<SourceManager>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        // Other platform lookups keep the production application graph. The real Worker uses this peer's local Git.
+        Injekt = InjektScope(object : InjektRegistrar by previous.registrar {
+            @Suppress("UNCHECKED_CAST")
+            override fun <R : Any> getInstance(forType: Type): R = if (forType == SyncRuntime::class.java) {
+                runtime as R
+            } else {
+                previous.getInstance(forType)
+            }
+        })
+        try {
+            assertTrue(Injekt.get<SyncRuntime>() === runtime)
+            val scheduler = AndroidSyncScheduler(context, runtime) { sources.isInitialized }
+            val manager = WorkManager.getInstance(context)
+            scheduler.start(scope)
+            delay(1_000)
+            val before = runtime.coordinator.activity.value.completion
+            val priorWake = runtime.sourceSessionWake.value
+            val browserReturn = args.getString("b3DirtyBrowser") == "true"
+            val staleBrowser = args.getString("b3StaleBrowser") == "true"
+            if (browserReturn) {
+                openAndReleaseSourceBrowser("$site/browser/login/bob") {
+                    if (staleBrowser) {
+                        runtime.preferences.sourceSessions.setGlobal(false)
+                        runtime.preferences.sourceSessions.setGlobal(true)
+                    }
+                }
+            } else {
+                assertEquals(204, request(source, "/login/bob").first)
+            }
+            assertEquals(200 to "bob|dark", request(source, "/protected"))
+            if (staleBrowser) {
+                delay(1_500)
+                assertEquals(
+                    "An older page must not get a new authorization",
+                    priorWake,
+                    runtime.sourceSessionWake.value,
+                )
+                return
+            }
+            assertTrue(
+                "The local session edit did not reach SyncRuntime",
+                withTimeoutOrNull(5_000) { runtime.sourceSessionWake.first { it > priorWake } } != null,
+            )
+            if (browserReturn) {
+                val queued = pendingRecovery(manager)
+                assertEquals(WorkInfo.State.ENQUEUED, queued.state)
+                assertEquals(0, queued.runAttemptCount)
+                assertEquals(before, runtime.coordinator.activity.value.completion)
+                scheduler.resumeIfNeeded(scope).join()
+            } else {
+                runEnqueuedRecoveryJob(manager)
+            }
+            val outcome = withTimeoutOrNull(15_000) {
+                runtime.coordinator.activity.first {
+                    it.completion > before && it.completedTrigger == SyncTrigger.RECOVERY
+                }
+            }
+            if (outcome == null) {
+                val states = manager.getWorkInfosForUniqueWorkFlow(AndroidSyncScheduler.RECOVERY_WORK_NAME)
+                    .first().map { it.state to it.runAttemptCount }
+                error("Recovery worker did not complete: states=$states due=${runtime.scheduledRecoveryDelayMillis()}")
+            }
+            assertEquals(SyncRunStatus.SUCCESS, outcome.result?.status)
+            assertEquals(
+                AuthScopeDeliveryState.READY,
+                runtime.authSourceSessionPort?.scopeStates?.value?.get(SOURCE_ID)?.deliveryState,
+            )
+        } finally {
+            scope.cancel()
+            WorkManager.getInstance(context).cancelUniqueWork(AndroidSyncScheduler.RECOVERY_WORK_NAME)
+            Injekt = previous
+        }
+    }
+
+    private suspend fun pendingRecovery(manager: WorkManager): WorkInfo = withTimeout(8_000) {
+        manager.getWorkInfosForUniqueWorkFlow(AndroidSyncScheduler.RECOVERY_WORK_NAME)
+            .first { entries -> entries.any { !it.state.isFinished } }.single { !it.state.isFinished }
+    }
+
+    private suspend fun runEnqueuedRecoveryJob(manager: WorkManager) {
+        val work = pendingRecovery(manager)
+        if (work.state == WorkInfo.State.RUNNING) return
+        assertEquals(WorkInfo.State.ENQUEUED, work.state)
+        val namespace = "androidx.work.systemjobscheduler"
+        val scheduler = context.getSystemService(JobScheduler::class.java).let {
+            if (Build.VERSION.SDK_INT >= 34) it.forNamespace(namespace) else it
+        }
+        val job = withTimeoutOrNull(8_000) {
+            var pending = scheduler.allPendingJobs
+            while (true) {
+                pending.firstOrNull {
+                    it.service.className == "androidx.work.impl.background.systemjob.SystemJobService" &&
+                        it.extras?.getString("EXTRA_WORK_SPEC_ID") == work.id.toString()
+                }?.let { return@withTimeoutOrNull it.id }
+                delay(100)
+                pending = scheduler.allPendingJobs
+            }
+            error("No system work specification")
+        } ?: error("The enqueued recovery has no matching system job")
+        val namespaceArgument = if (Build.VERSION.SDK_INT >= 34) "-n $namespace" else ""
+        val output = testShell("cmd jobscheduler run -f $namespaceArgument ${context.packageName} $job")
+        assertTrue(output, output.contains("Running job"))
+    }
+
+    private fun testShell(command: String): String {
+        val shell = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(shell).bufferedReader().use { it.readText() }
     }
 
     @Test
@@ -493,6 +616,7 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
                 cookieJar = network.cookieJar,
                 sourceProvider = sources::getOnlineSources,
                 trustResolver = extensionManager::sourceSessionTrust,
+                registrationRevision = extensionManager::sourceSessionCatalogRevision,
                 contracts = SourceSessionCookieContracts(listOf(contract)),
                 hotProfilePreserveKeys = preserveKeys,
             ),
@@ -553,7 +677,7 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
         return awaitInstalledSource()
     }
 
-    private suspend fun openAndReleaseSourceBrowser(url: String) {
+    private suspend fun openAndReleaseSourceBrowser(url: String, onLoaded: suspend () -> Unit = {}) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val activity = instrumentation.startActivitySync(
             WebViewActivity.newIntent(context, url, SOURCE_ID).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -572,6 +696,7 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
                     delay(25)
                 }
             }
+            onLoaded()
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()

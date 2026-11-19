@@ -9,7 +9,10 @@ data class LocalCookieChange(val revision: Long, val authorizationVersion: Strin
 
 /** Per-scope revisions of local writes. Neither the feed nor its subscribers hold cookie values. */
 class LocalCookieChanges {
+    internal class Authorization internal constructor(internal val byObserver: Map<Any, String>)
+
     private class Observer(val keysByScope: Map<String, Set<CookieKey>>, val authorizationVersion: () -> String) {
+        val identity = Any()
         val revisions = MutableStateFlow<Map<String, LocalCookieChange>>(emptyMap())
     }
 
@@ -36,21 +39,31 @@ class LocalCookieChanges {
         }
     }
 
-    fun watches(key: CookieKey): Boolean = synchronized(lock) {
+    internal fun watches(key: CookieKey): Boolean = synchronized(lock) {
         observers.any { observer -> observer.keysByScope.values.any { key in it } }
     }
 
-    fun record(keys: Set<CookieKey> = emptySet(), browserHosts: Set<String> = emptySet()) {
+    internal fun authorization(): Authorization = synchronized(lock) {
+        Authorization(observers.associate { it.identity to it.authorizationVersion() })
+    }
+
+    internal fun record(
+        keys: Set<CookieKey> = emptySet(),
+        browserHosts: Set<String> = emptySet(),
+        authorization: Authorization = authorization(),
+    ) {
         if (keys.isEmpty() && browserHosts.isEmpty()) return
         synchronized(lock) {
             if (observers.isEmpty() || version == Long.MAX_VALUE) return
             val revision = ++version
             observers.forEach { observer ->
+                val initial = authorization.byObserver[observer.identity] ?: return@forEach
+                if (initial != observer.authorizationVersion()) return@forEach
                 val affected = observer.keysByScope.filterValues { scopeKeys ->
                     scopeKeys.any { it in keys || it.canonicalDomain in browserHosts }
                 }.keys
                 if (affected.isNotEmpty()) {
-                    val change = LocalCookieChange(revision, observer.authorizationVersion())
+                    val change = LocalCookieChange(revision, initial)
                     observer.revisions.value = observer.revisions.value + affected.associateWith { change }
                 }
             }
