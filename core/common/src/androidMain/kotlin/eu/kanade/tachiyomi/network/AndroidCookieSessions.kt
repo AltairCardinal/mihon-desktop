@@ -105,6 +105,9 @@ object AndroidCookieSessions {
 
     suspend fun recover(): AndroidCookieImportResult = engine?.recover() ?: AndroidCookieImportResult.RepairRequired
 
+    suspend fun prepareHotProfile(scope: CookieScope): AndroidCookieImportResult =
+        engine?.prepareHotProfile(scope) ?: AndroidCookieImportResult.NeedsAdapter
+
     internal fun callStart(call: Call) = synchronized(lock) {
         if (phase == AndroidCookieSessionStatus.Ready) calls.add(call) else denied.add(call)
         Unit

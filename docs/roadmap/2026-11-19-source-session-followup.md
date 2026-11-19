@@ -68,6 +68,8 @@ H1 旧命名仓退役证据（2026-11-20）：`h1-activation-retire-named-red` �
 
 同一对签名 APK 在 `h1-activation-retire-default-regression` 中重新通过默认仓退役三进程。旧命名、旧名缺失、旧默认三组均核对安装摘要及设备退出。
 
+H1 命名仓预留证据（2026-11-20）：`h1-activation-reserve-provision-red` 复现准备动作返回待重启却未持久化预留，`h1-activation-reserve-budget-red` 复现应用启动拒绝含待核实名字的合法状态。`h1-prepare-profile-green-apks` 与 `h1-prepare-profile-replay-test-apk` 定向格式、 APK 构建通过。`h1-activation-reserve-provision-green` 两进程实际核对唯一空仓，同进程重复准备及重启后重复准备均未新增记录，默认仓继续返回原账号 200。`h1-activation-reserve-budget-green` 两进程验证两个不可核实旧名仍占同 host 容量、原生查询未创建它们、日志保持原样，既有冷补丁更新了受保护 HTTP 身份并保全两项无关 Cookie。设备签名、安装摘要和退出均已核对。预留尚未接入交换入口，下一段验证运行中原子切换、旧 HTTP 代次和网页绑定。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

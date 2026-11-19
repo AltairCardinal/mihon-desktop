@@ -12,6 +12,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -23,6 +24,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 import kotlin.coroutines.resume
 
 internal class AndroidCookieImportEngine(
@@ -32,6 +34,9 @@ internal class AndroidCookieImportEngine(
     private val gate = AndroidCookieSessions
     private val limits = CookieLimits(maxCookies = 16, maxCookieBytes = 1024, maxTotalBytes = 8192)
     private val recovery = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val reservationMutex = Mutex()
+    private val reservedThisProcess = mutableSetOf<String>()
+    private var restoredReservations = emptySet<AndroidCookieActivationState.Profile>()
 
     @Volatile private var activationRead = activationJournal == null
 
@@ -40,6 +45,11 @@ internal class AndroidCookieImportEngine(
             try {
                 val routes = activationJournal?.let { AndroidCookieActivationState.restore(it) }
                 if (activationJournal != null) {
+                    if (routes != null) {
+                        restoredReservations = routes.state.reservedProfiles.mapNotNullTo(mutableSetOf()) {
+                            it.profile.takeIf { profile -> routes.namedManagers[profile] != null }
+                        }
+                    }
                     gate.restoreActivationRoutes(routes?.managers.orEmpty())
                     activationRead = true
                 }
@@ -56,6 +66,48 @@ internal class AndroidCookieImportEngine(
             } catch (_: Exception) {
                 gate.repair()
             }
+        }
+    }
+
+    suspend fun prepareHotProfile(scope: CookieScope): AndroidCookieImportResult = owned { caller ->
+        val host = scope.allowedHosts.singleOrNull()?.takeIf { AndroidCookieActivationState.validHost(it) }
+            ?: return@owned AndroidCookieImportResult.NeedsAdapter
+        val activation = activationJournal ?: return@owned AndroidCookieImportResult.NeedsAdapter
+        when (gate.status) {
+            AndroidCookieSessionStatus.Ready -> Unit
+            AndroidCookieSessionStatus.RepairRequired -> return@owned AndroidCookieImportResult.RepairRequired
+            else -> return@owned AndroidCookieImportResult.Busy
+        }
+        if (!reservationMutex.tryLock()) return@owned AndroidCookieImportResult.Busy
+        try {
+            val recorded = activation.read()
+            val state = AndroidCookieActivationState.decode(recorded)
+            if (host in reservedThisProcess ||
+                state.reservedProfiles.any { it.host == host && it.profile in restoredReservations }
+            ) {
+                return@owned AndroidCookieImportResult.NeedsRestart
+            }
+            if (!state.canReserve(host)) return@owned AndroidCookieImportResult.BudgetExceeded
+            val name = "mihon-auth-${UUID.randomUUID().toString().replace("-", "")}"
+            val profile = AndroidCookieActivationState.referenceForNewProfile(name)
+                ?: return@owned AndroidCookieImportResult.NeedsAdapter
+            val reservation = AndroidCookieActivationState.Reservation(host, profile)
+            val next = state.copy(reservedProfiles = state.reservedProfiles + reservation).encode()
+            caller.ensureActive()
+            if (!activation.compareAndSet(recorded, next)) return@owned AndroidCookieImportResult.StorageFailure
+            reservedThisProcess += host
+            caller.ensureActive()
+            if (AndroidCookieActivationState.createEmptyProfile(reservation)) {
+                AndroidCookieImportResult.NeedsRestart
+            } else {
+                AndroidCookieImportResult.NativeFailure
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            AndroidCookieImportResult.StorageFailure
+        } finally {
+            reservationMutex.unlock()
         }
     }
 
@@ -86,7 +138,7 @@ internal class AndroidCookieImportEngine(
         }
         return retirements == recorded || journal.compareAndSet(
             routes.recorded,
-            Json.encodeToString(routes.state.copy(pendingRetirements = retirements)),
+            routes.state.copy(pendingRetirements = retirements).encode(),
         )
     }
 

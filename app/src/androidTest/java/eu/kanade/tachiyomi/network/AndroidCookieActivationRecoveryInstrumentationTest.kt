@@ -172,6 +172,95 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         persistRoute(retiringProfile = RETIRING_PROFILE)
     }
 
+    @Test
+    fun warmPreparationPersistsOneEmptyNamedProfileAndKeepsDefaultRoute() = runBlocking<Unit> {
+        seedDefault()
+        assertEquals(AndroidCookieImportResult.NeedsRestart, network.sessions.prepareHotProfile(reservedScope()))
+        val state = readActivationState()
+        val entries = requireNotNull(state["reservedProfiles"]).jsonArray
+        val reservation = entries.single().jsonObject
+        assertEquals(HOST, reservation["host"]?.jsonPrimitive?.content)
+        val profile = requireNotNull(reservation["profile"]).jsonObject
+        val name = requireNotNull(profile["name"]?.jsonPrimitive?.content)
+        assertTrue(name.matches(Regex("mihon-auth-[0-9a-f]{32}")))
+        val provider = requireNotNull(WebView.getCurrentWebViewPackage())
+        assertEquals(provider.packageName, profile["providerPackage"]?.jsonPrimitive?.content)
+        assertTrue(requireNotNull(state["activeRoutes"]).jsonObject.isEmpty())
+        assertTrue("A newly reserved native profile must be empty", namedCookieHeader(name).isEmpty())
+        assertEquals(AndroidCookieImportResult.NeedsRestart, network.sessions.prepareHotProfile(reservedScope()))
+        assertEquals(state, readActivationState())
+        assertTrue(receipts.edit().putString("reservedProfile", name).commit())
+        assertDefaultIdentity()
+    }
+
+    @Test
+    fun aReservedNativeProfileDoesNotReplaceDefaultAfterRestart() = runBlocking<Unit> {
+        awaitRestart()
+        val name = requireNotNull(receipts.getString("reservedProfile", null))
+        assertTrue("The reserved profile is intact and has no SID", namedCookieHeader(name).isEmpty())
+        val state = readActivationState()
+        val slot = requireNotNull(state["reservedProfiles"]).jsonArray.single().jsonObject
+        assertEquals(name, slot["profile"]?.jsonObject?.get("name")?.jsonPrimitive?.content)
+        assertTrue(requireNotNull(state["activeRoutes"]).jsonObject.isEmpty())
+        assertEquals(AndroidCookieImportResult.NeedsRestart, network.sessions.prepareHotProfile(reservedScope()))
+        assertEquals(state, readActivationState())
+        assertDefaultIdentity()
+    }
+
+    @Test
+    fun seedDefaultWithTwoUnavailableReservedNames() = runBlocking<Unit> {
+        seedDefault()
+        val provider = requireNotNull(WebView.getCurrentWebViewPackage())
+        val records = listOf(PROFILE_NAME, RETIRING_PROFILE).joinToString { name ->
+            """
+            {
+              "host":"$HOST",
+              "profile":{
+                "name":"$name",
+                "providerPackage":"${provider.packageName}",
+                "providerVersionCode":${provider.longVersionCode}
+              }
+            }
+            """.trimIndent()
+        }
+        val raw = """
+            {"version":2,"activeRoutes":{},"pendingRetirements":[],"reservedProfiles":[$records]}
+        """.trimIndent()
+        assertTrue(Injekt.get<SyncSecureStore>().compareAndSet(ACTIVATION_KEY, null, raw))
+    }
+
+    @Test
+    fun reservedNameBudgetPreservesTheColdImportPath() = runBlocking<Unit> {
+        awaitRestart()
+        val before = readActivationState()
+        assertEquals(AndroidCookieImportResult.BudgetExceeded, network.sessions.prepareHotProfile(reservedScope()))
+        assertEquals(before, readActivationState())
+        val absent = withContext(Dispatchers.Main.immediate) {
+            ProfileStore.getInstance().allProfileNames.none { it == PROFILE_NAME || it == RETIRING_PROFILE }
+        }
+        assertTrue("Uncertain old names must stay uncreated", absent)
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        val incoming = old.copy(value = "named-renewed")
+        assertEquals(
+            AndroidCookieImportResult.Applied,
+            network.sessions.applyPatch(reservedScope(), listOf(incoming), expected = listOf(old)),
+        )
+        server().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            assertEquals(200 to "renewed|dark", request(server, "/protected"))
+            assertEquals(200 to "named-renewed,unmanaged", request(server, "/local/check"))
+        }
+    }
+
+    private fun reservedScope() = CookieScope("h1-prepared-route", setOf(HOST))
+
+    private suspend fun assertDefaultIdentity() {
+        server().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            assertEquals(200 to "authenticated|dark", request(server, "/protected"))
+        }
+    }
+
     private suspend fun seedKnownNamedProfile(authenticated: Boolean = true) = seedNativeProfile(
         PROFILE_NAME,
         listOfNotNull("$SID=named-session; Path=/; HttpOnly".takeIf { authenticated }, "$THEME=dark; Path=/"),
@@ -340,9 +429,15 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
     }
 
     private suspend fun recordedRetirement(): JsonObject {
-        val state = requireNotNull(Injekt.get<SyncSecureStore>().read(ACTIVATION_KEY))
-        val items = requireNotNull(Json.parseToJsonElement(state).jsonObject["pendingRetirements"]).jsonArray
+        val items = requireNotNull(readActivationState()["pendingRetirements"]).jsonArray
         return items.single().jsonObject
+    }
+
+    private suspend fun readActivationState(): JsonObject {
+        val state = requireNotNull(Injekt.get<SyncSecureStore>().read(ACTIVATION_KEY)) {
+            "Expected production App to persist the activation metadata"
+        }
+        return Json.parseToJsonElement(state).jsonObject
     }
 
     private suspend fun retirementConfirmed(): Boolean =
@@ -536,6 +631,8 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
             "retire-missing-material",
             "retire-named",
             "retire-named-unavailable",
+            "reserve-provision",
+            "reserve-budget",
         )
     }
 }
