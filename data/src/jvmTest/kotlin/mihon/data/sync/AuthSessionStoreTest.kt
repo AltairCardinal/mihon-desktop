@@ -38,6 +38,89 @@ import java.nio.file.Files
 class AuthSessionStoreTest {
 
     @Test
+    fun `bounded git receive resumes after database restart and unrelated branch commit`() = runBlocking {
+        val file = Files.createTempFile("auth-receive-cursor", ".db")
+        val material = passwordMaterial()
+        val engine = SyncAeadEngineFactory.create()
+        val repository = mihon.domain.sync.transport.SyncRepository("fixture-owner", "private-sync", "mihon-sync")
+        val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
+        try {
+            SyncGitHttpFixture(empty = true, repositoryOverride = repository).use { fixture ->
+                fun transport() = mihon.data.sync.transport.GitHubSyncTransport(
+                    okhttp3.OkHttpClient(),
+                    tokenProvider = { "synthetic-token" },
+                    apiBaseUrl = fixture.baseUrl,
+                    spaceMaterial = material,
+                )
+                val git = transport()
+                git.initialize(repository, material.descriptor.spaceId, material.descriptor.generation)
+                val channel = mihon.data.sync.transport.AuthGitChannel(git, engine)
+                val items = (1..33).map { n ->
+                    val key = "resume-$n"
+                    val record = AuthSessionRecord(
+                        recordId = "r-$n",
+                        opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, key), scopeId = key,
+                        adapterId = "cookie-host-only",
+                        adapterVersion = 1,
+                        accountIdentity = SourceSessionAccountIdentity.Unknown,
+                        loginEpoch = "epoch-$n",
+                        actorId = "peer",
+                        seq = 1,
+                        parentRefs = emptyList(),
+                        kind = AuthRecordKind.SESSION,
+                        materials = listOf(cookie()),
+                    )
+                    val wire = AuthSessionCryptoCodec.encodeWireEnvelope(
+                        AuthSessionCryptoCodec.encrypt(engine, material, record),
+                    )
+                    mihon.data.sync.transport.AuthGitPublishRecord(
+                        record,
+                        wire,
+                        mihon.data.sync.transport.AuthRemoteScopeIndex(headRecordIds = listOf(record.recordId)),
+                    )
+                }
+                channel.publish(repository, material, items.take(32))
+                val snapshot = channel.publish(repository, material, items.drop(32)).confirmedSnapshot!!
+                val first = channel.receive(repository, material, snapshot)
+                assertEquals(32, first.records.size)
+                val (driver, handler) = openDb(file.toString())
+                driver.use {
+                    val store = AuthSessionStore(handler, engine)
+                    first.records.forEach { store.ingestInbox(material, it.wireEnvelope) }
+                }
+                git.commitOnBaseTree(
+                    repository,
+                    snapshot,
+                    listOf("README.md" to "bookshelf change".encodeToByteArray()),
+                    "ordinary-head",
+                )
+                val latest = git.readSnapshot(
+                    repository,
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).getOrThrow()
+                assertTrue(latest.head != snapshot.head)
+                val (reopened, handler2) = openDb(file.toString())
+                reopened.use {
+                    val store = AuthSessionStore(handler2, engine)
+                    val received = mihon.data.sync.transport.AuthGitChannel(transport(), engine).receive(
+                        repository,
+                        material,
+                        latest,
+                        isKnownBlob = { scope, id, oid ->
+                            store.knowsBlob(material.descriptor.spaceId, material.descriptor.generation, scope, id, oid)
+                        },
+                    )
+                    assertEquals(1, received.records.size)
+                    assertEquals(33, (first.records + received.records).map { it.recordId }.distinct().size)
+                }
+            }
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    @Test
     fun `pending consumer reads only the declared scope after restart`() = runBlocking {
         val file = Files.createTempFile("declared-scope-inbox", ".db")
         val material = passwordMaterial()

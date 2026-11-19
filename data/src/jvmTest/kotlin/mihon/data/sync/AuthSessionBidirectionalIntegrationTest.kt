@@ -33,6 +33,7 @@ import mihon.data.sync.transport.AuthGitPublishStatus
 import mihon.data.sync.transport.GitHubSyncTransport
 import mihon.domain.sync.auth.GitHubAccessToken
 import mihon.domain.sync.crypto.SyncSpaceMaterial
+import mihon.domain.sync.crypto.authenticationData
 import mihon.domain.sync.runtime.SyncRunStatus
 import mihon.domain.sync.runtime.SyncTrigger
 import mihon.domain.sync.session.AuthIngestOutcome
@@ -82,6 +83,189 @@ class AuthSessionBidirectionalIntegrationTest {
 
     @TempDir
     lateinit var tempDir: File
+
+    @Test
+    fun `legacy index watermarks reject replay without revoke body or native logout`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "legacy-watermarks",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                val (material, repository) = peer.connectionInfo()
+                val candidate = peer.adapter.candidates(
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).single()
+                val key = peer.adapter.canonicalScopeKey(candidate)
+                val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+                    AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+                    key,
+                )
+                val legacyJson = """
+                    {"authVersion":1,"scopes":{"$opaque":{
+                    "headRecordIds":[],"revokedEpochs":["legacy-epoch"],"scopeRevocationWatermark":7,
+                    "actorWatermarks":{"peer":7},"adapterVersion":1}}}
+                """.trimIndent()
+                val aead = SyncAeadEngineFactory.create()
+                val index = aead.encrypt(
+                    AuthSessionCryptoCodec.deriveSubkeys(material).encryptionKey,
+                    legacyJson.encodeToByteArray(),
+                    material.descriptor.authenticationData("mihon-sync-auth-v1-index", "1"),
+                ).bytes
+                val transport = peer.transport(material)
+                val snapshot = transport.readSnapshot(
+                    repository,
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).getOrThrow()
+                transport.commitOnBaseTree(
+                    repository,
+                    snapshot,
+                    listOf(mihon.data.sync.transport.AUTH_GIT_INDEX_PATH to index),
+                    "legacy-watermarks",
+                )
+                peer.login("alice")
+                peer.adapter.captureUnavailable = true
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                val scope = peer.store.scope(material.descriptor.spaceId, material.descriptor.generation, opaque)
+                assertTrue(scope != null && "legacy-epoch" in scope.causalState.revokedEpochs)
+                assertEquals(200 to "user:alice", peer.getProtected())
+                assertTrue(
+                    peer.store.inboxForScope(
+                        material.descriptor.spaceId,
+                        material.descriptor.generation,
+                        opaque,
+                    ).isEmpty(),
+                )
+                val replay = AuthSessionRecord(
+                    recordId = "legacy-replay", opaqueScopeId = opaque, scopeId = key,
+                    adapterId = candidate.scope.adapter.id, adapterVersion = candidate.scope.adapter.version,
+                    accountIdentity = SourceSessionAccountIdentity.Unknown,
+                    loginEpoch = "legacy-epoch",
+                    actorId = "offline",
+                    seq = 1, parentRefs = emptyList(), kind = AuthRecordKind.SESSION,
+                    materials = listOf(
+                        AuthMaterialItem(
+                            kind = AuthMaterialKind.PERSISTENT_COOKIE,
+                            name = "sid",
+                            value = "tok-old",
+                            domain = peer.host,
+                            hostOnly = true,
+                            path = "/",
+                            expiresAtMillis =
+                            System.currentTimeMillis() + 3600000,
+                        ),
+                    ),
+                )
+                val wire = AuthSessionCryptoCodec.encodeWireEnvelope(
+                    AuthSessionCryptoCodec.encrypt(aead, material, replay),
+                )
+                assertEquals(AuthIngestOutcome.REJECTED_REVOKED_EPOCH, peer.store.ingestInbox(material, wire).outcome)
+            }
+        }
+    }
+
+    @Test
+    fun `index causal proof bridges pruned ancestor before runtime applies newest material`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "pruned-causal-proof",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                val (material, repository) = peer.connectionInfo()
+                val candidate = peer.adapter.candidates(
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).single()
+                val key = peer.adapter.canonicalScopeKey(candidate)
+                val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+                    AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+                    key,
+                )
+                val aead = SyncAeadEngineFactory.create()
+                val a = AuthSessionRecord(
+                    recordId = "ancestor", opaqueScopeId = opaque, scopeId = key,
+                    adapterId = candidate.scope.adapter.id, adapterVersion = candidate.scope.adapter.version,
+                    accountIdentity = SourceSessionAccountIdentity.Unknown, loginEpoch = "epoch-shared",
+                    actorId = "remote", seq = 1, parentRefs = emptyList(), kind = AuthRecordKind.SESSION,
+                    materials = listOf(
+                        AuthMaterialItem(
+                            kind = AuthMaterialKind.PERSISTENT_COOKIE,
+                            name = "sid",
+                            value = "tok-old",
+                            domain = peer.host,
+                            hostOnly = true,
+                            path = "/",
+                            expiresAtMillis = System.currentTimeMillis() + 3600000,
+                            sameSite = "LAX",
+                        ),
+                    ),
+                )
+                fun wire(record: AuthSessionRecord) = AuthSessionCryptoCodec.encodeWireEnvelope(
+                    AuthSessionCryptoCodec.encrypt(aead, material, record),
+                )
+                peer.store.ingestInbox(material, wire(a))
+                val b = a.copy(recordId = "bridge", seq = 2, parentRefs = listOf(a.recordId))
+                val c = b.copy(
+                    recordId = "newest",
+                    seq = 3,
+                    parentRefs = listOf(b.recordId),
+                    materials = listOf(a.materials.single().copy(value = "tok-newest")),
+                )
+                val channel = mihon.data.sync.transport.AuthGitChannel(peer.transport(material), aead)
+                for (record in listOf(a, b, c)) {
+                    val result = channel.publish(
+                        repository,
+                        material,
+                        listOf(
+                            mihon.data.sync.transport.AuthGitPublishRecord(
+                                record,
+                                wire(record),
+                                mihon.data.sync.transport.AuthRemoteScopeIndex(headRecordIds = listOf(record.recordId)),
+                            ),
+                        ),
+                    )
+                    assertEquals(AuthGitPublishStatus.PUBLISHED, result.status)
+                }
+                val broken = c.copy(
+                    recordId = "broken-sibling",
+                    actorId = "sibling",
+                    seq = 1,
+                    parentRefs = emptyList(),
+                    loginEpoch = "epoch-sibling",
+                )
+                val withSibling = channel.publish(
+                    repository,
+                    material,
+                    listOf(
+                        mihon.data.sync.transport.AuthGitPublishRecord(
+                            broken,
+                            wire(broken),
+                            mihon.data.sync.transport.AuthRemoteScopeIndex(headRecordIds = listOf(broken.recordId)),
+                        ),
+                    ),
+                )
+                peer.transport(material).commitOnBaseTree(
+                    repository,
+                    withSibling.confirmedSnapshot!!,
+                    listOf(channel.headBlobPath(opaque, broken.recordId) to "invalid sibling".encodeToByteArray()),
+                    "break-sibling",
+                )
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                assertEquals(
+                    setOf("newest"),
+                    peer.store.scope(
+                        material.descriptor.spaceId,
+                        material.descriptor.generation,
+                        opaque,
+                    )!!.causalState.heads.keys,
+                )
+                assertEquals(200 to "user:newest", peer.getProtected())
+            }
+        }
+    }
 
     @Test
     fun `cold recovery applies the active head when a legacy ancestor is pending later`() = runBlocking {

@@ -26,6 +26,8 @@ import mihon.data.sync.auth.hasExplicitEmptyRepositoryMessage
 import mihon.data.sync.crypto.SyncAeadEngineFactory
 import mihon.data.sync.http.SyncFailureDiagnostics
 import mihon.data.sync.http.SyncFailurePhase
+import mihon.data.sync.http.SyncHttpBodyLimit
+import mihon.data.sync.http.SyncHttpBodyLimitExceeded
 import mihon.data.sync.http.SyncHttpBodyWork
 import mihon.data.sync.http.SyncHttpClient
 import mihon.data.sync.http.SyncHttpException
@@ -859,8 +861,11 @@ class GitHubSyncTransport(
         Result.failure(error)
     }
 
-    internal suspend fun readAuthBlob(repository: SyncRepository, sha: String): ByteArray =
-        getBlob(repository, sha, cache = true, bodyWorkKey = "auth:blob:$sha").content
+    internal suspend fun readAuthBlob(
+        repository: SyncRepository,
+        sha: String,
+        maxBytes: Int = 128 * 1024,
+    ): ByteArray = getBlob(repository, sha, cache = true, bodyWorkKey = "auth:blob:$sha", maxBytes = maxBytes).content
 
     internal suspend fun verifyPrivateRepositoryForAuth(repository: SyncRepository): Boolean =
         getRepositoryInfo(repository).private
@@ -870,6 +875,7 @@ class GitHubSyncTransport(
         baseSnapshot: SyncSnapshot,
         payloads: List<Pair<String, ByteArray>>,
         operationKey: String,
+        deletedPaths: Set<String> = emptySet(),
     ): String {
         val entries = SyncTreeEntryPayloadPlanner.plan(
             payloads,
@@ -886,7 +892,14 @@ class GitHubSyncTransport(
                 planned.inlineContent,
             )
         }
-        val tree = createTree(repository, baseSnapshot.tree.sha, entries, "$operationKey:tree:${baseSnapshot.tree.sha}")
+        require(deletedPaths.none { path -> payloads.any { it.first == path } })
+        val tree = createTree(
+            repository,
+            baseSnapshot.tree.sha,
+            entries,
+            "$operationKey:tree:${baseSnapshot.tree.sha}",
+            deletedPaths,
+        )
         val commit = createCommit(
             repository,
             tree.sha,
@@ -1735,6 +1748,7 @@ class GitHubSyncTransport(
         cache: Boolean = true,
         validationScope: String = "unbound",
         bodyWorkKey: String? = null,
+        maxBytes: Int = 2 * 1024 * 1024,
     ): SyncGitBlob {
         val cacheKey = SyncBlobCacheKey(
             apiOrigin = apiBaseUrl,
@@ -1758,6 +1772,7 @@ class GitHubSyncTransport(
                 "/git/blobs/$sha",
                 headers = mapOf("Accept" to "application/vnd.github.raw+json"),
                 bodyWorkKey = bodyWorkKey ?: "blob:$sha",
+                maxResponseBytes = maxBytes.toLong(),
             ).requireSuccess()
             val jsonEnvelope = runCatching { response.json() }.getOrNull()
                 ?.takeIf { it["sha"] != null && it["encoding"] != null && it["content"] != null }
@@ -1788,6 +1803,7 @@ class GitHubSyncTransport(
             return content
         }
         val content = if (cache) blobCache.getOrLoad(cacheKey, ::loadWithPersistentCache) else load()
+        if (content.size > maxBytes) throw SyncHttpBodyLimitExceeded()
         return SyncGitBlob(sha, content)
     }
 
@@ -1832,12 +1848,23 @@ class GitHubSyncTransport(
         baseTree: String?,
         entries: List<SyncGitTreeEntry>,
         bodyWorkKey: String? = null,
+        deletedPaths: Set<String> = emptySet(),
     ): SyncGitTree {
         val payload = buildJsonObject {
             if (baseTree != null) put("base_tree", JsonPrimitive(baseTree))
             put(
                 "tree",
                 buildJsonArray {
+                    deletedPaths.sorted().forEach { path ->
+                        add(
+                            buildJsonObject {
+                                put("path", JsonPrimitive(path))
+                                put("mode", JsonPrimitive("100644"))
+                                put("type", JsonPrimitive("blob"))
+                                put("sha", kotlinx.serialization.json.JsonNull)
+                            },
+                        )
+                    }
                     entries.forEach { entry ->
                         add(
                             buildJsonObject {
@@ -1911,6 +1938,7 @@ class GitHubSyncTransport(
         body: JsonObject? = null,
         headers: Map<String, String> = emptyMap(),
         bodyWorkKey: String? = null,
+        maxResponseBytes: Long? = null,
     ): SyncHttpResponse {
         val token = tokenProvider().takeIf { it.isNotBlank() } ?: throw IllegalStateException("authorization required")
         val requestBody = body?.let {
@@ -1926,14 +1954,11 @@ class GitHubSyncTransport(
             ) + headers,
             body = requestBody,
         )
-        return http.execute(
-            if (bodyWorkKey == null) {
-                request
-            } else {
-                request.newBuilder()
-                    .tag(SyncHttpBodyWork::class.java, SyncHttpBodyWork(bodyWorkKey)).build()
-            },
-        )
+        val tagged = request.newBuilder().apply {
+            bodyWorkKey?.let { tag(SyncHttpBodyWork::class.java, SyncHttpBodyWork(it)) }
+            maxResponseBytes?.let { tag(SyncHttpBodyLimit::class.java, SyncHttpBodyLimit(it)) }
+        }.build()
+        return http.execute(tagged)
     }
 
     private fun SyncHttpResponse.requireSuccess(): SyncHttpResponse {

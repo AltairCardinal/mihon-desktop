@@ -125,6 +125,40 @@ class AuthSessionStore(
             sync_authQueries.getAuthScope(spaceId, generation, opaqueScopeId)
         }?.let(::toScopeSnapshot)
 
+    /** Persists authenticated causal facts and invalidates pending ancestors in the same transaction. */
+    internal suspend fun mergeRemoteEvidence(
+        spaceId: String,
+        generation: Long,
+        opaqueScopeId: String,
+        evidence: AuthScopeCausalState,
+    ): AuthScopeSnapshot = handler.await(inTransaction = true) {
+        val existing = sync_authQueries.getAuthScope(spaceId, generation, opaqueScopeId).executeAsOneOrNull()
+            ?.let(::toScopeSnapshot)
+        val prior = existing?.causalState ?: AuthScopeCausalState()
+        val next = prior.mergeEvidence(evidence)
+        val now = clock()
+        sync_authQueries.upsertAuthScope(
+            space_id = spaceId, generation = generation, opaque_scope_id = opaqueScopeId,
+            status = next.status.name, scope_revocation_watermark = next.scopeRevocationWatermark,
+            causal_state_json = json.encodeToString(next), applied_head_id = existing?.appliedHeadId,
+            applied_receipt_json = existing?.appliedReceipt?.let { json.encodeToString(it) }, updated_at = now,
+        )
+        val inactive = prior.activeRecordIds - next.activeRecordIds
+        if (inactive.isNotEmpty()) {
+            sync_authQueries.supersedePendingAuthInboxRecords(spaceId, generation, opaqueScopeId, inactive)
+        }
+        AuthScopeSnapshot(
+            spaceId,
+            generation,
+            opaqueScopeId,
+            next.status,
+            next,
+            existing?.appliedHeadId,
+            existing?.appliedReceipt,
+            now,
+        )
+    }
+
     suspend fun scopesForSpace(spaceId: String, generation: Long): List<AuthScopeSnapshot> =
         handler.awaitList {
             sync_authQueries.listAuthScopesForSpace(spaceId, generation)
@@ -365,6 +399,17 @@ class AuthSessionStore(
         handler.awaitList {
             sync_authQueries.listPendingPersistentInboxForScope(spaceId, generation, opaqueScopeId)
         }.map(::toInboxEntry)
+
+    /** Exact authenticated ciphertext evidence; at most the inbox/outbox pair for one identity. */
+    internal suspend fun knowsBlob(
+        spaceId: String,
+        generation: Long,
+        opaqueScopeId: String,
+        recordId: String,
+        oid: String,
+    ): Boolean = handler.awaitList {
+        sync_authQueries.knownAuthRecordWires(spaceId, generation, opaqueScopeId, recordId)
+    }.any { mihon.data.sync.transport.gitBlobOid(it, oid.length) == oid }
 
     suspend fun inboxForScope(spaceId: String, generation: Long, opaqueScopeId: String): List<StoredAuthInboxEntry> =
         handler.awaitList {

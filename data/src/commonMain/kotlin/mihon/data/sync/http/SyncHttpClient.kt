@@ -132,6 +132,11 @@ enum class SyncHttpBodyDirection { UPLOAD, DOWNLOAD }
 /** Stable identity of a logical body across transport retries; scoped by the caller's work round. */
 data class SyncHttpBodyWork(val key: String)
 
+/** Per-request cap applied by the streaming reader, including unknown-length responses. */
+internal data class SyncHttpBodyLimit(val bytes: Long)
+
+internal class SyncHttpBodyLimitExceeded : SyncHttpException(message = "sync response exceeds limit")
+
 /** In-memory observations of application HTTP bodies, never headers or TLS traffic. */
 interface SyncHttpBodyObserver {
     fun onBodyBytes(direction: SyncHttpBodyDirection, requestId: Long, bytes: Long, total: Long?)
@@ -351,9 +356,10 @@ class SyncHttpClient(
     }
 
     private fun readResponse(response: Response, requestId: Long, workKey: String?): SyncHttpResponse {
+        val limit = min(maxBodyBytes, response.request.tag(SyncHttpBodyLimit::class.java)?.bytes ?: maxBodyBytes)
         val length = response.body.contentLength()
-        if (length > maxBodyBytes) {
-            throw SyncHttpException(response.code, "sync response exceeds limit")
+        if (length > limit) {
+            throw SyncHttpBodyLimitExceeded()
         }
         var successful = false
         val body = try {
@@ -361,11 +367,11 @@ class SyncHttpClient(
                 val buffer = Buffer()
                 var total = 0L
                 while (true) {
-                    val read = source.read(buffer, min(8_192L, maxBodyBytes + 1 - total))
+                    val read = source.read(buffer, min(8_192L, limit + 1 - total))
                     if (read == -1L) break
                     total += read
-                    if (total > maxBodyBytes) {
-                        throw SyncHttpException(response.code, "sync response exceeds limit")
+                    if (total > limit) {
+                        throw SyncHttpBodyLimitExceeded()
                     }
                     runCatching {
                         bodyObserver?.onBodyWorkBytes(

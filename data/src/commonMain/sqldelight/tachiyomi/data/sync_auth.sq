@@ -172,6 +172,13 @@ UNION
 SELECT plaintext_sha256 FROM sync_auth_outbox
 WHERE space_id = :spaceId AND generation = :generation AND opaque_scope_id = :scopeId AND record_id = :recordId;
 
+knownAuthRecordWires:
+SELECT ciphertext_blob FROM sync_auth_inbox
+WHERE space_id = :spaceId AND generation = :generation AND opaque_scope_id = :scopeId AND record_id = :recordId
+UNION
+SELECT ciphertext_blob FROM sync_auth_outbox
+WHERE space_id = :spaceId AND generation = :generation AND opaque_scope_id = :scopeId AND record_id = :recordId;
+
 listAuthInboxForScope:
 SELECT * FROM sync_auth_inbox
 WHERE space_id = ? AND generation = ? AND opaque_scope_id = ?

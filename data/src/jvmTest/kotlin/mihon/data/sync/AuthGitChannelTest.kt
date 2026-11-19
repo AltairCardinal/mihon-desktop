@@ -24,6 +24,7 @@ import mihon.domain.sync.SyncOrigin
 import mihon.domain.sync.SyncProtocol
 import mihon.domain.sync.crypto.SyncCryptoException
 import mihon.domain.sync.crypto.SyncSpaceMaterial
+import mihon.domain.sync.crypto.authenticationData
 import mihon.domain.sync.session.AuthMaterialItem
 import mihon.domain.sync.session.AuthMaterialKind
 import mihon.domain.sync.session.AuthRecordKind
@@ -84,6 +85,372 @@ class AuthGitChannelTest {
         }
     }
 
+    @Test
+    fun `descendant removes only proven ancestor in same commit and concurrent heads survive`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val a = authPublishRecord(material, "scope-clean", "a", "actor-a", 1, "a")
+            val b = authPublishRecord(material, "scope-clean", "b", "actor-b", 1, "b")
+            val original = channel.publish(repo, material, listOf(a))
+            val seed = authPublishRecord(material, "scope-clean", "revoke", "actor-r", 1, "unused")
+            val revoke = seed.record.copy(
+                kind = AuthRecordKind.REVOKE,
+                loginEpoch = "",
+                materials = emptyList(),
+                revokedEpochs = setOf("retired-epoch"),
+                revocationWatermark = 7,
+            )
+            val revokeItem = AuthGitPublishRecord(
+                revoke,
+                AuthSessionCryptoCodec.encodeWireEnvelope(AuthSessionCryptoCodec.encrypt(aead, material, revoke)),
+                AuthRemoteScopeIndex(revokedEpochs = listOf("retired-epoch"), scopeRevocationWatermark = 7),
+            )
+            val concurrent = channel.publish(repo, material, listOf(b, revokeItem))
+            assertEquals(
+                setOf("a", "b"),
+                channel.receive(repo, material, concurrent.confirmedSnapshot!!)
+                    .index!!.scopes.getValue(a.record.opaqueScopeId).headRecordIds.toSet(),
+            )
+            val c = authPublishRecord(material, "scope-clean", "c", "actor-a", 2, "c", listOf("a"))
+            fixture.competingWrites = 1
+            val updated = channel.publish(repo, material, listOf(c), baseSnapshot = original.confirmedSnapshot)
+            assertEquals(AuthGitPublishStatus.PUBLISHED, updated.status)
+            val paths = updated.confirmedSnapshot!!.tree.entries.map { it.path }
+            assertTrue(channel.headBlobPath(a.record.opaqueScopeId, "a") !in paths)
+            assertTrue(channel.headBlobPath(b.record.opaqueScopeId, "b") in paths)
+            assertTrue(channel.headBlobPath(c.record.opaqueScopeId, "c") in paths)
+            val received = channel.receive(repo, material, updated.confirmedSnapshot!!)
+            assertEquals(setOf("b", "c", "revoke"), received.records.map { it.recordId }.toSet())
+            assertEquals(
+                listOf("retired-epoch"),
+                received.index!!.scopes.getValue(a.record.opaqueScopeId).revokedEpochs,
+            )
+            assertEquals(7L, received.index.scopes.getValue(a.record.opaqueScopeId).scopeRevocationWatermark)
+            assertTrue("README.md" in paths)
+            assertTrue(fixture.conflicts.get() >= 1)
+            assertTrue(fixture.forceFlags.none { it })
+            val replay = channel.publish(repo, material, listOf(a))
+            assertEquals(AuthGitPublishStatus.PUBLISHED, replay.status)
+            assertTrue(
+                replay.confirmedSnapshot!!.tree.entries.none {
+                    it.path ==
+                        channel.headBlobPath(a.record.opaqueScopeId, "a")
+                },
+            )
+            val equivocation = authPublishRecord(material, "scope-clean", "a", "actor-a", 1, "changed-body")
+            assertEquals(AuthGitPublishStatus.FAILED, channel.publish(repo, material, listOf(equivocation)).status)
+        }
+    }
+
+    @Test
+    fun `receive stops before thirty third scope and next round advances`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val items = (1..33).map { authPublishRecord(material, "scope-$it", "r-$it", "actor-a", 1, "value") }
+            channel.publish(repo, material, items.take(32))
+            val published = channel.publish(repo, material, items.drop(32))
+            val first = channel.receive(repo, material, published.confirmedSnapshot!!)
+            assertEquals(32, first.records.map { it.opaqueScopeId }.distinct().size)
+            channel.acknowledge(first)
+            val second = channel.receive(repo, material, published.confirmedSnapshot!!)
+            assertEquals(1, second.records.size)
+            assertEquals(33, (first.records + second.records).map { it.recordId }.distinct().size)
+        }
+    }
+
+    @Test
+    fun `unacknowledged receive is retried after consumer fails before durable ingest`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val item = authPublishRecord(material, "scope-ack", "retry", "actor", 1, "value")
+            val snapshot = channel.publish(repo, material, listOf(item)).confirmedSnapshot!!
+            assertEquals(listOf("retry"), channel.receive(repo, material, snapshot).records.map { it.recordId })
+            // No durable consumer acknowledgement (cancelled, failed transaction or changed source).
+            assertEquals(listOf("retry"), channel.receive(repo, material, snapshot).records.map { it.recordId })
+        }
+    }
+
+    @Test
+    fun `byte budget stops blob downloads and next round resumes`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val items = (1..24).map {
+                authPublishRecord(material, "large-$it", "large-$it", "actor", 1, "x".repeat(40000))
+            }
+            channel.publish(repo, material, items.take(12))
+            val published = channel.publish(repo, material, items.drop(12))
+            assertEquals(AuthGitPublishStatus.PUBLISHED, published.status)
+            val first = channel.receive(repo, material, published.confirmedSnapshot!!)
+            assertTrue(first.records.size in 1..23)
+            assertTrue(first.records.sumOf { it.wireEnvelope.size } <= 1024 * 1024)
+            assertTrue(first.budgetExhausted)
+            channel.acknowledge(first)
+            val second = channel.receive(repo, material, published.confirmedSnapshot!!)
+            assertEquals(24, (first.records + second.records).map { it.recordId }.distinct().size)
+        }
+    }
+
+    @Test
+    fun `corrupt and oversized indexed blobs are isolated and next valid item remains readable`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val items = (1..3).map { authPublishRecord(material, "bad-$it", "bad-$it", "actor", 1, "value") }
+                .sortedBy { it.record.opaqueScopeId }
+            val published = channel.publish(repo, material, items)
+            transport.commitOnBaseTree(
+                repo,
+                published.confirmedSnapshot!!,
+                listOf(
+                    channel.headBlobPath(items[0].record.opaqueScopeId, items[0].record.recordId) to
+                        "corrupt".encodeToByteArray(),
+                    channel.headBlobPath(items[1].record.opaqueScopeId, items[1].record.recordId) to
+                        ByteArray(128 * 1024 + 1),
+                ),
+                "corrupt-indexed",
+            )
+            val snapshot = transport.readSnapshot(
+                repo,
+                material.descriptor.spaceId,
+                material.descriptor.generation,
+            ).getOrThrow()
+            val largeOid = snapshot.tree.entries.single {
+                it.path ==
+                    channel.headBlobPath(items[1].record.opaqueScopeId, items[1].record.recordId)
+            }.sha
+            fixture.blobReadOids.clear()
+            val received = channel.receive(repo, material, snapshot)
+            assertEquals(listOf(items[2].record.recordId), received.records.map { it.recordId })
+            assertEquals(2, received.isolatedErrors.size)
+            assertTrue(largeOid !in fixture.blobReadOids)
+            assertTrue(
+                transport.readSnapshot(repo, material.descriptor.spaceId, material.descriptor.generation).isSuccess,
+            )
+        }
+    }
+
+    @Test
+    fun `legacy parsed index remains readable and bad index cannot be overwritten by auth publish`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val item = authPublishRecord(material, "legacy-index", "old", "actor", 1, "value")
+            val published = channel.publish(repo, material, listOf(item))
+            val legacyJson = """
+                {"authVersion":1,"scopes":{"${item.record.opaqueScopeId}":{
+                "headRecordIds":["old"],"revokedEpochs":[],"scopeRevocationWatermark":0,
+                "actorWatermarks":{"actor":1},"adapterVersion":1}}}
+            """.trimIndent()
+            val legacyIndex = aead.encrypt(
+                AuthSessionCryptoCodec.deriveSubkeys(material).encryptionKey,
+                legacyJson.encodeToByteArray(),
+                material.descriptor.authenticationData("mihon-sync-auth-v1-index", "1"),
+            ).bytes
+            transport.commitOnBaseTree(
+                repo,
+                published.confirmedSnapshot!!,
+                listOf(AUTH_GIT_INDEX_PATH to legacyIndex),
+                "legacy-index",
+            )
+            val legacy = transport.readSnapshot(
+                repo,
+                material.descriptor.spaceId,
+                material.descriptor.generation,
+            ).getOrThrow()
+            assertEquals(
+                listOf("old"),
+                AuthGitChannel(transport, aead).receive(repo, material, legacy).records.map {
+                    it.recordId
+                },
+            )
+            val fresh = authPublishRecord(material, "legacy-index", "new", "actor", 2, "new-value", listOf("old"))
+            assertEquals(AuthGitPublishStatus.PUBLISHED, channel.publish(repo, material, listOf(fresh)).status)
+            val beforeCorrupt = transport.readSnapshot(
+                repo,
+                material.descriptor.spaceId,
+                material.descriptor.generation,
+            ).getOrThrow()
+            transport.commitOnBaseTree(
+                repo,
+                beforeCorrupt,
+                listOf(AUTH_GIT_INDEX_PATH to "broken".encodeToByteArray()),
+                "bad-index",
+            )
+            val patchCount = fixture.refPatchBranches.size
+            val afterBad = channel.publish(
+                repo,
+                material,
+                listOf(authPublishRecord(material, "legacy-index", "third", "actor", 3, "third")),
+            )
+            assertEquals(AuthGitPublishStatus.FAILED, afterBad.status)
+            assertEquals(patchCount, fixture.refPatchBranches.size)
+            assertTrue(
+                transport.readSnapshot(repo, material.descriptor.spaceId, material.descriptor.generation).isSuccess,
+            )
+        }
+    }
+
+    @Test
+    fun `cleanup preserves replaced unknown ciphertext and removes authenticated revoked session`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val a = authPublishRecord(material, "cleanup-proof", "a", "actor", 1, "a")
+            val published = channel.publish(repo, material, listOf(a))
+            val path = channel.headBlobPath(a.record.opaqueScopeId, "a")
+            transport.commitOnBaseTree(
+                repo,
+                published.confirmedSnapshot!!,
+                listOf(path to "unknown replacement".encodeToByteArray()),
+                "replace-path",
+            )
+            val c = authPublishRecord(material, "cleanup-proof", "c", "actor", 2, "c", listOf("a"))
+            val updated = channel.publish(repo, material, listOf(c))
+            assertEquals(AuthGitPublishStatus.PUBLISHED, updated.status)
+            assertTrue(
+                updated.confirmedSnapshot!!.tree.entries.any {
+                    it.path == path
+                },
+                "unknown replacement must be preserved",
+            )
+            val other = authPublishRecord(material, "revoked-cleanup", "session", "actor", 1, "sid")
+            val beforeRevoke = channel.publish(repo, material, listOf(other))
+            val revoke = other.record.copy(
+                recordId = "revoke",
+                kind = AuthRecordKind.REVOKE,
+                loginEpoch = "",
+                seq = 2,
+                materials = emptyList(),
+                parentRefs = emptyList(),
+                revokedEpochs = setOf(other.record.loginEpoch),
+                revocationWatermark = 2,
+            )
+            val revokeItem = AuthGitPublishRecord(
+                revoke,
+                AuthSessionCryptoCodec.encodeWireEnvelope(AuthSessionCryptoCodec.encrypt(aead, material, revoke)),
+                AuthRemoteScopeIndex(revokedEpochs = listOf(other.record.loginEpoch), scopeRevocationWatermark = 2),
+            )
+            val revoked = channel.publish(repo, material, listOf(revokeItem), beforeRevoke.confirmedSnapshot)
+            assertEquals(AuthGitPublishStatus.PUBLISHED, revoked.status)
+            assertTrue(
+                revoked.confirmedSnapshot!!.tree.entries.none {
+                    it.path ==
+                        channel.headBlobPath(other.record.opaqueScopeId, "session")
+                },
+            )
+            assertTrue(
+                revoked.confirmedSnapshot!!.tree.entries.any {
+                    it.path ==
+                        channel.headBlobPath(other.record.opaqueScopeId, "revoke")
+                },
+            )
+        }
+    }
+
+    @Test
+    fun `active target absent from tree is repaired before idempotent confirmation`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val item = authPublishRecord(material, "missing-body", "body", "actor", 1, "sid")
+            val published = channel.publish(repo, material, listOf(item))
+            val path = channel.headBlobPath(item.record.opaqueScopeId, item.record.recordId)
+            transport.commitOnBaseTree(
+                repo,
+                published.confirmedSnapshot!!,
+                emptyList(),
+                "remove-active",
+                deletedPaths = setOf(path),
+            )
+            val repaired = channel.publish(repo, material, listOf(item))
+            assertEquals(AuthGitPublishStatus.PUBLISHED, repaired.status)
+            assertTrue(repaired.confirmedSnapshot!!.tree.entries.any { it.path == path })
+        }
+    }
+
+    @Test
+    fun `authenticated over budget scope is paused while another indexed scope is received`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val good = authPublishRecord(material, "good-budget-neighbor", "good", "actor", 1, "sid")
+            val published = channel.publish(repo, material, listOf(good))
+            val valid = channel.receive(repo, material, published.confirmedSnapshot!!).index!!
+            val oversizedScope = "ab".repeat(32)
+            val index = valid.copy(
+                scopes = valid.scopes + (
+                    oversizedScope to AuthRemoteScopeIndex(
+                        headRecordIds = (1..9).map { "too-many-$it" },
+                    )
+                    ),
+            )
+            val bytes = aead.encrypt(
+                AuthSessionCryptoCodec.deriveSubkeys(material).encryptionKey,
+                kotlinx.serialization.json.Json.encodeToString(
+                    mihon.data.sync.transport.AuthRemoteIndex.serializer(),
+                    index,
+                ).encodeToByteArray(),
+                material.descriptor.authenticationData("mihon-sync-auth-v1-index", "1"),
+            ).bytes
+            transport.commitOnBaseTree(
+                repo,
+                published.confirmedSnapshot!!,
+                listOf(AUTH_GIT_INDEX_PATH to bytes),
+                "over-budget-scope",
+            )
+            val snapshot = transport.readSnapshot(
+                repo,
+                material.descriptor.spaceId,
+                material.descriptor.generation,
+            ).getOrThrow()
+            val received = AuthGitChannel(createTransport(fixture, material), aead).receive(repo, material, snapshot)
+            assertEquals(setOf(oversizedScope), received.pausedScopeIds)
+            assertEquals(listOf("good"), received.records.map { it.recordId })
+            assertTrue(
+                transport.readSnapshot(repo, material.descriptor.spaceId, material.descriptor.generation).isSuccess,
+            )
+        }
+    }
+
+    @Test
+    fun `live ref loses active body after initial read and must be repaired before acknowledgement`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val item = authPublishRecord(material, "live-body-race", "live", "actor", 1, "sid")
+            assertEquals(AuthGitPublishStatus.PUBLISHED, channel.publish(repo, material, listOf(item)).status)
+            val path = channel.headBlobPath(item.record.opaqueScopeId, item.record.recordId)
+            fixture.deletePathAfterNextTreeRead = path
+            val result = AuthGitChannel(createTransport(fixture, material), aead).publish(repo, material, listOf(item))
+            assertEquals(AuthGitPublishStatus.PUBLISHED, result.status)
+            assertTrue(result.confirmedSnapshot!!.tree.entries.any { it.path == path })
+        }
+    }
+
     private fun passwordMaterial(spaceId: String = "space-rs04b", generation: Long = 1L): SyncSpaceMaterial =
         SyncSpaceCrypto.create(spaceId, generation, "strong-passphrase-rs04b")
 
@@ -106,6 +473,7 @@ class AuthGitChannelTest {
         actorId: String,
         seq: Long,
         cookieVal: String,
+        parents: List<String> = emptyList(),
     ): AuthGitPublishRecord {
         val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
         val opaque = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
@@ -119,7 +487,7 @@ class AuthGitChannelTest {
             loginEpoch = "epoch-$recordId",
             actorId = actorId,
             seq = seq,
-            parentRefs = emptyList(),
+            parentRefs = parents,
             kind = AuthRecordKind.SESSION,
             recordedAtMillis = 1_700_000_000_000L,
             materials = listOf(
@@ -202,7 +570,7 @@ class AuthGitChannelTest {
                     "Unexpected init result: $init",
                 )
 
-                // Seed an unrelated unknown file on the sync branch to verify preservation across auth + bookshelf writes.
+                // Preserve an unrelated user file across auth and bookshelf writes.
                 val initialSnap = transport.readSnapshot(
                     repo,
                     material.descriptor.spaceId,

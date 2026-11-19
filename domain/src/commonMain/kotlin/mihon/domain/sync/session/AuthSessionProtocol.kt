@@ -216,7 +216,14 @@ data class AuthScopeCausalState(
     ): Pair<AuthScopeCausalState, AuthIngestOutcome> {
         if (status.paused) return this to AuthIngestOutcome.REJECTED_BUDGET_PAUSED
         if (activeRecordIds.size > AUTH_MAX_PARENT_REFS) return pause(AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET)
-        val knownRecord = record.recordId in seenRecordIds || record.recordId in parentRefsByRecord
+        val knownRecord = record.recordId in seenRecordIds || record.recordId in heads
+        if (!knownRecord && (
+                parentRefsByRecord[record.recordId]?.let { it != record.parentRefs } == true ||
+                    seenRecordEpochs[record.recordId]?.let { it != record.loginEpoch } == true
+                )
+        ) {
+            throw SyncCryptoException("auth record contradicts authenticated causal evidence")
+        }
         val legacyReplay = verifiedLegacyReplay && needsLegacyParentProof(record.recordId)
         if (knownRecord && !legacyReplay) {
             val outcome = if (record.kind == AuthRecordKind.SESSION && record.loginEpoch in revokedEpochs) {
@@ -317,6 +324,51 @@ data class AuthScopeCausalState(
             else -> AuthIngestOutcome.ACCEPTED_ACTIVE
         }
         return next to outcome
+    }
+
+    /** Authenticated index proof carries causal facts, never material heads or body receipts. */
+    fun mergeEvidence(evidence: AuthScopeCausalState): AuthScopeCausalState {
+        if (status.paused) return this
+        val parents = parentRefsByRecord.toMutableMap()
+        evidence.parentRefsByRecord.forEach { (id, refs) ->
+            if (parents[id]?.let { it != refs } == true) throw SyncCryptoException("auth parent evidence equivocation")
+            parents[id] = refs
+        }
+        val epochs = seenRecordEpochs.toMutableMap()
+        evidence.seenRecordEpochs.filterValues { it.isNotBlank() }.forEach { (id, epoch) ->
+            if (epochs[id]?.let { it != epoch } == true) throw SyncCryptoException("auth epoch evidence equivocation")
+            epochs[id] = epoch
+        }
+        if (parents.size > AUTH_MAX_CAUSAL_RECORDS || epochs.size > AUTH_MAX_CAUSAL_RECORDS ||
+            parents.values.any { it.size > AUTH_MAX_PARENT_REFS } ||
+            parents.values.sumOf { it.size } > AUTH_MAX_CAUSAL_PARENT_REFERENCES
+        ) {
+            return copy(status = AuthScopeCausalStatus.PAUSED_CAUSAL_BUDGET)
+        }
+        parents.forEach { (id, refs) ->
+            if (wouldCreateCycle(id, refs, parents)) throw SyncCryptoException("auth causal evidence cycle")
+        }
+        val revokedParents = revokedParentIds + evidence.revokedParentIds
+        if (revokedParents.size >
+            AUTH_MAX_CAUSAL_PARENT_REFERENCES
+        ) {
+            return copy(status = AuthScopeCausalStatus.PAUSED_CAUSAL_BUDGET)
+        }
+        val revoked = revokedEpochs + evidence.revokedEpochs + revokedParents.mapNotNull(epochs::get)
+        if (revoked.size > AUTH_MAX_REVOKED_EPOCHS) return copy(status = AuthScopeCausalStatus.PAUSED_REVOCATION_BUDGET)
+        val actors = actorWatermarks.toMutableMap()
+        evidence.actorWatermarks.forEach { (actor, seq) -> actors[actor] = maxOf(actors[actor] ?: 0L, seq) }
+        if (actors.size > AUTH_MAX_ACTOR_WATERMARKS) return copy(status = AuthScopeCausalStatus.PAUSED_WATERMARK_BUDGET)
+        val superseded = parents.values.flatten().toSet()
+        val survivingHeads = heads.filterValues { it.recordId !in superseded && it.loginEpoch !in revoked }
+        val survivingRevokes = unacknowledgedRevokeIds - superseded
+        return copy(
+            heads = survivingHeads, unacknowledgedRevokeIds = survivingRevokes,
+            parentRefsByRecord = parents, seenRecordEpochs = epochs, revokedParentIds = revokedParents,
+            revokedEpochs = revoked, actorWatermarks = actors,
+            scopeRevocationWatermark = maxOf(scopeRevocationWatermark, evidence.scopeRevocationWatermark),
+            status = statusFor(survivingHeads, survivingRevokes),
+        )
     }
 
     /** Reclaims rejected observations while retaining accepted causal and revocation evidence. */

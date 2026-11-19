@@ -17,10 +17,13 @@ import mihon.data.sync.transport.AuthGitChannel
 import mihon.data.sync.transport.AuthGitPublishRecord
 import mihon.data.sync.transport.AuthGitPublishResult
 import mihon.data.sync.transport.AuthGitPublishStatus
+import mihon.data.sync.transport.AuthGitReadCursor
+import mihon.data.sync.transport.AuthGitReadRound
 import mihon.data.sync.transport.AuthGitReceiveResult
 import mihon.data.sync.transport.AuthRemoteScopeIndex
 import mihon.data.sync.transport.GitHubSyncTransport
 import mihon.domain.sync.crypto.SyncAeadEngine
+import mihon.domain.sync.crypto.SyncCryptoException
 import mihon.domain.sync.crypto.SyncSpaceMaterial
 import mihon.domain.sync.session.AuthExpiryPolicy
 import mihon.domain.sync.session.AuthHeadSummary
@@ -133,6 +136,8 @@ class AuthSourceSessionExchangePort(
     private val runMutex = Mutex()
     private var activeContext: SourceSessionExchangeContext? = null
     private val cachedReceive = mutableMapOf<String, AuthGitReceiveResult>()
+    private var readRound = AuthGitReadRound()
+    private val readCursors = mutableMapOf<String, AuthGitReadCursor>()
     private val mutableScopeStates = MutableStateFlow<Map<Long, AuthScopeRuntimeProjection>>(emptyMap())
     val scopeStates: StateFlow<Map<Long, AuthScopeRuntimeProjection>> = mutableScopeStates.asStateFlow()
 
@@ -149,6 +154,7 @@ class AuthSourceSessionExchangePort(
     ) {
         runMutex.withLock {
             activeContext = context
+            readRound = AuthGitReadRound()
             cachedReceive.clear()
             try {
                 if (context != null) {
@@ -194,13 +200,84 @@ class AuthSourceSessionExchangePort(
                 return false
             }
             val channel = AuthGitChannel(ctx.transport, aeadEngine)
-            channel.receive(ctx.repository, ctx.material, snapshot, setOf(opaqueScopeId))
+            channel.receive(
+                ctx.repository,
+                ctx.material,
+                snapshot,
+                setOf(opaqueScopeId),
+                round = readRound,
+                cursor = readCursors.getOrPut("${ctx.repository.fullName}:$spaceId:$generation") {
+                    AuthGitReadCursor()
+                },
+                isKnownBlob = { opaque, id, oid -> store.knowsBlob(spaceId, generation, opaque, id, oid) },
+            )
                 .also { cachedReceive[opaqueScopeId] = it }
         }
         if (!canUseCandidate(candidate)) return false
-        for (item in received.records.filter { it.opaqueScopeId == opaqueScopeId }) {
-            val ingested = store.ingestInbox(ctx.material, item.wireEnvelope)
-            if (reportPausedScope(sourceId, opaqueScopeId, ingested.scope.status)) return false
+        if (opaqueScopeId in received.pausedScopeIds) {
+            updateProjection(
+                sourceId,
+                opaqueScopeId,
+                AuthScopeDeliveryState.PAUSED_BUDGET,
+                lastError = "remote auth scope exceeds causal budget",
+            )
+            return false
+        }
+        try {
+            val remote = received.index?.scopes?.get(opaqueScopeId)
+            if (remote != null) {
+                val merged = store.mergeRemoteEvidence(
+                    spaceId,
+                    generation,
+                    opaqueScopeId,
+                    AuthScopeCausalState(
+                        parentRefsByRecord = remote.parentRefsByRecord,
+                        seenRecordEpochs = remote.recordEpochs,
+                        revokedEpochs = remote.revokedEpochs.toSet(),
+                        revokedParentIds = remote.revokedParentIds,
+                        actorWatermarks = remote.actorWatermarks,
+                        scopeRevocationWatermark = remote.scopeRevocationWatermark,
+                    ),
+                )
+                if (reportPausedScope(sourceId, opaqueScopeId, merged.status)) return false
+            }
+            for (item in received.records.filter { it.opaqueScopeId == opaqueScopeId }) {
+                if (!canUseCandidate(candidate)) return false
+                val ingested = store.ingestInbox(ctx.material, item.wireEnvelope)
+                if (reportPausedScope(sourceId, opaqueScopeId, ingested.scope.status)) return false
+                readCursors["${ctx.repository.fullName}:$spaceId:$generation"]?.acknowledge(
+                    received.indexOid,
+                    listOf(item),
+                )
+            }
+        } catch (error: SyncCryptoException) {
+            updateProjection(
+                sourceId,
+                opaqueScopeId,
+                AuthScopeDeliveryState.FAILED,
+                lastError = "remote auth causal proof invalid",
+            )
+            return false
+        }
+        if (received.budgetExhausted) {
+            updateProjection(
+                sourceId,
+                opaqueScopeId,
+                AuthScopeDeliveryState.PAUSED_BUDGET,
+                lastError = "auth round budget reached; next run continues",
+            )
+            return false
+        }
+        if (received.index == null) {
+            if (received.isolatedErrors.isNotEmpty()) {
+                updateProjection(
+                    sourceId,
+                    opaqueScopeId,
+                    AuthScopeDeliveryState.FAILED,
+                    lastError = "remote auth index unavailable",
+                )
+                return false
+            }
         }
         return true
     }
@@ -1011,6 +1088,10 @@ class AuthSourceSessionExchangePort(
 
     private fun AuthScopeCausalState.toRemoteIndex(adapterVersion: Int): AuthRemoteScopeIndex = AuthRemoteScopeIndex(
         headRecordIds = heads.keys.sorted(),
+        parentRefsByRecord = parentRefsByRecord,
+        recordEpochs = seenRecordEpochs,
+        revokeRecordIds = unacknowledgedRevokeIds.sorted(),
+        revokedParentIds = revokedParentIds,
         revokedEpochs = revokedEpochs.sorted(),
         scopeRevocationWatermark = scopeRevocationWatermark,
         actorWatermarks = actorWatermarks.toSortedMap(),

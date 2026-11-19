@@ -16,6 +16,46 @@ import org.junit.jupiter.api.Test
 abstract class AuthSessionProtocolContract {
     protected abstract fun aeadEngine(): SyncAeadEngine
 
+    @Test
+    fun `authenticated graph proof is not a body receipt and preserves revoked epoch after compaction`() {
+        val opaque = "ab".repeat(32)
+        val a = sessionRecord(opaque, recordId = "a", loginEpoch = "epoch-old")
+        val b = sessionRecord(opaque, recordId = "b", seq = 2, loginEpoch = "epoch-old", parentRefs = listOf("a"))
+        val c = sessionRecord(opaque, recordId = "c", seq = 3, loginEpoch = "epoch-current", parentRefs = listOf("b"))
+        val local = AuthScopeCausalState().ingest(a).first
+        val proof = AuthScopeCausalState(
+            parentRefsByRecord = mapOf("a" to emptyList(), "b" to listOf("a"), "c" to listOf("b")),
+            seenRecordEpochs = mapOf("a" to "epoch-old", "b" to "epoch-old", "c" to "epoch-current"),
+            revokedEpochs = setOf("epoch-revoked"),
+            scopeRevocationWatermark = 9,
+        )
+        val metadataOnly = local.mergeEvidence(proof)
+        assertTrue(metadataOnly.heads.isEmpty())
+        assertFalse("c" in metadataOnly.seenRecordIds)
+        assertTrue(metadataOnly.unacknowledgedRevokeIds.isEmpty())
+        val (received, outcome) = metadataOnly.compact().ingest(c)
+        assertEquals(AuthIngestOutcome.ACCEPTED_ACTIVE, outcome)
+        assertEquals(setOf("c"), received.heads.keys)
+        assertEquals(9L, received.scopeRevocationWatermark)
+        assertEquals(AuthIngestOutcome.ACCEPTED_SUPERSEDED, received.ingest(b).second)
+        assertEquals(
+            AuthIngestOutcome.REJECTED_REVOKED_EPOCH,
+            received.ingest(sessionRecord(opaque, recordId = "offline", loginEpoch = "epoch-revoked")).second,
+        )
+    }
+
+    @Test
+    fun `remote causal evidence union rejects cycle and pauses without truncating tombstones`() {
+        val original = AuthScopeCausalState(parentRefsByRecord = mapOf("a" to listOf("b")))
+        assertThrows(SyncCryptoException::class.java) {
+            original.mergeEvidence(AuthScopeCausalState(parentRefsByRecord = mapOf("b" to listOf("a"))))
+        }
+        val full = AuthScopeCausalState(revokedEpochs = (1..256).map { "epoch-$it" }.toSet())
+        val paused = full.mergeEvidence(AuthScopeCausalState(revokedEpochs = setOf("extra")))
+        assertEquals(AuthScopeCausalStatus.PAUSED_REVOCATION_BUDGET, paused.status)
+        assertEquals(full.revokedEpochs, paused.revokedEpochs)
+    }
+
     private fun passwordMaterial(
         spaceId: String = "space-auth-1",
         generation: Long = 1L,
