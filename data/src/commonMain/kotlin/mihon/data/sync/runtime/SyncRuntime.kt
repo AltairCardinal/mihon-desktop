@@ -712,6 +712,29 @@ class SyncRuntime(
     suspend fun resumeIfNeeded(): Boolean {
         val connection = connection() ?: return false
         if (recoveryBlocked(connection)) return false
+        if (connection.enabled && !connection.unsupportedFormat) {
+            val stored = onboarding.storage.connection(connection.spaceId, connection.generation)
+            val actor = handler.await {
+                sync_journalQueries.getCurrentActor(connection.spaceId, connection.generation).executeAsOneOrNull()
+            }
+            if (stored != null && stored.repository() == connection.repository &&
+                actor?.actor_id == stored.actorId && actor.epoch == stored.epoch
+            ) {
+                val material = stored.material.material()
+                sourceSessions.run(material, localOnly = true) {
+                    val current = rawConnection()
+                    current?.enabled == true && current.spaceId == connection.spaceId &&
+                        current.generation == connection.generation && current.repository == connection.repository &&
+                        onboarding.storage.connection(connection.spaceId, connection.generation) == stored &&
+                        handler.await {
+                            sync_journalQueries.getCurrentActor(connection.spaceId, connection.generation)
+                                .executeAsOneOrNull()?.let {
+                                    it.actor_id == stored.actorId && it.epoch == stored.epoch
+                                } == true
+                        }
+                }
+            }
+        }
         if (runStore.active(connection.spaceId, connection.generation) == null) {
             completePendingSetupIfSettled()
         }

@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.source
 
 import android.content.Context
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.data.sync.AndroidPluginAccountSessions
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CoroutineScope
@@ -66,6 +67,19 @@ class AndroidSourceManager(
                             mutableMap[it.id] = it
                             registerStubSource(StubSource.from(it))
                         }
+                    }
+                    val accountSource = extensions.singleOrNull {
+                        it.pkgName == AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE &&
+                            it.versionCode == AndroidPluginAccountSessions.ZAIMANHUA_VERSION_CODE &&
+                            it.authenticatedSignerSha256 == AndroidPluginAccountSessions.ZAIMANHUA_SIGNER_SHA256
+                    }?.sources?.singleOrNull {
+                        it.id == AndroidPluginAccountSessions.ZAIMANHUA_SOURCE_ID && mutableMap[it.id] === it
+                    } as? ConfigurableSource
+                    AndroidPluginAccountSessions.bindInstalledZaimanhua(accountSource) { source ->
+                        val trust = extensionManager.sourceSessionTrust(source)
+                        sourcesMapFlow.value[source.id] === source && trust.trusted &&
+                            trust.identity.ownerPackage == AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE &&
+                            trust.identity.signerSha256 == AndroidPluginAccountSessions.ZAIMANHUA_SIGNER_SHA256
                     }
                     sourcesMapFlow.value = mutableMap
                     _isInitialized.value = true

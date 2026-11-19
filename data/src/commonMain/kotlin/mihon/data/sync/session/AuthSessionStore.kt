@@ -93,6 +93,7 @@ data class StoredAuthInboxEntry(
     val ephemeral: Boolean,
     val receiveByMillis: Long?,
     val receivedAtMillis: Long,
+    val localGuardHmac: String?,
 ) {
     override fun toString(): String =
         "StoredAuthInboxEntry(recordId=$recordId, kind=$kind, status=$status, bytes=${wireEnvelope.size})"
@@ -256,6 +257,18 @@ class AuthSessionStore(
             sync_authQueries.listQueuedAuthOutbox(spaceId, generation)
         }.map(::toOutboxEntry)
 
+    internal suspend fun publishedOutboxForEpochs(
+        spaceId: String,
+        generation: Long,
+        opaqueScopeId: String,
+        epochs: Set<String>,
+    ): List<StoredAuthOutboxEntry> {
+        if (epochs.isEmpty()) return emptyList()
+        return handler.awaitList {
+            sync_authQueries.listPublishedAuthOutboxForEpochs(spaceId, generation, opaqueScopeId, epochs)
+        }.map(::toOutboxEntry)
+    }
+
     suspend fun markOutboxStatus(
         spaceId: String,
         generation: Long,
@@ -286,7 +299,9 @@ class AuthSessionStore(
         material: SyncSpaceMaterial,
         wireEnvelope: ByteArray,
         afterWriteHook: (() -> Unit)? = null,
+        localGuardHmac: String? = null,
     ): AuthInboxIngestResult {
+        require(localGuardHmac == null || localGuardHmac.matches(Regex("[0-9a-f]{64}")))
         val encrypted: AuthEncryptedRecord = AuthSessionCryptoCodec.decodeWireEnvelope(wireEnvelope)
         val record = AuthSessionCryptoCodec.decrypt(aeadEngine, material, encrypted)
         val now = clock()
@@ -367,6 +382,7 @@ class AuthSessionStore(
                     ephemeral = ephemeralPolicy != null,
                     receive_by_millis = ephemeralPolicy?.receiveByMillis,
                     received_at = now,
+                    local_guard_hmac = localGuardHmac,
                 )
             }
             afterWriteHook?.invoke()
@@ -558,5 +574,6 @@ class AuthSessionStore(
         ephemeral = row.ephemeral,
         receiveByMillis = row.receive_by_millis,
         receivedAtMillis = row.received_at,
+        localGuardHmac = row.local_guard_hmac,
     )
 }

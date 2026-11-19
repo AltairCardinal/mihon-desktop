@@ -1,6 +1,6 @@
 # 图源登录态同步 · 剩余执行 roadmap
 
-实施目录 `D:/Codex/worktrees/mihon-source-session-20261115`，分支 `codex/source-browser-session-sync-20261115`，实现基线 `02d6cbab7e`。[后续设计](../architecture/source-session-audit-followup.md)定义契约，[原计划](2026-11-16-source-session-remaining-roadmap.md)保存测试类、固定 APK、原生证据及旧编号。下列第一个未勾选项是默认接续点。新会话从 **A1** 开始，第一个用户验收点是 **B3**。
+实施目录 `D:/Codex/worktrees/mihon-source-session-20261115`，分支 `codex/source-browser-session-sync-20261115`，实现基线 `02d6cbab7e`。[后续设计](../architecture/source-session-audit-followup.md)定义契约，[原计划](2026-11-16-source-session-remaining-roadmap.md)保存测试类、固定 APK、原生证据及旧编号。下列第一个未勾选项是默认接续点，第一个用户验收点是 **B3**。
 
 基线有三处已跟踪的未提交修改（两端 PreparedBrowserCommitTest、SourceSessionPortability）及未跟踪 AndroidHotProfileRecoveryGateTest。先读实际 diff，保留归属；H0 可接续探针。统计沿用旧任务口径 7/20 已验收，另 6 项需要补齐。这里的勾选只跟踪剩余批次，不与旧分母相加。
 
@@ -22,6 +22,8 @@ A2 证据（2026-11-19）：`a2-causal-final` 通过 Desktop JVM 与 Android JVM
 A3 证据（2026-11-19）：`a3-git-final-formatfix` 通过 SQLite 8 项、HTTP 边界 2 项与双端共享协议各 13 项，验证 32 scope/1 MiB 分轮、持久确认与重启续传。后续局部收口由 `a3-last-boundary-green-formatfix` 复验 Git 14 项、实际 HTTP 运行时 8 项与定向 ktlint。主代理独立复核后补验 Git 竞争、未知替换 blob 保留、坏项隔离和活跃 blob 丢失时的重新发布。旧索引保留读取和已认证撤销水位，升级证据不足时保存原树。当前树清理与发布同一提交完成，历史提交仍可能保留旧密文。
 
 B1 证据（2026-11-19）：真实 Compose 选择关闭并注入持久写失败，`b1-create-policy-red-compilefix` 复现旧实现继续进入创建。修复后 `b1-create-policy-green` 通过 5 项 Compose、9 项持久偏好、11 项运行时定向用例与 ktlint。创建前先提交偏好，失败保留仓库和草稿并显示可重试反馈；重建运行时后依然未连接，复用原仓库只写入一次空间引导记录。首次同步及再次重建运行时后的启动同步均未进入会话 I/O，持续读回关闭。默认开启、取消草稿及普通书架同步通过。
+
+B2 阶段证据（2026-11-19）：固定再漫画 1.6.2 在 API 36 ART 经真实安装、原设置回调、HTTPS 登录和保护请求验证账号代次。未注册观察器、坏偏好阻断 HTTP、安装证明失效仍返回旧认证、401 保留旧认证均实际复现。最终 `b2-plugin-art-final` 通过，覆盖公开 200 不授认证、编辑和重进、错误凭据、成功重登、旧实例失效、正式卸载。共享冷恢复 `b2-disable-inflight-green` 复验 28 项，`b2-cold-regression2` 保留未受最后策略复核改动影响的 Store 8 项。Android 分进程的正常、停用、较新本机账号各通过两阶段，证据为 `b2-cold-art-normal`、`b2-cold-art-disabled`、`b2-cold-art-newer-final`。生产前台调度消费合成受信源的持久待应用项，实际 HTTP 观察到 Alice 恢复、选关保留 401 与待重启记录，以及本机 Bob 落盘并保留、Alice 显示冲突。APK 构建、定向 JVM 和格式检查见 `b2-final-art-apks`、`b2-final-fixture-recheck-apk` 与 `b2-plugin-lifecycle-green-apks`。扩展注册晚于首次启动调度和已验证站内退出仍在 B2 内继续。
 
 ## 第二阶段 · Android 日常使用
 

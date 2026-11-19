@@ -64,8 +64,21 @@ interface SourceSessionExchangePort {
     /** Read remote version/revocation metadata, without capturing or applying local secrets. */
     suspend fun reconcile(candidate: SourceSessionExchangeCandidate, stamp: SourceSessionPolicyStamp): Boolean
 
+    suspend fun reconcile(
+        candidate: SourceSessionExchangeCandidate,
+        stamp: SourceSessionPolicyStamp,
+        ingressLease: SourceSessionExchangeLease,
+    ): Boolean = reconcile(candidate, stamp)
+
     /** Every capture, publish and apply boundary must check the lease, including after suspension. */
     suspend fun exchange(candidate: SourceSessionExchangeCandidate, lease: SourceSessionExchangeLease)
+
+    /** Consume already persisted inbox records without contacting the remote repository. */
+    suspend fun recoverLocal(
+        material: SyncSpaceMaterial,
+        candidate: SourceSessionExchangeCandidate,
+        lease: SourceSessionExchangeLease,
+    ) = Unit
 
     data object Unsupported : SourceSessionExchangePort {
         override fun candidates(spaceId: String, generation: Long) = emptyList<SourceSessionExchangeCandidate>()
@@ -105,6 +118,7 @@ class SourceSessionExchangeStage(
     internal suspend fun run(
         material: SyncSpaceMaterial,
         exchangeContext: SourceSessionExchangeContext? = null,
+        localOnly: Boolean = false,
         stillConnected: suspend () -> Boolean,
     ) {
         val owner = currentCoroutineContext().job
@@ -133,7 +147,6 @@ class SourceSessionExchangeStage(
                 // or reconciliation acknowledgement is reused by this provisional consumer.
                 val portable = portable(candidate) ?: continue
                 val admitted = candidate.copy(materials = candidate.materials.filter { it.id in portable.ids })
-                if (!port.reconcile(admitted, initial.stamp)) continue
                 val active = AtomicBoolean(true)
                 val identity = scopeIdentity(candidate.scope)
                 val lease = SourceSessionExchangeLease(initial.stamp) { direction, existingAccount ->
@@ -155,7 +168,14 @@ class SourceSessionExchangeStage(
                     }
                 }
                 try {
-                    if (lease.canTransfer(SourceSessionDirection.PUBLISH)) port.exchange(admitted, lease)
+                    if (localOnly) {
+                        if (lease.canTransfer(SourceSessionDirection.APPLY)) {
+                            port.recoverLocal(material, admitted, lease)
+                        }
+                    } else {
+                        if (!port.reconcile(admitted, initial.stamp, lease)) continue
+                        if (lease.canTransfer(SourceSessionDirection.PUBLISH)) port.exchange(admitted, lease)
+                    }
                 } finally {
                     active.set(false)
                 }

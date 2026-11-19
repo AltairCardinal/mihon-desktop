@@ -41,6 +41,7 @@ import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tachiyomi.domain.source.service.SourceManager
@@ -105,6 +106,8 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
         val deniedRoutes = CopyOnWriteArrayList<String>()
         val loginCalls = AtomicInteger()
         val requestPaths = CopyOnWriteArrayList<String>()
+        val chapterEnvelope = """{"errno":0,"errmsg":"","data":{}}"""
+        val beforeCorruptPreferenceResponse = AtomicReference<(() -> Unit)?>(null)
 
         val sourcePrefs = Injekt.get<SourcePreferences>()
         val trustedPref = sourcePrefs.trustedExtensions()
@@ -126,13 +129,17 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                             val parts = field.split('=', limit = 2)
                             parts[0] to URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
                         }
-                        val accepted = request.method == "POST" &&
-                            fields["username"] == "fixture-account-b" &&
+                        val token = when (fields["username"]) {
+                            "fixture-account-a" -> "fixture-token-a"
+                            "fixture-account-b" -> "fixture-token-b"
+                            else -> null
+                        }
+                        if (request.method == "POST" && token != null &&
                             fields["passwd"] == "5f4dcc3b5aa765d61d8327deb882cf99"
-                        if (accepted) {
+                        ) {
                             MockResponse.Builder()
                                 .code(200)
-                                .body("""{"errno":0,"errmsg":"","data":{"user":{"token":"fixture-token-b"}}}""")
+                                .body("""{"errno":0,"errmsg":"","data":{"user":{"token":"$token"}}}""")
                                 .build()
                         } else {
                             MockResponse.Builder()
@@ -141,13 +148,19 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                                 .build()
                         }
                     }
-                    "/app/v1/fixture/account-a" -> MockResponse.Builder()
+                    "/app/v1/comic/chapter/fixture-public" -> MockResponse(code = 200, body = chapterEnvelope)
+                    "/app/v1/comic/chapter/fixture-rejected" -> MockResponse(code = 401, body = chapterEnvelope)
+                    "/app/v1/comic/chapter/fixture-corrupt-preference" -> {
+                        checkNotNull(beforeCorruptPreferenceResponse.get()).invoke()
+                        MockResponse(code = 200, body = chapterEnvelope)
+                    }
+                    "/app/v1/comic/chapter/fixture-a" -> MockResponse.Builder()
                         .code(if (request.headers["Authorization"] == "Bearer fixture-token-a") 200 else 401)
-                        .body("{}")
+                        .body(chapterEnvelope)
                         .build()
-                    "/app/v1/fixture/account-b" -> MockResponse.Builder()
+                    "/app/v1/comic/chapter/fixture-b" -> MockResponse.Builder()
                         .code(if (request.headers["Authorization"] == "Bearer fixture-token-b") 200 else 401)
-                        .body("{}")
+                        .body(chapterEnvelope)
                         .build()
                     else -> MockResponse.Builder().code(404).body("undeclared path").build()
                 }
@@ -155,7 +168,6 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
         }
         server.start()
 
-        var pluginWatch: AndroidPluginAccountWatch? = null
         var cookieWatch: eu.kanade.tachiyomi.network.AndroidCookieWatch? = null
         try {
             // Preserve production NetworkHelper interceptors; redirect only the final loopback socket/TLS.
@@ -220,6 +232,7 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
             ) { "Failed to inspect pinned Zaimanhua APK archive" }
             assertEquals(AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE, archiveInfo.packageName)
             val versionCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
+            assertEquals(APK_VERSION_CODE, versionCode)
             Injekt.get<TrustExtension>().trust(
                 AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE,
                 versionCode,
@@ -253,11 +266,9 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                 .putString("TOKEN", "fixture-token-a")
                 .commit()
 
-            val declaration = AndroidPluginAccountSessions.zaimanhuaDeclaration(
-                source = source,
-                signerSha256 = AndroidPluginAccountSessions.ZAIMANHUA_SIGNER_SHA256,
-            )
-            pluginWatch = checkNotNull(AndroidPluginAccountSessions.watch(source, declaration))
+            val pluginWatch = checkNotNull(AndroidPluginAccountSessions.currentWatch(source)) {
+                "The installed and registered plugin did not receive its production account watch"
+            }
             val cookieUrl = "https://v4api.zaimanhua.com/".toHttpUrl()
             cookieWatch = checkNotNull(
                 AndroidCookieChanges.watch(
@@ -267,24 +278,35 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                 ),
             )
 
-            // 1. Account A authenticated request succeeds with seeded token.
-            val captureA = AndroidPluginAccountSessions.begin(pluginWatch)
-            val codeA = withContext(Dispatchers.IO) {
+            val publicCode = withContext(Dispatchers.IO) {
                 httpSource.client.newCall(
                     Request.Builder()
-                        .url("https://v4api.zaimanhua.com/app/v1/fixture/account-a")
+                        .url("https://v4api.zaimanhua.com/app/v1/comic/chapter/fixture-public")
                         .header("Authorization", "Bearer fixture-token-a")
                         .build(),
                 ).execute().use { it.code }
             }
-            assertEquals(200, codeA)
+            assertEquals(200, publicCode)
+            assertEquals(
+                AndroidPluginAccountObservation.Unauthenticated,
+                AndroidPluginAccountSessions.collect(pluginWatch, AndroidPluginAccountSessions.begin(pluginWatch)),
+            )
             assertEquals(0, loginCalls.get())
-            val authA = AndroidPluginAccountSessions.recordProtectedAuthResult(
-                watch = pluginWatch,
-                capture = captureA,
-                httpSuccess = true,
-                responseCode = codeA,
-            ) as AndroidPluginAccountObservation.Authenticated
+            assertTrue(prefs.edit().remove("TOKEN").commit())
+
+            // 1. Account A logs in through the pinned client and requests a protected chapter.
+            val captureA = AndroidPluginAccountSessions.begin(pluginWatch)
+            val codeA = withContext(Dispatchers.IO) {
+                httpSource.client.newCall(
+                    Request.Builder()
+                        .url("https://v4api.zaimanhua.com/app/v1/comic/chapter/fixture-a")
+                        .build(),
+                ).execute().use { it.code }
+            }
+            assertEquals(200, codeA)
+            assertEquals(1, loginCalls.get())
+            val authA = AndroidPluginAccountSessions.collect(pluginWatch, captureA)
+                as AndroidPluginAccountObservation.Authenticated
             assertEquals(SourceSessionAccountIdentity.Known("fixture-account-a"), authA.account)
             assertEquals("fixture-token-a", authA.token)
 
@@ -329,7 +351,7 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                     AndroidPluginAccountSessions.collect(pluginWatch, captureA)
                         is AndroidPluginAccountObservation.Authenticated,
                 )
-                assertEquals(0, loginCalls.get())
+                assertEquals(1, loginCalls.get())
 
                 // Re-enter settings reads original SharedPreferences node without invalidating A.
                 val reopenedFragment = mountSettingsFragment()
@@ -358,15 +380,6 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                     AndroidPluginAccountSessions.collect(pluginWatch, oldCapture),
                 )
                 assertEquals(
-                    AndroidPluginAccountObservation.Stale,
-                    AndroidPluginAccountSessions.recordProtectedAuthResult(
-                        watch = pluginWatch,
-                        capture = oldCapture,
-                        httpSuccess = true,
-                        responseCode = 200,
-                    ),
-                )
-                assertEquals(
                     AndroidCookieObservation.Stale,
                     AndroidCookieChanges.collect(cookieWatch, oldCookieCapture, network.cookieJar),
                 )
@@ -388,21 +401,16 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                 val failedCode = withContext(Dispatchers.IO) {
                     httpSource.client.newCall(
                         Request.Builder()
-                            .url("https://v4api.zaimanhua.com/app/v1/fixture/account-b")
+                            .url("https://v4api.zaimanhua.com/app/v1/comic/chapter/fixture-b")
                             .build(),
                     ).execute().use { it.code }
                 }
                 assertEquals(401, failedCode)
-                assertEquals(1, loginCalls.get())
+                assertEquals(2, loginCalls.get())
                 assertEquals("", prefs.getString("TOKEN", null))
                 assertEquals(
                     AndroidPluginAccountObservation.Unauthenticated,
-                    AndroidPluginAccountSessions.recordProtectedAuthResult(
-                        watch = pluginWatch,
-                        capture = failedCapture,
-                        httpSuccess = false,
-                        responseCode = failedCode,
-                    ),
+                    AndroidPluginAccountSessions.collect(pluginWatch, failedCapture),
                 )
 
                 // 5. Valid credentials for B re-login on real protected request and mint new epoch B.
@@ -418,26 +426,16 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                 val codeB = withContext(Dispatchers.IO) {
                     httpSource.client.newCall(
                         Request.Builder()
-                            .url("https://v4api.zaimanhua.com/app/v1/fixture/account-b")
+                            .url("https://v4api.zaimanhua.com/app/v1/comic/chapter/fixture-b")
                             .build(),
                     ).execute().use { it.code }
                 }
                 assertEquals(200, codeB)
-                assertEquals(2, loginCalls.get())
+                assertEquals(3, loginCalls.get())
                 assertEquals("fixture-token-b", prefs.getString("TOKEN", null))
 
-                val cookieObs = AndroidCookieChanges.collect(
-                    cookieWatch,
-                    AndroidCookieChanges.begin(cookieWatch),
-                    network.cookieJar,
-                )
-                val authB = AndroidPluginAccountSessions.recordProtectedAuthResult(
-                    watch = pluginWatch,
-                    capture = captureB,
-                    httpSuccess = true,
-                    responseCode = codeB,
-                    cookieObservation = cookieObs,
-                ) as AndroidPluginAccountObservation.Authenticated
+                val authB = AndroidPluginAccountSessions.collect(pluginWatch, captureB)
+                    as AndroidPluginAccountObservation.Authenticated
                 assertNotEquals(authA.loginEpoch, authB.loginEpoch)
                 assertEquals(SourceSessionAccountIdentity.Known("fixture-account-b"), authB.account)
                 assertEquals("fixture-token-b", authB.token)
@@ -451,24 +449,83 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                     assertEquals("fixture-account-b", userPref.text)
                     assertTrue(tokenPref.summary.toString().contains("已登录"))
                 }
+                beforeCorruptPreferenceResponse.set { check(prefs.edit().putBoolean("TOKEN", true).commit()) }
+                val codeWithBrokenPreference = try {
+                    withContext(Dispatchers.IO) {
+                        network.client.newCall(
+                            Request.Builder()
+                                .url("https://v4api.zaimanhua.com/app/v1/comic/chapter/fixture-corrupt-preference")
+                                .header("Authorization", "Bearer fixture-token-b")
+                                .build(),
+                        ).execute().use { it.code }
+                    }
+                } catch (_: java.io.IOException) {
+                    -1
+                } finally {
+                    assertTrue(prefs.edit().putString("TOKEN", "fixture-token-b").commit())
+                }
+                val owner = extensionManager.installedExtensionsFlow.value.single {
+                    it.sources.any { candidate -> candidate === source }
+                }
+                val installedApk = File(checkNotNull(owner.sourceSessionArtifactPath))
+                val installedTimestamp = installedApk.lastModified()
+                assertTrue(installedApk.setLastModified(installedTimestamp - 120_000L))
+                val afterArtifactChanged = try {
+                    assertTrue(sourceManager.get(source.id) === source)
+                    AndroidPluginAccountSessions.collect(pluginWatch, captureB)
+                } finally {
+                    assertTrue(installedApk.setLastModified(installedTimestamp))
+                }
+                val rejected = withContext(Dispatchers.IO) {
+                    network.client.newCall(
+                        Request.Builder()
+                            .url("https://v4api.zaimanhua.com/app/v1/comic/chapter/fixture-rejected")
+                            .header("Authorization", "Bearer fixture-token-b")
+                            .build(),
+                    ).execute().use { it.code }
+                }
+                val afterRejection = AndroidPluginAccountSessions.collect(
+                    pluginWatch,
+                    AndroidPluginAccountSessions.begin(pluginWatch),
+                )
+                assertEquals(
+                    listOf(
+                        200,
+                        401,
+                        AndroidPluginAccountObservation.Stale,
+                        AndroidPluginAccountObservation.Unauthenticated,
+                    ),
+                    listOf(codeWithBrokenPreference, rejected, afterArtifactChanged, afterRejection),
+                )
                 assertTrue(
                     "Unexpected socket escape or undeclared Zaimanhua host: $deniedRoutes",
                     deniedRoutes.none { it.startsWith("socket:") || "zaimanhua" in it.lowercase() },
                 )
                 assertEquals(
                     listOf(
-                        "/app/v1/fixture/account-a",
+                        "/app/v1/comic/chapter/fixture-public",
                         "/v1/login/passwd",
-                        "/app/v1/fixture/account-b",
+                        "/app/v1/comic/chapter/fixture-a",
                         "/v1/login/passwd",
-                        "/app/v1/fixture/account-b",
+                        "/app/v1/comic/chapter/fixture-b",
+                        "/v1/login/passwd",
+                        "/app/v1/comic/chapter/fixture-b",
+                        "/app/v1/comic/chapter/fixture-corrupt-preference",
+                        "/app/v1/comic/chapter/fixture-rejected",
                     ),
                     requestPaths.toList(),
                 )
             }
             prefs.edit().clear().commit()
+            val installedExtension = extensionManager.installedExtensionsFlow.value.single {
+                it.sources.any { candidate -> candidate === source }
+            }
+            extensionManager.uninstallExtension(installedExtension)
+            withTimeout(10_000) {
+                while (sourceManager.get(source.id) === source) delay(25)
+            }
+            assertNull(AndroidPluginAccountSessions.currentWatch(source))
         } finally {
-            pluginWatch?.let(AndroidPluginAccountSessions::close)
             cookieWatch?.let(AndroidCookieChanges::close)
             ExtensionLoader.uninstallPrivateExtension(context, AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE)
             if (trustWasSet) trustedPref.set(originalTrust) else trustedPref.delete()
@@ -484,7 +541,7 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
         const val APK_NAME = "tachiyomi-zh.zaimanhua-v1.6.2.apk"
         const val APK_SIZE = 63311L
         const val APK_SHA256 = "dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3"
-        const val APK_VERSION_CODE = 2L
+        const val APK_VERSION_CODE = 106002L
         const val P12_NAME = "sb07-loopback-fixture.p12"
         const val P12_SHA256 = "740fd25d716dabb72e72082879367f41e20c9541dd6457af16970a6ff36fbff4"
         const val P12_PASSWORD = "sb07-public-test-fixture"

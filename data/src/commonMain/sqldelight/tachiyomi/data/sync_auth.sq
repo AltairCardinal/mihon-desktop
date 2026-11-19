@@ -49,6 +49,7 @@ CREATE TABLE sync_auth_inbox (
     ephemeral INTEGER AS Boolean NOT NULL DEFAULT 0,
     receive_by_millis INTEGER,
     received_at INTEGER NOT NULL,
+    local_guard_hmac TEXT,
     PRIMARY KEY (space_id, generation, opaque_scope_id, record_id)
 );
 
@@ -119,6 +120,13 @@ SELECT * FROM sync_auth_outbox
 WHERE space_id = ? AND generation = ? AND opaque_scope_id = ?
 ORDER BY created_at, record_id;
 
+listPublishedAuthOutboxForEpochs:
+SELECT * FROM sync_auth_outbox
+WHERE space_id = :spaceId AND generation = :generation AND opaque_scope_id = :scopeId
+  AND status = 'PUBLISHED' AND record_kind = 'SESSION' AND login_epoch IN :epochs
+ORDER BY created_at DESC, record_id DESC
+LIMIT 257;
+
 markAuthOutboxStatus:
 UPDATE sync_auth_outbox
 SET status = ?
@@ -156,8 +164,9 @@ INSERT INTO sync_auth_inbox(
     status,
     ephemeral,
     receive_by_millis,
-    received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    received_at,
+    local_guard_hmac
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(space_id, generation, opaque_scope_id, record_id) DO UPDATE SET
     status = excluded.status;
 

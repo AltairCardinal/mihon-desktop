@@ -175,8 +175,20 @@ class AuthSourceSessionExchangePort(
     override suspend fun reconcile(
         candidate: SourceSessionExchangeCandidate,
         stamp: SourceSessionPolicyStamp,
+    ): Boolean = reconcileWithLease(candidate, null)
+
+    override suspend fun reconcile(
+        candidate: SourceSessionExchangeCandidate,
+        stamp: SourceSessionPolicyStamp,
+        ingressLease: SourceSessionExchangeLease,
+    ): Boolean = reconcileWithLease(candidate, ingressLease)
+
+    private suspend fun reconcileWithLease(
+        candidate: SourceSessionExchangeCandidate,
+        ingressLease: SourceSessionExchangeLease?,
     ): Boolean {
         if (!canUseCandidate(candidate)) return false
+        if (ingressLease != null && !ingressLease.canTransfer(SourceSessionDirection.APPLY)) return false
         val ctx = activeContext ?: return false
         val spaceId = ctx.material.descriptor.spaceId
         val generation = ctx.material.descriptor.generation
@@ -184,6 +196,8 @@ class AuthSourceSessionExchangePort(
         val scopeKey = platformAdapter.canonicalScopeKey(candidate)
         val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
         val sourceId = candidate.scope.source.sourceId
+        val localCapture = if (ingressLease != null) platformAdapter.capture(candidate) else null
+        if (ingressLease != null && !ingressLease.canTransfer(SourceSessionDirection.APPLY)) return false
 
         val persisted = store.scope(spaceId, generation, opaqueScopeId)
         if (reportPausedScope(sourceId, opaqueScopeId, persisted?.status)) return false
@@ -213,7 +227,15 @@ class AuthSourceSessionExchangePort(
             )
                 .also { cachedReceive[opaqueScopeId] = it }
         }
-        if (!canUseCandidate(candidate)) return false
+        if (!canUseCandidate(candidate) ||
+            (ingressLease != null && !ingressLease.canTransfer(SourceSessionDirection.APPLY)) ||
+            (
+                localCapture != null &&
+                    !platformAdapter.isLocalGenerationCurrent(candidate, localCapture.localOperationGeneration)
+                )
+        ) {
+            return false
+        }
         if (opaqueScopeId in received.pausedScopeIds) {
             updateProjection(
                 sourceId,
@@ -243,7 +265,12 @@ class AuthSourceSessionExchangePort(
             }
             for (item in received.records.filter { it.opaqueScopeId == opaqueScopeId }) {
                 if (!canUseCandidate(candidate)) return false
-                val ingested = store.ingestInbox(ctx.material, item.wireEnvelope)
+                if (ingressLease != null && !ingressLease.canTransfer(SourceSessionDirection.APPLY)) return false
+                val ingested = store.ingestInbox(
+                    ctx.material,
+                    item.wireEnvelope,
+                    localGuardHmac = localCapture?.let { localGuardHmac(ctx.material, opaqueScopeId, it) },
+                )
                 if (reportPausedScope(sourceId, opaqueScopeId, ingested.scope.status)) return false
                 readCursors["${ctx.repository.fullName}:$spaceId:$generation"]?.acknowledge(
                     received.indexOid,
@@ -298,7 +325,7 @@ class AuthSourceSessionExchangePort(
 
         // Step 1: Apply pending persistent inbox entries (receive direction) before publishing local state.
         val appliedOrBlockedByInbox = processPendingInbox(
-            ctx = ctx,
+            material = material,
             candidate = candidate,
             lease = lease,
             opaqueScopeId = opaqueScopeId,
@@ -422,6 +449,24 @@ class AuthSourceSessionExchangePort(
                 lastError = pubResult.error ?: pubResult.status.name,
             )
         }
+    }
+
+    override suspend fun recoverLocal(
+        material: SyncSpaceMaterial,
+        candidate: SourceSessionExchangeCandidate,
+        lease: SourceSessionExchangeLease,
+    ) {
+        if (!canUseCandidate(candidate)) return
+        val scopeKey = platformAdapter.canonicalScopeKey(candidate)
+        val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(
+            AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+            scopeKey,
+        )
+        ensureHydratedFromStore(
+            material,
+            store.scope(material.descriptor.spaceId, material.descriptor.generation, opaqueScopeId),
+        )
+        processPendingInbox(material, candidate, lease, opaqueScopeId)
     }
 
     /**
@@ -689,12 +734,11 @@ class AuthSourceSessionExchangePort(
     }
 
     private suspend fun processPendingInbox(
-        ctx: SourceSessionExchangeContext,
+        material: SyncSpaceMaterial,
         candidate: SourceSessionExchangeCandidate,
         lease: SourceSessionExchangeLease,
         opaqueScopeId: String,
     ): Boolean {
-        val material = ctx.material
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
         val sourceId = candidate.scope.source.sourceId
@@ -713,16 +757,68 @@ class AuthSourceSessionExchangePort(
         val record = store.decryptInboxEntry(material, latestEntry)
 
         // Check existing local session identity before applying a SESSION record (never silently overwrite).
-        val localCapture = platformAdapter.capture(candidate)
-        val localHasSession = localCapture != null &&
-            (localCapture.cookies.isNotEmpty() || localCapture.extraMaterials.isNotEmpty())
-        val localDigest = localCapture?.let(::captureDigestHex)
+        if (!lease.canTransfer(SourceSessionDirection.APPLY)) return true
+        val localCapture = platformAdapter.capture(candidate) ?: run {
+            updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.NEEDS_ADAPTER)
+            return true
+        }
+        if (!lease.canTransfer(SourceSessionDirection.APPLY)) return true
+        val localHasSession = localCapture.cookies.isNotEmpty() || localCapture.extraMaterials.isNotEmpty()
+        val localDigest = captureDigestHex(localCapture)
+        val guard = latestEntry.localGuardHmac
+        val previousDigest = syncedMaterialDigests[opaqueScopeId]
+        val publishedEpoch = if (record.kind == AuthRecordKind.REVOKE && localHasSession) {
+            val published = store.publishedOutboxForEpochs(spaceId, generation, opaqueScopeId, record.revokedEpochs)
+            if (published.size > 256) {
+                null
+            } else {
+                published.firstNotNullOfOrNull { entry ->
+                    val sent = runCatching {
+                        AuthSessionCryptoCodec.decrypt(
+                            aeadEngine,
+                            material,
+                            AuthSessionCryptoCodec.decodeWireEnvelope(entry.wireEnvelope),
+                        )
+                    }.getOrNull()
+                    sent?.loginEpoch?.takeIf {
+                        sent.kind == AuthRecordKind.SESSION && materialsDigestHex(sent.materials) == localDigest
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        val guardMatches = guard != null && guard == localGuardHmac(material, opaqueScopeId, localCapture)
+        val legacyKnown = guard == null &&
+            ((previousDigest != null && previousDigest == localDigest) || publishedEpoch != null)
+        if (!lease.canTransfer(SourceSessionDirection.APPLY)) return true
+        if ((guard != null && !guardMatches) || (guard == null && localHasSession && !legacyKnown)) {
+            store.recordApplyOutcome(spaceId, generation, opaqueScopeId, record.recordId, AuthInboxStatus.CONFLICT)
+            updateProjection(
+                sourceId,
+                opaqueScopeId,
+                AuthScopeDeliveryState.CONFLICT,
+                conflictOptions = listOf(
+                    AuthScopeConflictOption(
+                        recordId = record.recordId,
+                        actorId = record.actorId,
+                        kind = record.kind,
+                        recordedAtMillis = record.recordedAtMillis,
+                        accountKnown = record.accountIdentity is SourceSessionAccountIdentity.Known,
+                    ),
+                ),
+            )
+            return true
+        }
 
         if (record.kind == AuthRecordKind.REVOKE && localHasSession) {
             val lastKnownDigest = syncedMaterialDigests[opaqueScopeId]
             // If the user logged into a brand-new local session concurrently with a remote REVOKE,
             // surface CONFLICT instead of silently wiping the newer local login.
-            if (lastKnownDigest != null && localDigest != null && localDigest != lastKnownDigest) {
+            val knownEpoch = activeEpochs[opaqueScopeId]
+            val appliedMatches = lastKnownDigest != null && localDigest == lastKnownDigest &&
+                knownEpoch != null && knownEpoch in record.revokedEpochs
+            if (!appliedMatches && publishedEpoch == null) {
                 store.recordApplyOutcome(
                     spaceId,
                     generation,
@@ -810,9 +906,7 @@ class AuthSourceSessionExchangePort(
         if (!lease.canTransfer(SourceSessionDirection.APPLY, existingAccountForLease)) {
             return true
         }
-        if (localCapture != null &&
-            !platformAdapter.isLocalGenerationCurrent(candidate, localCapture.localOperationGeneration)
-        ) {
+        if (!platformAdapter.isLocalGenerationCurrent(candidate, localCapture.localOperationGeneration)) {
             return true
         }
 
@@ -821,8 +915,10 @@ class AuthSourceSessionExchangePort(
             candidate = candidate,
             opaqueScopeId = opaqueScopeId,
             record = record,
-            expectedPreimage = localCapture?.rawPreimageCookies.orEmpty(),
+            expectedPreimage = localCapture.rawPreimageCookies,
             resolvedKeepingHeadId = null,
+            lease = lease,
+            existingAccountForLease = existingAccountForLease,
         )
         return true
     }
@@ -834,6 +930,8 @@ class AuthSourceSessionExchangePort(
         record: AuthSessionRecord,
         expectedPreimage: List<SessionCookie>,
         resolvedKeepingHeadId: String?,
+        lease: SourceSessionExchangeLease? = null,
+        existingAccountForLease: SourceSessionAccountIdentity? = null,
     ): PlatformSessionApplyOutcome {
         if (!canUseCandidate(candidate) || record.scopeId != platformAdapter.canonicalScopeKey(candidate) ||
             record.adapterId != candidate.scope.adapter.id || record.adapterVersion != candidate.scope.adapter.version
@@ -859,6 +957,9 @@ class AuthSourceSessionExchangePort(
             .map { it.toSessionCookie() }
         val extraMaterials = record.materials.filter { it.kind != AuthMaterialKind.PERSISTENT_COOKIE }
 
+        if (lease != null && !lease.canTransfer(SourceSessionDirection.APPLY, existingAccountForLease)) {
+            return PlatformSessionApplyOutcome.LocalNewerOrConflict
+        }
         val outcome = platformAdapter.apply(
             candidate = candidate,
             cookies = cookies,
@@ -1024,10 +1125,6 @@ class AuthSourceSessionExchangePort(
                 }
             }
         }
-        val latestActiveHead = scope.causalState.heads.values.maxByOrNull { it.recordedAtMillis }
-        if (latestActiveHead != null && latestActiveHead.loginEpoch.isNotBlank()) {
-            activeEpochs.putIfAbsent(opaqueScopeId, latestActiveHead.loginEpoch)
-        }
     }
 
     private fun updateProjection(
@@ -1053,6 +1150,33 @@ class AuthSourceSessionExchangePort(
 
     private fun captureDigestHex(capture: PlatformSessionCapture): String =
         materialsDigestHex(capture.cookies.map { it.toAuthMaterialItem() } + capture.extraMaterials)
+
+    private fun localGuardHmac(
+        material: SyncSpaceMaterial,
+        opaqueScopeId: String,
+        capture: PlatformSessionCapture,
+    ): String {
+        val key = AuthSessionCryptoCodec.deriveSubkeys(material).namingKey.bytes
+        val account = when (val identity = capture.account) {
+            SourceSessionAccountIdentity.Unknown -> "unknown"
+            is SourceSessionAccountIdentity.Known -> "known:${identity.id}"
+        }
+        val items = (capture.cookies.map { it.toAuthMaterialItem() } + capture.extraMaterials)
+            .sortedWith(compareBy({ it.kind.name }, { it.origin.orEmpty() }, { it.domain }, { it.path }, { it.name }))
+        val fields = listOf("mihon-auth-local-guard-v1", opaqueScopeId, account) + items.flatMap { item ->
+            listOf(
+                item.kind.name, item.origin.orEmpty(), item.domain, item.hostOnly.toString(), item.path, item.name,
+                item.value, item.expiresAtMillis?.toString().orEmpty(), item.secure.toString(),
+                item.httpOnly.toString(), item.sameSite,
+            )
+        }
+        return try {
+            fields.joinToString("") { "${it.length}:$it" }
+                .encodeToByteArray().toByteString().hmacSha256(key.toByteString()).hex()
+        } finally {
+            key.fill(0)
+        }
+    }
 
     private fun canUseCandidate(candidate: SourceSessionExchangeCandidate): Boolean =
         candidate.scope.problem() == null && candidate.adapterSupported &&
