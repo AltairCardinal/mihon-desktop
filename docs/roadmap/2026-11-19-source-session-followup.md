@@ -187,6 +187,8 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 
 `f-windows-visible-ime` 使用本轮候选源码、实际 Compose／WebView2 窗口和只读诊断桥。窗口身份匹配，点击后可见输入焦点，系统键事件在 DOM 记录 `compositionstart=1`、`compositionupdate=2`、`compositionend=1`。本轮可见字段最终为拉丁字母，尚未观察到中文候选确认及上屏。通过本次夹具的独立回环关闭入口正常释放窗口，协调器 exit 0，本次 JVM 和监听端口均退出。
 
+`f-windows-visible-ime-pinyin` 使用新的隔离实例复验。诊断确认目标窗口已在前台、WebView2 controller 可见且页面发出 `ready`。首次截图与前置窗口后的复查均只显示黑色客户区，无法定位输入框。此次没有派发输入，中文候选状态仍未确认。回环关闭返回 200，窗口、JVM 和监听端口均正常退出。
+
 | 平台 | 已验证路径 | 站点及剩余验收 |
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
