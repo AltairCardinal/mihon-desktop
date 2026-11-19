@@ -34,7 +34,6 @@ class WebViewActivity : BaseActivity() {
     private val network: NetworkHelper by injectLazy()
 
     private var assistUrl: String? = null
-    private var cookieVisit: eu.kanade.tachiyomi.network.AndroidCookieVisit? = null
 
     init {
         registerSecureActivity(this)
@@ -71,8 +70,6 @@ class WebViewActivity : BaseActivity() {
             return
         }
         assistUrl = url
-        cookieVisit =
-            runCatching { eu.kanade.tachiyomi.network.AndroidCookieChanges.openWebView(url.toHttpUrl()) }.getOrNull()
 
         var headers = emptyMap<String, String>()
         (sourceManager.get(intent.extras!!.getLong(SOURCE_KEY)) as? HttpSource)?.let { source ->
@@ -89,14 +86,7 @@ class WebViewActivity : BaseActivity() {
                 initialTitle = intent.extras?.getString(TITLE_KEY),
                 url = url,
                 headers = headers,
-                onUrlChange = {
-                    assistUrl = it
-                    cookieVisit?.let { visit ->
-                        runCatching {
-                            eu.kanade.tachiyomi.network.AndroidCookieChanges.webViewNavigation(visit, it.toHttpUrl())
-                        }
-                    }
-                },
+                onUrlChange = { assistUrl = it },
                 onShare = this::shareWebpage,
                 onOpenInBrowser = this::openInBrowser,
                 onClearCookies = this::clearCookies,
@@ -110,7 +100,6 @@ class WebViewActivity : BaseActivity() {
     }
 
     override fun finish() {
-        finishCookieVisit()
         super.finish()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(
@@ -122,16 +111,6 @@ class WebViewActivity : BaseActivity() {
             @Suppress("DEPRECATION")
             overridePendingTransition(R.anim.shared_axis_x_pop_enter, R.anim.shared_axis_x_pop_exit)
         }
-    }
-
-    override fun onDestroy() {
-        finishCookieVisit()
-        super.onDestroy()
-    }
-
-    private fun finishCookieVisit() {
-        cookieVisit?.let { eu.kanade.tachiyomi.network.AndroidCookieChanges.returnFromWebView(it) }
-        cookieVisit = null
     }
 
     private fun shareWebpage(url: String) {

@@ -100,8 +100,8 @@ fun WebViewScreenContent(
     }
 
     val ownerDisposing = remember { booleanArrayOf(false) }
-    val cookieVisit = remember { AndroidCookieChanges.openWebView(url.toHttpUrlOrNull()) }
-    val pageOwner = remember(cookieVisit) { CookieWebViewPageOwner(cookieVisit) }
+    val cookieVisit = remember(profile) { AndroidCookieChanges.openWebView(url.toHttpUrlOrNull(), profile) }
+    val pageOwner = remember(cookieVisit) { CookieWebViewPageOwner(cookieVisit, profile) }
     DisposableEffect(pageOwner) {
         onDispose {
             ownerDisposing[0] = true
@@ -373,7 +373,10 @@ fun WebViewScreenContent(
 }
 
 /** One composition owns every actual peer, including a popped child whose release failed. */
-private class CookieWebViewPageOwner(private val visit: eu.kanade.tachiyomi.network.AndroidCookieVisit) {
+private class CookieWebViewPageOwner(
+    private val visit: eu.kanade.tachiyomi.network.AndroidCookieVisit,
+    private val profile: AndroidCookieSessions.BrowserProfile,
+) {
     private val peers = java.util.IdentityHashMap<WebView, WebViewWindow>()
     private var finished = false
     private var returned = false
@@ -401,6 +404,7 @@ private class CookieWebViewPageOwner(private val visit: eu.kanade.tachiyomi.netw
         if (finished && peers.isEmpty() && !returned) {
             returned = true
             AndroidCookieChanges.returnFromWebView(visit)
+            profile.release()
         }
     }
 }

@@ -674,6 +674,69 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         }
     }
 
+    @Test
+    fun anAlreadyOpenInternalPageCannotChangeTheNewProfileObservation() = runBlocking<Unit> {
+        awaitRestart()
+        val name = requireNotNull(receipts.getString("reservedProfile", null))
+        assertTrue(namedCookieHeader(name).isEmpty())
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        val watch = requireNotNull(AndroidCookieChanges.watch(reservedScope(), MANAGED, "https://$HOST/".toHttpUrl()))
+        val requested = CountDownLatch(1)
+        val respond = CountDownLatch(1)
+        try {
+            server { request ->
+                if (request.url.encodedPath != "/late-browser") return@server null
+                val cookie = request.headers["Cookie"].orEmpty()
+                requested.countDown()
+                if (respond.await(20, TimeUnit.SECONDS) && "$SID=default-session" in cookie) {
+                    MockResponse.Builder().body("<html><body>Previous account</body></html>")
+                        .addHeader("Content-Type", "text/html")
+                        .addHeader("Set-Cookie", "$SID=browser-old; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600")
+                        .build()
+                } else {
+                    MockResponse(code = 401)
+                }
+            }.use { server ->
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                val url = "http://$HOST:${server.port}/late-browser"
+                val activity = instrumentation.startActivitySync(
+                    WebViewActivity.newIntent(context, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                var current: Long? = null
+                var lastEvent = 0L
+                try {
+                    assertTrue(
+                        "The old WebView must begin the request in Default",
+                        withContext(Dispatchers.IO) { requested.await(8, TimeUnit.SECONDS) },
+                    )
+                    lastEvent = requireNotNull(AndroidCookieChanges.events(watch).events.lastOrNull()).sequence
+                    assertEquals(AndroidCookieImportResult.Applied, activateReserved(old))
+                    current = requireNotNull(AndroidCookieChanges.hostOperationGeneration(HOST))
+                    respond.countDown()
+                    withTimeout(8_000) {
+                        while ("$SID=browser-old" !in defaultLocalCookies()) delay(50)
+                    }
+                    assertTrue("$SID=named-session" in namedCookieHeader(name))
+                    assertEquals(200 to "named|dark", request(server, "/protected"))
+                } finally {
+                    respond.countDown()
+                    instrumentation.runOnMainSync { activity.finish() }
+                    instrumentation.waitForIdleSync()
+                }
+                withTimeout(8_000) {
+                    while (!withContext(Dispatchers.Main.immediate) { activity.isDestroyed }) delay(25)
+                    while (AndroidCookieWebViewReleases.hasPending) delay(25)
+                }
+                assertEquals(current, AndroidCookieChanges.hostOperationGeneration(HOST))
+                val after = AndroidCookieChanges.events(watch, lastEvent)
+                assertTrue(after.events.isEmpty())
+                assertFalse(after.rescanRequired)
+            }
+        } finally {
+            AndroidCookieChanges.close(watch)
+        }
+    }
+
     private suspend fun assertNamedProfilePrecondition() {
         assertTrue("The named store must contain the staged SID", "$SID=named-session" in namedCookieHeader())
     }
@@ -839,6 +902,7 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
             "clear-while-missing",
             "known-named",
             "webview-named",
+            "webview-late-page",
             "provider-mismatch",
             "retire-default",
             "retire-unavailable",

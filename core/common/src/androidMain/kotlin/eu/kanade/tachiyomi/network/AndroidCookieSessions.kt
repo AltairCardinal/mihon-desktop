@@ -40,6 +40,7 @@ object AndroidCookieSessions {
 
     @Volatile private var engine: AndroidCookieImportEngine? = null
     private var everCreated = false
+    private var untrackedWebView = false
     private var unsafe = false
     private var hotUnsupported = false
     private var hotApplying = false
@@ -47,8 +48,14 @@ object AndroidCookieSessions {
     private var writeRevision = 0L
     private var readers = 0
     private var nativePending = 0
-    internal data class NamedBackend(val name: String, val manager: CookieManager)
+    internal class NamedBackend(val name: String, val manager: CookieManager) {
+        @Volatile var current = true
+    }
     private var activationRoutes = emptyMap<String, NamedBackend?>()
+
+    @Volatile private var defaultBrowserAuthority = Any()
+
+    private val browserProfiles = mutableSetOf<BrowserProfile>()
     internal class CallRoutes(
         val call: Call,
         val managers: Map<String, NamedBackend?>,
@@ -89,14 +96,25 @@ object AndroidCookieSessions {
             false
         } else {
             everCreated = true
+            untrackedWebView = true
             true
         }
     }
 
     class BrowserProfile internal constructor(
         internal val backend: NamedBackend?,
+        private val defaultAuthority: Any,
     ) {
+        @Volatile private var released = false
+
+        internal fun isCurrent() = !released && (backend?.current ?: (defaultAuthority === defaultBrowserAuthority))
+
         fun bind(view: WebView): Boolean {
+            synchronized(lock) {
+                if (phase != AndroidCookieSessionStatus.Ready || !isCurrent()) return false
+                if (this !in browserProfiles && browserProfiles.size >= MAX_BROWSER_PROFILES) return false
+                browserProfiles += this
+            }
             val named = backend ?: return true
             return runCatching {
                 val store = ProfileStore.getInstance()
@@ -108,6 +126,13 @@ object AndroidCookieSessions {
                 bound.name == named.name && bound.cookieManager === named.manager
             }.getOrDefault(false)
         }
+
+        fun release() {
+            synchronized(lock) {
+                released = true
+                browserProfiles.remove(this)
+            }
+        }
     }
 
     fun canOpenBrowser(host: String?): Boolean = synchronized(lock) { browserProfileAvailable(host) }
@@ -115,7 +140,7 @@ object AndroidCookieSessions {
     fun browserProfile(host: String?): BrowserProfile? = synchronized(lock) {
         if (!browserProfileAvailable(host)) return@synchronized null
         everCreated = true
-        BrowserProfile(host?.let(activationRoutes::get))
+        BrowserProfile(host?.let(activationRoutes::get), defaultBrowserAuthority)
     }
 
     private fun browserProfileAvailable(host: String?): Boolean =
@@ -186,7 +211,7 @@ object AndroidCookieSessions {
         when {
             phase == AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.RepairRequired
             phase != AndroidCookieSessionStatus.Ready || hotApplying -> AndroidCookieImportResult.Busy
-            everCreated -> AndroidCookieImportResult.NeedsRestart
+            untrackedWebView -> AndroidCookieImportResult.NeedsRestart
             hotUnsupported -> AndroidCookieImportResult.NeedsAdapter
             else -> {
                 hotApplying = true
@@ -198,7 +223,9 @@ object AndroidCookieSessions {
     internal fun endHot() = synchronized(lock) { hotApplying = false }
 
     internal fun hotWriteRevision(): Long? = synchronized(lock) {
-        writeRevision.takeIf { hotApplying && !everCreated && !hotUnsupported && writes == 0 && nativePending == 0 }
+        writeRevision.takeIf {
+            hotApplying && !untrackedWebView && !hotUnsupported && writes == 0 && nativePending == 0
+        }
     }
 
     internal fun publishHot(
@@ -210,6 +237,8 @@ object AndroidCookieSessions {
     ): AndroidCookieImportResult = synchronized(lock) {
         if (hotWriteRevision() != revision || !canCommit()) return@synchronized AndroidCookieImportResult.Conflict
         if (!persist()) return@synchronized AndroidCookieImportResult.StorageFailure
+        activationRoutes[host]?.current = false
+        defaultBrowserAuthority = Any()
         AndroidCookieChanges.authorityBoundary()
         activationRoutes = activationRoutes + (host to backend)
         AndroidCookieImportResult.Applied
@@ -452,4 +481,6 @@ object AndroidCookieSessions {
             }
         }
     }
+
+    private const val MAX_BROWSER_PROFILES = 64
 }

@@ -113,10 +113,16 @@ object AndroidCookieChanges {
         val op: AndroidCookieMutation,
         var superseded: Boolean = false,
     )
+    private class VisitState(
+        val hosts: MutableSet<String>,
+        private val profile: AndroidCookieSessions.BrowserProfile?,
+    ) {
+        fun isCurrent() = profile?.isCurrent() != false
+    }
     private val lock = Any()
     private val slots = linkedMapOf<String, Slot>()
     private val pending = linkedMapOf<Long, PendingMutation>()
-    private val visits = linkedMapOf<String, MutableSet<String>>()
+    private val visits = linkedMapOf<String, VisitState>()
     private val limitedHosts = mutableSetOf<String>()
     private var limitedAll = false
     private var unsupported = false
@@ -173,7 +179,7 @@ object AndroidCookieChanges {
      * mutation/WebView visit is in flight or observation has latched unsupported.
      */
     fun hostOperationGeneration(host: String): Long? = synchronized(lock) {
-        if (unsupported || AndroidCookieWebViewReleases.hasPending || visits.isNotEmpty()) {
+        if (unsupported || AndroidCookieWebViewReleases.hasPending || visits.values.any(VisitState::isCurrent)) {
             return@synchronized null
         }
         if (pending.values.any { it.op.target.matchesHost(host) }) {
@@ -272,7 +278,7 @@ object AndroidCookieChanges {
         if (unsupported) return AndroidCookieObservation.NeedsAdapter
         if (AndroidCookieWebViewReleases.hasPending) return AndroidCookieObservation.Busy
         if (pending.values.any { it.op.target.matchesHost(watch.url.host) } ||
-            visits.isNotEmpty()
+            visits.values.any(VisitState::isCurrent)
         ) {
             return AndroidCookieObservation.Busy
         }
@@ -409,22 +415,30 @@ object AndroidCookieChanges {
         }
     }
 
-    fun openWebView(url: HttpUrl? = null): AndroidCookieVisit = synchronized(lock) {
+    fun openWebView(url: HttpUrl? = null): AndroidCookieVisit = openWebView(url, null)
+
+    fun openWebView(
+        url: HttpUrl?,
+        profile: AndroidCookieSessions.BrowserProfile?,
+    ): AndroidCookieVisit = synchronized(lock) {
         val visit = AndroidCookieVisit(UUID.randomUUID().toString())
+        val state = VisitState(url?.let { linkedSetOf(it.host) } ?: linkedSetOf(), profile)
         if (visits.size >=
             64
         ) {
             unsupported = true
         } else {
-            visits[visit.identity] = url?.let { linkedSetOf(it.host) } ?: linkedSetOf()
+            visits[visit.identity] = state
         }
+        if (!state.isCurrent()) return@synchronized visit
         val op = start(AndroidCookieScopeTarget.Global, AndroidCookieChangeOrigin.WebViewOpened, limited = true)
         complete(op)
         visit
     }
 
     fun webViewNavigation(visit: AndroidCookieVisit, url: HttpUrl) = synchronized(lock) {
-        val hosts = visits[visit.identity] ?: return@synchronized
+        val state = visits[visit.identity]?.takeIf(VisitState::isCurrent) ?: return@synchronized
+        val hosts = state.hosts
         if (url.host !in hosts) {
             if (hosts.size >= 16) unsupported = true else hosts.add(url.host)
         }
@@ -433,7 +447,7 @@ object AndroidCookieChanges {
     }
 
     fun returnFromWebView(visit: AndroidCookieVisit) = synchronized(lock) {
-        visits.remove(visit.identity)?.let {
+        visits.remove(visit.identity)?.takeIf(VisitState::isCurrent)?.let {
             val op = start(AndroidCookieScopeTarget.Global, AndroidCookieChangeOrigin.WebViewReturn, limited = true)
             complete(op)
         }
