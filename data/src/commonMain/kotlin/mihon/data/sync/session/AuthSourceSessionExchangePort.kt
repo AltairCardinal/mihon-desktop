@@ -1053,7 +1053,6 @@ class AuthSourceSessionExchangePort(
         }
 
         if (record.kind == AuthRecordKind.SESSION && localHasSession) {
-            val sameEpoch = activeEpochs[opaqueScopeId] == record.loginEpoch
             val sameAccount = localCapture.account is SourceSessionAccountIdentity.Known &&
                 record.accountIdentity is SourceSessionAccountIdentity.Known &&
                 localCapture.account == record.accountIdentity
@@ -1079,8 +1078,8 @@ class AuthSourceSessionExchangePort(
                 updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.APPLIED, record.recordId)
                 return true
             }
-            if (!sameEpoch && !sameAccount) {
-                // Target already has a different or unknown local session -> do not silently overwrite!
+            if (!sameAccount) {
+                // A peer can change an unknown account while retaining its last known epoch.
                 store.recordApplyOutcome(
                     spaceId,
                     generation,
@@ -1401,6 +1400,10 @@ class AuthSourceSessionExchangePort(
         val canonical = items
             .sortedWith(compareBy({ it.kind.name }, { it.domain }, { it.path }, { it.name }))
             .joinToString("\n") { item ->
+                // WebView persists Cookie expiry in whole seconds. Compare material at that precision.
+                val expiry = item.expiresAtMillis?.let {
+                    if (item.kind == AuthMaterialKind.PERSISTENT_COOKIE) it / 1_000L else it
+                }
                 listOf(
                     item.kind.name,
                     item.domain,
@@ -1408,7 +1411,7 @@ class AuthSourceSessionExchangePort(
                     item.path,
                     item.name,
                     item.value,
-                    item.expiresAtMillis?.toString().orEmpty(),
+                    expiry?.toString().orEmpty(),
                     item.secure.toString(),
                     item.httpOnly.toString(),
                     item.sameSite,

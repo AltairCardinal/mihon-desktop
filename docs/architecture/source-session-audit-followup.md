@@ -61,6 +61,8 @@ Android 再漫画本机账号观察只绑定固定 1.6.2 APK 的包、sourceId�
 
 正向 Windows 登录 A → Android 冷进程收到 A；反向在 Android 真实登录 B → Windows 按已有 A/B 冲突确认后收到 B。两轮均保留同站无关键；再同步不产生反向回传，显式退出后对端变 401，关开不复活旧组。普通书架事件同时可达。日常阶段将相同场景改用已使用过 WebView/HTTP 的 Android 进程，复用协议和服务器断言。
 
+B3 已验证上述冷窗口。共享层用 WebView 持久化的整秒精度比较持久 Cookie 到期时间，让远端材料经过 Android 落盘后仍能识别为同一份会话，记录加密、协议和本机防覆盖证据保留精确到期时间。远端会话材料与当前非空组不同时，仅两边均核实为同一账号才允许自动替换。未知账号即使沿用同一 epoch 也进入显式冲突，避免收件箱长期停在待应用且界面仍显示就绪。冷恢复夹具与两端 HTTP 结果记录在[后续 roadmap 的 B3 证据](../roadmap/2026-11-19-source-session-followup.md#第一阶段--让首条受限双向链可信)。
+
 ## 后续平台与材料
 
 Android H0 在 API 36、WebKit 1.12.1、`com.google.android.webview` 133.0.6943.137 上分别创建恢复样本和退役样本。新进程能用 `getProfile` 读回恢复样本的持久 Cookie，两个样本与默认 profile 的 Cookie 保持隔离。另一个新进程先调用 `deleteProfile`，返回成功且当场枚举不含退役样本。立即重启后该样本重新出现在列表中。换全新 AVD 并在删除后留 15 秒进程内等待，重启时枚举已移除该样本，但 `getProfile` 仍返回非空对象。补验访问该对象的 CookieManager 时抛出 `NullPointerException`。精确清除受管材料及磁盘退役仍缺证据，当前策略没有通过确切退役门槛。

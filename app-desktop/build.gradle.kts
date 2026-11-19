@@ -234,6 +234,7 @@ kotlin {
             kotlin.srcDirs(
                 "src/test/kotlin",
                 "../data/src/testFixtures/kotlin",
+                "../data/src/syncTestFixtures/kotlin",
                 "../data/src/creatorEntryContract/kotlin",
             )
             resources.srcDir("src/test/resources")

@@ -23,6 +23,7 @@ import mihon.data.sync.runtime.SyncPanelController
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.data.sync.runtime.SyncSetupStep
 import mihon.data.sync.session.AuthConflictChoice
+import mihon.data.sync.session.AuthInboxStatus
 import mihon.data.sync.session.AuthScopeDeliveryState
 import mihon.data.sync.session.AuthSessionStore
 import mihon.data.sync.session.AuthSourceSessionExchangePort
@@ -676,6 +677,52 @@ class AuthSessionBidirectionalIntegrationTest {
                 authServer.close()
             }
         }
+
+    @Test
+    fun `a changed account from a previously synced peer requires confirmation`() = runBlocking<Unit> {
+        suspend fun synchronize(peer: PeerHarness) {
+            assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+        }
+        startAuthServer().use { server ->
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            createPrimaryProfile("origin", baseUrl, password = "rs05-password").use { origin ->
+                createSecondaryProfile("receiver", origin, baseUrl, password = "rs05-password").use { receiver ->
+                    assertEquals(200, origin.login("alice"))
+                    synchronize(origin)
+                    synchronize(receiver)
+                    assertEquals(200 to "user:alice", receiver.getProtected())
+
+                    assertEquals(200, receiver.login("bob"))
+                    assertEquals(200 to "user:bob", receiver.getProtected())
+                    synchronize(receiver)
+                    val (material, repository) = origin.connectionInfo()
+                    val remote = requireNotNull(origin.ownerFixture).git.files(repository.branch).entries
+                        .filter { it.key.startsWith(".mihon-sync/auth-v1/scopes/") }
+                        .map {
+                            AuthSessionCryptoCodec.decrypt(
+                                SyncAeadEngineFactory.create(),
+                                material,
+                                AuthSessionCryptoCodec.decodeWireEnvelope(it.value),
+                            )
+                        }
+                        .single { it.materials.singleOrNull()?.value == "tok-bob" }
+                    synchronize(origin)
+
+                    assertEquals(200 to "user:alice", origin.getProtected())
+                    val conflict = requireNotNull(origin.port.scopeStates.value[SOURCE_ID])
+                    val inbox = origin.store.inboxForScope(
+                        material.descriptor.spaceId,
+                        material.descriptor.generation,
+                        remote.opaqueScopeId,
+                    )
+                    val bob = inbox.singleOrNull { it.recordId == remote.recordId }
+                    assertEquals(AuthScopeDeliveryState.CONFLICT, conflict.deliveryState, "Bob inbox=${bob?.status}")
+                    assertEquals(AuthInboxStatus.CONFLICT, bob?.status)
+                    assertEquals(1, conflict.conflictOptions.size)
+                }
+            }
+        }
+    }
 
     @Test
     fun `concurrent different accounts enter conflict and explicit user choice updates real HTTP identity`() =

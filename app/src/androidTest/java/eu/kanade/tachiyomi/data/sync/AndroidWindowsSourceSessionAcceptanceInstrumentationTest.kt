@@ -1,0 +1,313 @@
+package eu.kanade.tachiyomi.data.sync
+
+import android.content.Context
+import android.os.Process
+import android.webkit.CookieManager
+import android.webkit.WebView
+import androidx.test.platform.app.InstrumentationRegistry
+import eu.kanade.domain.extension.interactor.TrustExtension
+import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.extension.util.ExtensionLoader
+import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
+import eu.kanade.tachiyomi.network.CookieKey
+import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.util.system.WebViewUtil
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import mihon.data.sync.runtime.SyncPanelAction
+import mihon.data.sync.runtime.SyncPanelController
+import mihon.data.sync.runtime.SyncRuntime
+import mihon.data.sync.runtime.SyncSetupStep
+import mihon.data.sync.session.AuthInboxStatus
+import mihon.data.sync.session.AuthSessionStore
+import mihon.data.sync.session.AuthSourceSessionExchangePort
+import mihon.domain.sync.SyncMutationContext
+import mihon.domain.sync.auth.GitHubAccessToken
+import mihon.domain.sync.auth.GitHubAuthEndpoints
+import mihon.domain.sync.runtime.SyncRunStatus
+import mihon.domain.sync.runtime.SyncTrigger
+import mihon.domain.sync.session.SourceSessionCookieContract
+import mihon.domain.sync.session.SourceSessionCookieContracts
+import okhttp3.Request
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaUpdate
+import tachiyomi.domain.manga.repository.MangaRepository
+import tachiyomi.domain.source.service.SourceManager
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.io.File
+
+/** Android peer for the real Windows/Android loopback acceptance harness. */
+class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
+    private val args get() = InstrumentationRegistry.getArguments()
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val receipts get() = context.getSharedPreferences("b3-source-session", Context.MODE_PRIVATE)
+    private val site get() = originFor("b3SitePort")
+    private val api get() = originFor("b3GitPort")
+    private val network get() = Injekt.get<NetworkHelper>()
+
+    @Before
+    fun requireIsolatedHarness() {
+        assumeTrue(args.getString("b3SourceSession") == "enabled")
+        check(context.packageName == "app.mihon.desktop.fork.dev")
+    }
+
+    @Test
+    fun joinWhileWarmAndQueueWindowsSession() = runBlocking<Unit> {
+        awaitCookieRecovery()
+        val file = File(requireNotNull(context.externalCacheDir), "fixtures.sourcesession.apk")
+        assertTrue("Signed loopback APK has not been staged", file.isFile)
+        val sources = Injekt.get<SourceManager>()
+        val extensions = Injekt.get<ExtensionManager>()
+        withTimeout(15_000) {
+            extensions.isInitialized.first { it }
+            sources.isInitialized.first { it }
+        }
+        Injekt.get<TrustExtension>().trust(PACKAGE, 1, SIGNER)
+        assertTrue(ExtensionLoader.installPrivateExtensionFile(context, file))
+        val source = awaitInstalledSource()
+        val runtime = runtime()
+        try {
+            runtime.preferences.startup.set(false)
+            openAndReleaseWebView()
+            assertEquals(204, request(source, "/local/preferences").first)
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            CookieManager.getInstance().flush()
+            joinProtectedSpace(runtime)
+            val connection = requireNotNull(runtime.connection())
+            assertEquals(args.getString("b3Space"), connection.spaceId)
+            val manga = Injekt.get<MangaRepository>()
+            assertTrue(manga.getMangaByUrlAndSourceId("/b3-windows", SOURCE_ID)?.favorite == true)
+            val store = Injekt.get<AuthSessionStore>()
+            val pending = store.pendingPersistentInbox(connection.spaceId, connection.generation)
+            val entry = pending.single()
+            if (entry.status != AuthInboxStatus.NEEDS_RESTART) {
+                val authContext = requireNotNull(runtime.activeAuthExchangeContext())
+                val record = store.decryptInboxEntry(authContext.material, entry)
+                val port = requireNotNull(runtime.authSourceSessionPort)
+                val candidate = port.candidates(connection.spaceId, connection.generation).single()
+                val keys = record.materials.map { CookieKey(it.name, it.domain, it.path) }.toSet()
+                val metadata = record.materials.map {
+                    listOf(
+                        it.kind,
+                        it.hostOnly,
+                        it.secure,
+                        it.httpOnly,
+                        it.sameSite,
+                        it.expiresAtMillis?.minus(System.currentTimeMillis()),
+                        it.expiresAtMillis?.rem(1_000L),
+                    )
+                }
+                val diagnosis = "delivery=${port.scopeStates.value[SOURCE_ID]?.deliveryState}, " +
+                    "matchingKeys=${keys == candidate.cookieContract?.cookieKeys}, " +
+                    "supports=${candidate.adapterSupported}, storage=${WebViewUtil.storageAccessible}, " +
+                    "providerStatus=${network.sessions.status}, material=$metadata"
+                assertEquals(diagnosis, AuthInboxStatus.NEEDS_RESTART, entry.status)
+            }
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            assertTrue(receipts.edit().putInt("warmPID", Process.myPid()).commit())
+        } finally {
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun recoverOnColdAndroidAndLoginBobWhileDisabled() = runBlocking<Unit> {
+        awaitCookieRecovery()
+        val source = awaitInstalledSource()
+        assertNotEquals(receipts.getInt("warmPID", -1), Process.myPid())
+        val runtime = runtime()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            AndroidSyncScheduler(context, runtime).resumeIfNeeded(scope).join()
+            assertEquals(200 to "alice|dark", request(source, "/protected"))
+            assertEquals(200 to "session-alice,unmanaged", request(source, "/local/check"))
+            val unchanged = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+            assertEquals(unchanged.toString(), SyncRunStatus.SUCCESS, unchanged.status)
+            assertEquals(200 to "alice|dark", request(source, "/protected"))
+            runtime.preferences.sourceSessions.setGlobal(false)
+            assertEquals(204, request(source, "/login/bob").first)
+            assertEquals(200 to "bob|dark", request(source, "/protected"))
+            val manga = Injekt.get<MangaRepository>()
+            val book = manga.insertNetworkManga(
+                listOf(Manga.create().copy(source = SOURCE_ID, url = "/b3-android", title = "Android book")),
+            ).single()
+            manga.update(MangaUpdate(book.id, favorite = true, syncContext = SyncMutationContext.User))
+            val sync = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+            assertEquals(sync.toString(), SyncRunStatus.SUCCESS, sync.status)
+            CookieManager.getInstance().flush()
+        } finally {
+            scope.cancel()
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun enableAndPublishBob() = runBlocking<Unit> {
+        awaitCookieRecovery()
+        val source = awaitInstalledSource()
+        val runtime = runtime()
+        try {
+            assertEquals(200 to "bob|dark", request(source, "/protected"))
+            runtime.preferences.sourceSessions.setGlobal(true)
+            val sync = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+            assertEquals(sync.toString(), SyncRunStatus.SUCCESS, sync.status)
+        } finally {
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun queueWindowsRevokeWhileWarm() = runBlocking<Unit> {
+        awaitCookieRecovery()
+        val source = awaitInstalledSource()
+        val runtime = runtime()
+        try {
+            openAndReleaseWebView()
+            assertEquals(200 to "bob|dark", request(source, "/protected"))
+            val sync = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+            assertEquals(sync.toString(), SyncRunStatus.SUCCESS, sync.status)
+            val connection = requireNotNull(runtime.connection())
+            val pending = Injekt.get<AuthSessionStore>()
+                .pendingPersistentInbox(connection.spaceId, connection.generation)
+            assertEquals(AuthInboxStatus.NEEDS_RESTART, pending.single().status)
+            assertTrue(receipts.edit().putInt("warmPID", Process.myPid()).commit())
+        } finally {
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun recoverWindowsRevokeOnColdAndroid() = runBlocking<Unit> {
+        awaitCookieRecovery()
+        val source = awaitInstalledSource()
+        assertNotEquals(receipts.getInt("warmPID", -1), Process.myPid())
+        val runtime = runtime()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            AndroidSyncScheduler(context, runtime).resumeIfNeeded(scope).join()
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            assertEquals(200 to "unmanaged", request(source, "/local/check"))
+        } finally {
+            scope.cancel()
+            runtime.stopPanel()
+        }
+    }
+
+    private fun runtime(): SyncRuntime {
+        val sources = Injekt.get<SourceManager>()
+        val extensionManager = Injekt.get<ExtensionManager>()
+        val contracts = SourceSessionCookieContracts(
+            listOf(
+                SourceSessionCookieContract(
+                    "b3-loopback-sid",
+                    1,
+                    PACKAGE,
+                    SIGNER,
+                    setOf(SOURCE_ID),
+                    ORIGIN,
+                    setOf(CookieKey("sid", "127.0.0.1", "/")),
+                ),
+            ),
+        )
+        val port = AuthSourceSessionExchangePort(
+            Injekt.get(),
+            AndroidSourceSessionPlatformAdapter(
+                cookieJar = network.cookieJar,
+                sourceProvider = sources::getOnlineSources,
+                trustResolver = extensionManager::sourceSessionTrust,
+                contracts = contracts,
+            ),
+        )
+        return SyncRuntime(
+            handler = Injekt.get(),
+            bootstrap = Injekt.get(),
+            creatorIndexWriter = Injekt.get(),
+            creatorRepository = Injekt.get(),
+            sourceAvailable = { sources.get(it) != null },
+            secureStore = Injekt.get(),
+            preferenceStore = Injekt.get(),
+            productionClient = network.client,
+            endpoints = GitHubAuthEndpoints("$api/device", "$api/token", api),
+            sourceSessionExchange = port,
+        )
+    }
+
+    private suspend fun joinProtectedSpace(runtime: SyncRuntime) {
+        runtime.credentials.replace(
+            runtime.credentials.read()?.revision,
+            GitHubAccessToken("synthetic-token", null, "bearer", emptySet(), null, null),
+        )
+        val panel = runtime.panel as SyncPanelController
+        panel.dispatch(SyncPanelAction.Open)
+        panel.dispatch(SyncPanelAction.BeginSetup)
+        withTimeout(15_000) { panel.state.first { it.setupStep == SyncSetupStep.UNLOCK && !it.setupBusy } }
+        panel.dispatch(SyncPanelAction.SubmitPassword(SPACE_PASSWORD))
+        withTimeout(20_000) { panel.state.first { it.setupStep == SyncSetupStep.COMPLETE } }
+    }
+
+    private suspend fun awaitInstalledSource(): HttpSource = withTimeout(15_000) {
+        val manager = Injekt.get<ExtensionManager>()
+        val sources = Injekt.get<SourceManager>()
+        var source: HttpSource? = null
+        while (source == null) {
+            val lookup = sources.get(SOURCE_ID) as? HttpSource
+            if (lookup != null) {
+                val identity = manager.sourceSessionTrust(lookup)
+                if (identity.trusted && identity.identity.signerSha256 == SIGNER) source = lookup
+            }
+            if (source == null) delay(25)
+        }
+        requireNotNull(source)
+    }
+
+    private suspend fun awaitCookieRecovery() = withTimeout(10_000) {
+        while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(25)
+    }
+
+    private fun openAndReleaseWebView() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            assertTrue("Production WebView gate must be ready", network.sessions.allowWebView())
+            val view = WebView(context)
+            try {
+                view.loadUrl("about:blank")
+            } finally {
+                view.destroy()
+            }
+        }
+    }
+
+    private suspend fun request(source: HttpSource, path: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        source.client.newCall(Request.Builder().url(site + path).build()).execute().use {
+            it.code to it.body.string()
+        }
+    }
+
+    private fun originFor(key: String): String {
+        val port = requireNotNull(args.getString(key)?.toIntOrNull())
+        require(port in 1024..65535)
+        return "http://127.0.0.1:$port"
+    }
+
+    private companion object {
+        const val SOURCE_ID = 7771L
+        const val PACKAGE = "fixtures.sourcesession"
+        const val ORIGIN = "http://127.0.0.1:80"
+        const val SIGNER = "e2f03132f725eb282359e6c157a7663e1f79f99095bc9b1dcda7867c19b7fe48"
+        const val SPACE_PASSWORD = "b3-fixture-only-password"
+    }
+}

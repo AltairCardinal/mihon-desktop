@@ -13,7 +13,7 @@
 - [x] **A3 · Git 读写有界（2–3 h；04B）**。在 AuthGitChannel 和现有 transport 实现索引驱动读取、并发合并与当前树清理，承接 A2 的支配判定。扩充 AuthGitChannelTest：连续更新只留下有效头，竞争提交保留双方并发头、撤销水位及普通文件；超过每轮字节/数量预算时不继续下载，后续可推进；旧格式、超限和坏 blob 有明确结果，书架继续同步。
 - [x] **B1 · 用户选关即生效（1–1.5 h；06）**。从 SyncPanelController.submitCreateSpace 修复选择落盘与首次调度的先后。用已有 SyncSourceSessionSettingsIntegrationTest 操作配置界面，选择关闭并注入写失败；断言出现恢复反馈，首次同步/重启均无 auth I/O，重试复用原空间并保存关闭。覆盖正常默认开启及取消草稿。
 - [ ] **B2 · 真实账号、退出与恢复事件（2–3 h；03D、05A/B）**。在 Android 正式插件绑定/销毁、受保护请求和双端采集接线，消费已验证退出；从真实启动解锁/同步入口恢复冷 inbox。复用再漫画 1.6.2 及冷导入夹具。通过真实改账号、取消、错误凭据、成功重登和源内退出驱动 epoch，验证过期/401/仅本机清除零撤销；排队后关开关或本机改账号，重启不覆盖。正常恢复无需测试主动注册观察器、通知认证成功或直接调用 retryPendingApplies。
-- [ ] **B3 · 首条 Windows ↔ Android 冷同步用户验收（1.5–3 h，含双进程夹具联通；05A/B、06）**。运行设计中的双向 A/B 场景，复用同一 Git fixture、两个正式 adapter 和真实受保护 HTTP。覆盖关开、冲突整组选择与跨端退出，收录一份双向 HTTP 身份与无关 Cookie 保留的脱敏证据，写明 Android 冷窗口。发现生产缺口归入对应 A/B 项；通过后可独立交付受限体验候选。
+- [x] **B3 · 首条 Windows ↔ Android 冷同步用户验收（1.5–3 h，含双进程夹具联通；05A/B、06）**。运行设计中的双向 A/B 场景，复用同一 Git fixture、两个正式 adapter 和真实受保护 HTTP。覆盖关开、冲突整组选择与跨端退出，收录一份双向 HTTP 身份与无关 Cookie 保留的脱敏证据，写明 Android 冷窗口。发现生产缺口归入对应 A/B 项；通过后可独立交付受限体验候选。
 
 A1 证据（2026-11-19）：`a1-desktop-host-green` 通过 7 项 Desktop 定向测试及本批 ktlint。真实已签名、由生产安装器加载的 Jar 经图源客户端验证未登录 401、SID 采集、精确清除、远端应用 200 及退出后 401。`a1-data-green-desktop-ui-red` 的数据层 11 项通过，覆盖旧 scope 远端 blob 未下载、SQLite 待应用隔离和未授权入口拒绝。Android 两项定向 JVM 测试通过，API 36 隔离 ART 中 SID 精确更新/退出、热进程保留加密待重启记录、冷进程恢复 HTTP 200 以及正式 DI 无默认声明四项通过。ART 证据保存在 `.gradle-coordinator/h0-art-final`、`.gradle-coordinator/h0-art-final-resume` 和 `.gradle-coordinator/a1-art-di`，宿主固定，DI 项使用更新的 test APK。应用默认声明表为空，首份单 host SID 声明仅用于签名测试夹具。真实双向共用 Git 验收留在 B3。
 
@@ -28,6 +28,17 @@ B2 阶段证据（2026-11-19）：固定再漫画 1.6.2 在 API 36 ART 经真实
 B2 启动补验复现了首次调度看到空目录、图源随后注册却一直留存待应用记录的情况（`b2-delayed-art-red-stable`）。修复后 `b2-readiness-no-hook-apks` 的定向格式和构建通过。同一宿主和测试 APK 在两次独立隔离运行均通过准备进程与恢复进程（`b2-delayed-art-no-hook-one`、`b2-delayed-art-no-hook-two`）。首次目录就绪自动恢复原生 SID，实际 HTTP 从 401 到 Alice，普通同步完成计数保持原值。已验证站内退出仍在 B2 内继续。
 
 B2 桌面站内退出已通过 `b2-logout-final-green` 的 5 项共享用例、8 项签名 JAR 与原设置界面用例、7 项原 Desktop 接线用例及定向格式。实测覆盖取消、一次真实 POST、持久入队失败后同证明重试、授权或注册变更使旧证明失效，以及留下并发账号。Git 失败后只重试同一 Revoke 记录，未确认 Session 留在本机队列。共享 HTTP 核验检查完整受管组、实际网络头和精确过期。Android 站内退出继续用同一证据契约，默认声明保持空表。
+
+B3 证据（2026-11-20）：[Windows](../../app-desktop/src/test/kotlin/mihon/desktop/sync/DesktopAndroidSourceSessionAcceptanceTest.kt) 和 [Android](../../app/src/androidTest/java/eu/kanade/tachiyomi/data/sync/AndroidWindowsSourceSessionAcceptanceInstrumentationTest.kt) 用同一受密码保护的 Git API 夹具、签名测试源及回环站点。Windows 定向 JVM 一项、API 36 x86_64 与 WebView 133.0.6943.137 的 Android 五次独立进程运行均通过。APK 签名、实际安装摘要和模拟器退出均已核对，证据见 `.gradle-coordinator/b3-e2e-full-two/result.json` 和 `b3-windows-full-two`。自动化通过，人工体验仍待独立确认。
+
+| 流程 | 受保护 HTTP 与同步结果 |
+|---|---|
+| Windows → Android | Windows 发布 Alice。Android 使用过 WebView，暂存为待重启，受保护请求仍为 401。重启后的首次本机恢复得到 Alice 200，未修改时再同步的授权写入数保持原值。 |
+| 关闭 → 重新启用 | Android 关闭授权同步后在本机登录 Bob，Windows 仍为 Alice 200，授权写入数保持原值，普通书架在两端可达。重新启用后 Android 发布 Bob 的加密记录。 |
+| Android → Windows | Windows 拉取后保留 Alice 200 并显示冲突。显式选择远端整组后得到 Bob 200。 |
+| 跨设备撤销 | Windows 撤销后得到 401。Android 热进程暂存撤销，再重启后得到 401。两端全程保留同站 `theme` 及同名 `/local` Cookie。 |
+
+B3 两个缺陷均先在实际链路复现。`b3-e2e-forward-four` 记录 Android 冷恢复后同一份持久 Cookie 反向回传；`b3-changed-account-diagnostic-branch` 记录同 epoch 下 Bob 已持久入箱但 Windows 未显式报出冲突。修复后 `b3-changed-account-green` 的 11 项双向 HTTP/SQLite/Git 及 9 项冷恢复定向测试通过，最终全链验证通过。
 
 ## 第二阶段 · Android 日常使用
 
