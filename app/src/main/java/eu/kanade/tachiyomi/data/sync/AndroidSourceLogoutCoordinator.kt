@@ -29,26 +29,23 @@ internal class AndroidSourceLogoutCoordinator(
     private val clock: () -> Long,
 ) {
     private val mutex = Mutex()
-    private val lock = Any()
-    private val pending = mutableMapOf<String, SourceSessionLogoutProof>()
+    private val pending = AndroidSourceLogoutProofRegistry(clock)
 
-    fun peek(candidate: SourceSessionExchangeCandidate): SourceSessionLogoutProof? = synchronized(lock) {
-        val contract = candidate.cookieContract ?: return@synchronized null
+    fun peek(candidate: SourceSessionExchangeCandidate): SourceSessionLogoutProof? {
+        val contract = candidate.cookieContract ?: return null
         val key = contract.canonicalScopeKey()
-        val proof = pending[key] ?: return@synchronized null
+        val proof = pending.peek(key) ?: return null
         val current = AndroidCookieChanges.hostOperationGeneration(contract.host)
         if (proof.ticket.expiresAtMillis <= clock() || proof.ticket.source != candidate.scope.source ||
             proof.ticket.registrationId != candidate.catalogRevision || current != proof.localOperationGeneration
         ) {
-            pending.remove(key)
-            return@synchronized null
+            pending.acknowledge(proof)
+            return null
         }
-        proof
+        return proof
     }
 
-    fun acknowledge(proof: SourceSessionLogoutProof) = synchronized(lock) {
-        if (pending[proof.ticket.canonicalScopeKey] === proof) pending.remove(proof.ticket.canonicalScopeKey)
-    }
+    fun acknowledge(proof: SourceSessionLogoutProof) = pending.acknowledge(proof)
 
     suspend fun execute(
         source: HttpSource,
@@ -62,7 +59,7 @@ internal class AndroidSourceLogoutCoordinator(
         val watches = mutableListOf<eu.kanade.tachiyomi.network.AndroidCookieWatch>()
         try {
             peek(candidate)?.takeIf { it.ticket.id == ticket.id }?.let { return AndroidSourceLogoutResult.Verified(it) }
-            if (synchronized(lock) { pending.size >= 32 }) return AndroidSourceLogoutResult.Busy
+            if (pending.full()) return AndroidSourceLogoutResult.Busy
             currentCoroutineContext().ensureActive()
             if (!permitted() || !current() || ticket.expiresAtMillis <= clock() ||
                 ticket.canonicalScopeKey != contract.cookieContract.canonicalScopeKey() ||
@@ -120,7 +117,7 @@ internal class AndroidSourceLogoutCoordinator(
                 return AndroidSourceLogoutResult.Stale
             }
             val proof = SourceSessionLogoutProof(ticket, clock(), generation, contract.cookieContract.cookieKeys)
-            synchronized(lock) { pending[ticket.canonicalScopeKey] = proof }
+            pending.put(proof)
             return AndroidSourceLogoutResult.Verified(proof)
         } catch (cancelled: CancellationException) {
             throw cancelled

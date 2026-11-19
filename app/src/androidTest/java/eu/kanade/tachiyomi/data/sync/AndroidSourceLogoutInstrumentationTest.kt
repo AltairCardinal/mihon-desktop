@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.ui.browse.extension.details.SourcePreferencesFragment
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,6 +29,7 @@ import kotlinx.serialization.json.put
 import mihon.data.sync.crypto.SyncSpaceCrypto
 import mihon.data.sync.runtime.SyncPanelAction
 import mihon.data.sync.runtime.SyncRuntime
+import mihon.data.sync.runtime.prepareSourceLogout
 import mihon.data.sync.session.AuthOutboxStatus
 import mihon.data.sync.session.AuthSessionStore
 import mihon.data.sync.session.AuthSourceSessionExchangePort
@@ -131,12 +133,18 @@ class AndroidSourceLogoutInstrumentationTest {
     }
 
     @Test
-    fun confirmedSiteLogoutQueuesRevokeAndCancelDoesNothing() = runBlocking { exerciseLogout(reject = false) }
+    fun confirmedSiteLogoutQueuesRevokeAndCancelDoesNothing() = runBlocking { exerciseLogout("confirm") }
 
     @Test
-    fun rejectedSiteLogoutKeepsCookieAndDoesNotQueueRevoke() = runBlocking { exerciseLogout(reject = true) }
+    fun rejectedSiteLogoutKeepsCookieAndDoesNotQueueRevoke() = runBlocking { exerciseLogout("reject") }
 
-    private suspend fun exerciseLogout(reject: Boolean) {
+    @Test
+    fun localClearDoesNotQueueRevoke() = runBlocking { exerciseLogout("local-clear") }
+
+    @Test
+    fun unconfirmedHttpExpiryDoesNotQueueRevoke() = runBlocking { exerciseLogout("expiry") }
+
+    private suspend fun exerciseLogout(mode: String) {
         val ready = withTimeoutOrNull(15_000) {
             while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(25)
             true
@@ -201,7 +209,7 @@ class AndroidSourceLogoutInstrumentationTest {
                         ).build()
                     "/logout" -> {
                         logoutCalls.incrementAndGet()
-                        if (!reject && request.method == "POST" &&
+                        if (mode != "reject" && request.method == "POST" &&
                             request.headers["Cookie"].orEmpty().contains("sid=fixture-alice")
                         ) {
                             MockResponse.Builder().code(204)
@@ -210,6 +218,8 @@ class AndroidSourceLogoutInstrumentationTest {
                             MockResponse(code = 401)
                         }
                     }
+                    "/expire" -> MockResponse.Builder().code(204)
+                        .addHeader("Set-Cookie", "sid=; Path=/; HttpOnly; Max-Age=0").build()
                     else -> MockResponse(code = 404)
                 }
             }
@@ -348,6 +358,40 @@ class AndroidSourceLogoutInstrumentationTest {
                         }
                     }
                     val logout = AtomicReference<Preference>()
+                    if (mode == "local-clear" || mode == "expiry") {
+                        if (mode == "local-clear") {
+                            scenario.onActivity {
+                                val clear = fragment.get().preferenceScreen.findPreference<Preference>(
+                                    "mihon_host_source_session_local_clear_$SOURCE_ID",
+                                )
+                                assertNotNull("Host local clear must exist", clear)
+                                clear!!.performClick()
+                            }
+                        } else {
+                            assertEquals(
+                                204,
+                                source.client.newCall(Request.Builder().url("$origin/expire").build()).execute().use {
+                                    it.code
+                                },
+                            )
+                        }
+                        withTimeout(15_000) {
+                            while (CookieManager.getInstance().getCookie(origin).orEmpty().contains("sid=")) delay(25)
+                        }
+                        assertTrue(
+                            "Unconfirmed deletion must not issue a logout ticket",
+                            runtime.prepareSourceLogout(
+                                candidate,
+                                kotlinx.coroutines.currentCoroutineContext().job,
+                            ) == null,
+                        )
+                        assertTrue(
+                            "Unconfirmed deletion must not enqueue a revoke",
+                            store.queuedOutbox(SPACE, 1).isEmpty(),
+                        )
+                        assertEquals(0, logoutCalls.get())
+                        return@use
+                    }
                     val shown = withTimeoutOrNull(15_000) {
                         while (logout.get() == null) {
                             scenario.onActivity {
@@ -368,7 +412,7 @@ class AndroidSourceLogoutInstrumentationTest {
                     assertTrue(store.queuedOutbox(SPACE, 1).isEmpty())
                     scenario.onActivity { logout.get().performClick() }
                     clickDialogButton(tachiyomi.i18n.MR.strings.source_session_site_logout_action.getString(context))
-                    if (reject) {
+                    if (mode == "reject") {
                         withTimeout(15_000) {
                             while (true) {
                                 val summary = AtomicReference<CharSequence?>()

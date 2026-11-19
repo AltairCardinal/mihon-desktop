@@ -29,7 +29,9 @@ B2 启动补验复现了首次调度看到空目录、图源随后注册却一�
 
 B2 桌面站内退出已通过 `b2-logout-final-green` 的 5 项共享用例、8 项签名 JAR 与原设置界面用例、7 项原 Desktop 接线用例及定向格式。实测覆盖取消、一次真实 POST、持久入队失败后同证明重试、授权或注册变更使旧证明失效，以及留下并发账号。Git 失败后只重试同一 Revoke 记录，未确认 Session 留在本机队列。共享 HTTP 核验检查完整受管组、实际网络头和精确过期。Android 站内退出继续用同一证据契约，默认声明保持空表。
 
-B2 Android 站内退出证据（2026-11-20）：`b2-android-logout-art-ui-red5` 在真实签名源、HTTP 登录和持久发布记录均就绪后，复现设置页缺少入口。`b2-android-logout-art-ui-green3` 与 `b2-android-logout-art-ui-401` 各通过一项。立即进入源设置后接入真实连接状态，取消零请求，确认走站点真实 POST 和原生 SID 删除，只为已发布的对应 epoch 持久写入一条 Revoke。站点返回 401 时保留 Cookie、显示失败并零撤销。两轮用同一签名 APK 对，安装摘要匹配且模拟器已关闭。HTTP 精确删除的原生事件先由 `b2-android-logout-art-native-red` 复现，再由 `b2-android-logout-art-native-green` 复验，本轮正例再次覆盖。Android 本机清除与未确认过期的独立负例继续在 B2 收口。
+B2 Android 站内退出证据（2026-11-20）：`b2-android-logout-art-ui-red5` 在真实签名源、HTTP 登录和持久发布记录均就绪后，复现设置页缺少入口。`b2-android-logout-art-ui-green3` 与 `b2-android-logout-art-ui-401` 各通过一项。立即进入源设置后接入真实连接状态，取消零请求，确认走站点真实 POST 和原生 SID 删除，只为已发布的对应 epoch 持久写入一条 Revoke。站点返回 401 时保留 Cookie、显示失败并零撤销。两轮用同一签名 APK 对，安装摘要匹配且模拟器已关闭。HTTP 精确删除的原生事件先由 `b2-android-logout-art-native-red` 复现，再由 `b2-android-logout-art-native-green` 复验，本轮正例再次覆盖。
+
+`b2-android-logout-art-local-clear` 与 `b2-android-logout-art-unconfirmed-expiry` 各通过一项。真实设置页本机清除、真实源客户端收到精确过期响应分别清除了原生 SID，两组都未生成授权票据或持久撤销，也未发出站内退出请求。过期证明容量由 `b2-android-proof-capacity-red` 复现，`b2-android-proof-capacity-green` 验证过期后释放名额、未过期证明保留和同一证明 ACK。`b2-android-logout-art-capacity-final` 用最终候选再次通过真实设置取消、退出确认与对应 epoch 入队。上述 ART 运行均核对已安装签名 APK，结束后模拟器均已退出。
 
 B3 证据（2026-11-20）：[Windows](../../app-desktop/src/test/kotlin/mihon/desktop/sync/DesktopAndroidSourceSessionAcceptanceTest.kt) 和 [Android](../../app/src/androidTest/java/eu/kanade/tachiyomi/data/sync/AndroidWindowsSourceSessionAcceptanceInstrumentationTest.kt) 用同一受密码保护的 Git API 夹具、签名测试源及回环站点。Windows 定向 JVM 一项、API 36 x86_64 与 WebView 133.0.6943.137 的 Android 五次独立进程运行均通过。APK 签名、实际安装摘要和模拟器退出均已核对，证据见 `.gradle-coordinator/b3-e2e-full-two/result.json` 和 `b3-windows-full-two`。自动化通过，人工体验仍待独立确认。
 
