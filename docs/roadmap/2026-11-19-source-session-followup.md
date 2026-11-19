@@ -78,6 +78,8 @@ H1 内置浏览器启动证据（2026-11-20）：`h1-activation-webview-named-re
 
 H1 已打开页面证据（2026-11-20）：`h1-activation-webview-late-page-red` 确认旧浏览器发出带默认账号的请求后，复现激活仍返回 `NeedsRestart`。`h1-webview-late-page-green-apks2` 的两份 APK 和定向格式通过。`h1-activation-webview-late-page-green` 两进程验证持有旧页面时新路由可提交，迟到网页 Cookie 只写默认仓，当前命名仓 HTTP 仍返回 200，旧页面实际销毁且原生释放完毕后当前观察代次未推进。`h1-activation-webview-named-lifecycle-regression`、`h1-activation-browser-owner-lifecycle-regression` 与 `h1-activation-browser-cold-lifecycle-regression` 分别复验命名仓首次加载、原生弹窗释放及旧冷导入保护。各组核对 APK 签名、安装摘要及模拟器退出。
 
+H1 后台网页证据（2026-11-20）：`h1-activation-webview-late-background-red` 在旧 HTTP 请求已到达、新路由已提交的情况下复现旧挑战 Cookie 清理失败，浏览器尚未发起登录表单。`h1-webview-late-background-green-apks` 的两份 APK 和定向格式通过。`h1-activation-webview-late-background-green` 两进程通过本地挑战页触发真实后台 WebView，带旧账号提交 HTML 表单并使用新收到的旧仓挑战 Cookie 重试 200，命名仓保持当前账号 200，旧网页未发布当前账号观察。普通后台表单和迟到响应后的鲜进程退役分别由 `h1-activation-browser-background-default-regression` 和 `h1-activation-browser-background-http-regression` 复验。三组均核对安装摘要与签名并确认模拟器退出。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

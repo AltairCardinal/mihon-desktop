@@ -123,6 +123,26 @@ class AndroidCookieJar : CookieJar {
         }
     }
 
+    internal fun readBrowserCookies(url: HttpUrl, profile: AndroidCookieSessions.BrowserProfile): List<Cookie> =
+        AndroidCookieSessions.access { getNative(url, profile.managerFor(url.host, manager)) }
+
+    internal fun expireBrowserCookie(
+        url: HttpUrl,
+        profile: AndroidCookieSessions.BrowserProfile,
+        name: String,
+    ): Cookie? = AndroidCookieSessions.access {
+        val native = profile.managerFor(url.host, manager) ?: return@access null
+        val old = getNative(url, native).firstOrNull { it.name == name } ?: return@access null
+        AndroidCookieSessions.nativeStart()
+        try {
+            native.setCookie(url.toString(), "$name=; Max-Age=0") { AndroidCookieSessions.nativeEnd() }
+        } catch (failure: RuntimeException) {
+            AndroidCookieSessions.nativeEnd()
+            throw failure
+        }
+        old
+    }
+
     fun remove(url: HttpUrl, cookieNames: List<String>? = null, maxAge: Int = -1): Int {
         return AndroidCookieSessions.access(unknown = true) {
             AndroidCookieSessions.requireDefaultHost(url.host)

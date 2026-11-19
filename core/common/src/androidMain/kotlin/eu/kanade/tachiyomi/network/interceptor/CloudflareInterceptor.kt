@@ -2,18 +2,20 @@ package eu.kanade.tachiyomi.network.interceptor
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import eu.kanade.tachiyomi.network.AndroidCookieChanges
 import eu.kanade.tachiyomi.network.AndroidCookieJar
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases
 import eu.kanade.tachiyomi.util.system.isOutdated
 import eu.kanade.tachiyomi.util.system.toast
-import okhttp3.Cookie
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
@@ -54,10 +56,9 @@ class CloudflareInterceptor(
     ): Response {
         try {
             response.close()
-            cookieManager.remove(request.url, COOKIE_NAMES, 0)
-            val oldCookie = cookieManager.get(request.url)
-                .firstOrNull { it.name == "cf_clearance" }
-            resolveWithWebView(request, oldCookie)
+            val profile = AndroidCookieSessions.browserProfileForCall(chain.call(), request.url.host)
+                ?: throw CloudflareBypassException()
+            resolveWithWebView(request, profile)
 
             return chain.proceed(request)
         }
@@ -71,9 +72,8 @@ class CloudflareInterceptor(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun resolveWithWebView(originalRequest: Request, oldCookie: Cookie?) {
-        if (!eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) throw CloudflareBypassException()
-        val cookieVisit = eu.kanade.tachiyomi.network.AndroidCookieChanges.openWebView(originalRequest.url)
+    private fun resolveWithWebView(originalRequest: Request, profile: AndroidCookieSessions.BrowserProfile) {
+        val cookieVisit = AndroidCookieChanges.openWebView(originalRequest.url, profile)
         // We need to lock this thread until the WebView finds the challenge solution url, because
         // OkHttp doesn't support asynchronous interceptors.
         val latch = CountDownLatch(1)
@@ -89,13 +89,20 @@ class CloudflareInterceptor(
 
         executor.execute {
             try {
-                webview = createWebView(originalRequest)
+                val owned = WebView(context).also { webview = it }
+                check(profile.bind(owned)) { "Cookie recovery is pending" }
+                configureWebView(owned, originalRequest)
+                val oldCookie = cookieManager.expireBrowserCookie(originalRequest.url, profile, CLEARANCE_COOKIE)
 
-                webview.webViewClient = object : WebViewClient() {
+                owned.webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                        url?.toHttpUrlOrNull()?.let { AndroidCookieChanges.webViewNavigation(cookieVisit, it) }
+                    }
+
                     override fun onPageFinished(view: WebView, url: String) {
                         fun isCloudFlareBypassed(): Boolean {
-                            return cookieManager.get(origRequestUrl.toHttpUrl())
-                                .firstOrNull { it.name == "cf_clearance" }
+                            return cookieManager.readBrowserCookies(originalRequest.url, profile)
+                                .firstOrNull { it.name == CLEARANCE_COOKIE }
                                 .let { it != null && it != oldCookie }
                         }
 
@@ -127,7 +134,7 @@ class CloudflareInterceptor(
                     }
                 }
 
-                webview.loadUrl(origRequestUrl, headers)
+                owned.loadUrl(origRequestUrl, headers)
             } catch (_: RuntimeException) {
                 latch.countDown()
             }
@@ -142,13 +149,15 @@ class CloudflareInterceptor(
                 } catch (_: RuntimeException) {
                     // Capability probing must not prevent native owner cleanup.
                 } finally {
+                    fun returned() {
+                        AndroidCookieChanges.returnFromWebView(cookieVisit)
+                        profile.release()
+                    }
                     val owned = webview
                     if (owned == null) {
-                        eu.kanade.tachiyomi.network.AndroidCookieChanges.returnFromWebView(cookieVisit)
+                        returned()
                     } else {
-                        AndroidCookieWebViewReleases.release(owned) {
-                            eu.kanade.tachiyomi.network.AndroidCookieChanges.returnFromWebView(cookieVisit)
-                        }
+                        AndroidCookieWebViewReleases.release(owned, ::returned)
                     }
                 }
             }
@@ -168,6 +177,6 @@ class CloudflareInterceptor(
 
 private val ERROR_CODES = listOf(403, 503)
 private val SERVER_CHECK = arrayOf("cloudflare-nginx", "cloudflare")
-private val COOKIE_NAMES = listOf("cf_clearance")
+private const val CLEARANCE_COOKIE = "cf_clearance"
 
 private class CloudflareBypassException : Exception()

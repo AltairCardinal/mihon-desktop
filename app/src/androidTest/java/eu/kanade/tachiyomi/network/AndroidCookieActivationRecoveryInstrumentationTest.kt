@@ -737,6 +737,67 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         }
     }
 
+    @Test
+    fun aLateBackgroundWebViewAndRetryUseTheOriginalCallProfile() = runBlocking<Unit> {
+        awaitRestart()
+        val name = requireNotNull(receipts.getString("reservedProfile", null))
+        assertTrue(namedCookieHeader(name).isEmpty())
+        val old = productionSnapshot().cookies.single { it.key == MANAGED }
+        val first = CountDownLatch(1)
+        val respond = CountDownLatch(1)
+        val submitted = CountDownLatch(1)
+        val watch = requireNotNull(AndroidCookieChanges.watch(reservedScope(), MANAGED, "https://$HOST/".toHttpUrl()))
+        val form = "<div id=\"challenge-error-title\">fixture</div>" +
+            "<form method=post action=/late-hidden-form></form><script>document.forms[0].submit()</script>"
+        try {
+            server { request ->
+                val path = request.url.encodedPath
+                if (path != "/late-challenge" && path != "/late-hidden-form") return@server null
+                val cookies = request.headers["Cookie"].orEmpty().split(';').map(String::trim)
+                if ("$SID=default-session" !in cookies && "$SID=hidden-old" !in cookies) {
+                    return@server MockResponse(code = 401)
+                }
+                when {
+                    path == "/late-hidden-form" && request.method == "POST" -> {
+                        submitted.countDown()
+                        MockResponse.Builder().body("<html>old form submitted</html>")
+                            .addHeader("Set-Cookie", "$SID=hidden-old; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600")
+                            .addHeader("Set-Cookie", "cf_clearance=h1-fixture; Path=/; Max-Age=3600")
+                            .build()
+                    }
+                    path == "/late-challenge" && "cf_clearance=h1-fixture" in cookies ->
+                        MockResponse(code = 200, body = "previous account retried")
+                    path == "/late-challenge" -> {
+                        first.countDown()
+                        if (!respond.await(20, TimeUnit.SECONDS)) return@server MockResponse(code = 504)
+                        MockResponse.Builder().code(403).addHeader("Server", "cloudflare").body(form).build()
+                    }
+                    else -> MockResponse(code = 404)
+                }
+            }.use { server ->
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                val late = async(Dispatchers.IO) { request(server, "/late-challenge") }
+                val active = try {
+                    assertTrue(withContext(Dispatchers.IO) { first.await(8, TimeUnit.SECONDS) })
+                    assertEquals(AndroidCookieImportResult.Applied, activateReserved(old))
+                    requireNotNull(AndroidCookieChanges.hostOperationGeneration(HOST))
+                } finally {
+                    respond.countDown()
+                }
+                assertEquals(200 to "previous account retried", late.await())
+                assertEquals(0L, submitted.count)
+                instrumentation.waitForIdleSync()
+                assertTrue("$SID=hidden-old" in defaultLocalCookies())
+                assertTrue("$SID=named-session" in namedCookieHeader(name))
+                assertEquals(200 to "named|dark", request(server, "/protected"))
+                assertEquals(active, AndroidCookieChanges.hostOperationGeneration(HOST))
+                assertTrue(AndroidCookieChanges.events(watch).events.isEmpty())
+            }
+        } finally {
+            AndroidCookieChanges.close(watch)
+        }
+    }
+
     private suspend fun assertNamedProfilePrecondition() {
         assertTrue("The named store must contain the staged SID", "$SID=named-session" in namedCookieHeader())
     }
@@ -903,6 +964,7 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
             "known-named",
             "webview-named",
             "webview-late-page",
+            "webview-late-background",
             "provider-mismatch",
             "retire-default",
             "retire-unavailable",

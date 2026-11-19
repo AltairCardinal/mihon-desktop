@@ -59,6 +59,7 @@ object AndroidCookieSessions {
     internal class CallRoutes(
         val call: Call,
         val managers: Map<String, NamedBackend?>,
+        val defaultBrowserAuthority: Any,
     )
     private val calls = mutableMapOf<Call, CallRoutes?>()
     private val denied = mutableSetOf<Call>()
@@ -104,6 +105,8 @@ object AndroidCookieSessions {
     class BrowserProfile internal constructor(
         internal val backend: NamedBackend?,
         private val defaultAuthority: Any,
+        private val host: String?,
+        private val originatingCall: CallRoutes? = null,
     ) {
         @Volatile private var released = false
 
@@ -111,7 +114,10 @@ object AndroidCookieSessions {
 
         fun bind(view: WebView): Boolean {
             synchronized(lock) {
-                if (phase != AndroidCookieSessionStatus.Ready || !isCurrent()) return false
+                val pendingCall = originatingCall?.let { calls[it.call] === it } == true
+                if (released || phase != AndroidCookieSessionStatus.Ready || (!isCurrent() && !pendingCall)) {
+                    return false
+                }
                 if (this !in browserProfiles && browserProfiles.size >= MAX_BROWSER_PROFILES) return false
                 browserProfiles += this
             }
@@ -127,6 +133,11 @@ object AndroidCookieSessions {
             }.getOrDefault(false)
         }
 
+        internal fun managerFor(targetHost: String, default: CookieManager?): CookieManager? {
+            if (released || targetHost != host) return null
+            return backend?.manager ?: default
+        }
+
         fun release() {
             synchronized(lock) {
                 released = true
@@ -140,7 +151,24 @@ object AndroidCookieSessions {
     fun browserProfile(host: String?): BrowserProfile? = synchronized(lock) {
         if (!browserProfileAvailable(host)) return@synchronized null
         everCreated = true
-        BrowserProfile(host?.let(activationRoutes::get), defaultBrowserAuthority)
+        BrowserProfile(host?.let(activationRoutes::get), defaultBrowserAuthority, host)
+    }
+
+    internal fun browserProfileForCall(call: Call, host: String): BrowserProfile? = synchronized(lock) {
+        val routes = bound.get()?.routes?.takeIf { it.call === call }
+        if (routes == null) {
+            if (!allowWebView()) return@synchronized null
+            return@synchronized BrowserProfile(null, defaultBrowserAuthority, host)
+        }
+        if (phase != AndroidCookieSessionStatus.Ready ||
+            !eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible
+        ) {
+            return@synchronized null
+        }
+        val named = routes.managers[host]
+        if (host in routes.managers && named == null) return@synchronized null
+        everCreated = true
+        BrowserProfile(named, routes.defaultBrowserAuthority, host, routes)
     }
 
     private fun browserProfileAvailable(host: String?): Boolean =
@@ -247,7 +275,7 @@ object AndroidCookieSessions {
     internal fun callStart(call: Call, canPin: Boolean) = synchronized(lock) {
         if (phase == AndroidCookieSessionStatus.Ready) {
             if (!canPin) hotUnsupported = true
-            calls[call] = if (canPin) CallRoutes(call, activationRoutes) else null
+            calls[call] = if (canPin) CallRoutes(call, activationRoutes, defaultBrowserAuthority) else null
         } else {
             denied.add(call)
         }
@@ -279,7 +307,7 @@ object AndroidCookieSessions {
             if (frame != null) {
                 synchronized(lock) {
                     if (frame.loads != 1 || !frame.proof) unsafe = true
-                    if (frame.loads > 1) hotUnsupported = true
+                    if (frame.loads > 1 && frame.routes == null) hotUnsupported = true
                     readers--
                 }
             }
