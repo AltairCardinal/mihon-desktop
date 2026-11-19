@@ -38,11 +38,136 @@ import uy.kohesive.injekt.api.get
 import java.io.File
 import java.net.Proxy
 import java.net.URLDecoder
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 
 @Isolated
 @Tag("real-source-account")
 class SourceAccountChangeIntegrationTest {
+    @Test
+    fun `fixed signed Zaimanhua renews expired tokens and recovers from a chapter 401`(@TempDir root: File) =
+        runBlocking<Unit> {
+            fun jwt(label: String, expiry: Long): String {
+                fun segment(value: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray())
+                return "${segment("""{"alg":"none"}""")}.${segment("""{"sub":"$label","exp":$expiry}""")}.fixture"
+            }
+            val nowSeconds = System.currentTimeMillis() / 1_000
+            val tokenA = jwt("fixture-a", nowSeconds + 3_600)
+            val tokenB = jwt("fixture-b", nowSeconds + 3_600)
+            val expired = jwt("fixture-expired", nowSeconds - 3_600)
+            Sb07RealExtensionFixture.isolatePreferences()
+            val previous = Injekt
+            val context = initDesktopDIForTest(File(root, "profile"), DesktopPreferenceStore())
+            val logins = AtomicInteger()
+            try {
+                Sb07LoopbackTransport(setOf("v4api.zaimanhua.com", "account-api.zaimanhua.com")) { request ->
+                    when (request.path.substringBefore('?')) {
+                        "/v1/login/passwd" -> {
+                            logins.incrementAndGet()
+                            val fields = request.body.split('&').associate { field ->
+                                val parts = field.split('=', limit = 2)
+                                parts[0] to URLDecoder.decode(parts.getOrElse(1) { "" }, Charsets.UTF_8)
+                            }
+                            val accepted = request.method == "POST" && fields["username"] == "fixture-account-b" &&
+                                fields["passwd"] == "5f4dcc3b5aa765d61d8327deb882cf99"
+                            Sb07LoopbackTransport.Response(
+                                body = if (accepted) {
+                                    """{"errno":0,"errmsg":"","data":{"user":{"token":"$tokenB"}}}"""
+                                } else {
+                                    """{"errno":1,"errmsg":"fixture rejected","data":{"user":null}}"""
+                                },
+                            )
+                        }
+                        "/app/v1/comic/chapter/fixture-a" -> Sb07LoopbackTransport.Response(
+                            code = if (request.headers["Authorization"] == "Bearer $tokenA") 200 else 401,
+                            body = """{"errno":0,"errmsg":"","data":{}}""",
+                        )
+                        "/app/v1/comic/chapter/fixture-b" -> Sb07LoopbackTransport.Response(
+                            code = if (request.headers["Authorization"] == "Bearer $tokenB") 200 else 401,
+                            body = """{"errno":0,"errmsg":"","data":{}}""",
+                        )
+                        "/app/v1/comic/chapter/fixture-expired" -> Sb07LoopbackTransport.Response(
+                            code = if (request.headers["Authorization"] == "Bearer $tokenB") 200 else 401,
+                            body = """{"errno":0,"errmsg":"","data":{}}""",
+                        )
+                        "/app/v1/comic/chapter/fixture-rejected" -> Sb07LoopbackTransport.Response(
+                            code = 401,
+                            body = """{"errno":0,"errmsg":"","data":{}}""",
+                        )
+                        else -> Sb07LoopbackTransport.Response(404, "fixture refuses undeclared path")
+                    }
+                }.use { transport ->
+                    val client = transport.client(Injekt.get<NetworkHelper>().client)
+                    Sb07RealExtensionFixture.bindNetworkClient(client)
+                    val loaded = Sb07RealExtensionFixture.load("zaimanhua", File(root, "extension"))
+                    try {
+                        val source = loaded.first().source as HttpSource
+                        val preferences = Context().getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+                        preferences.edit().clear().putString("USERNAME", "fixture-account-a")
+                            .putString("PASSWORD", "password").putString("TOKEN", tokenA).commit()
+                        val actual = source.client
+                        assertSame(client.socketFactory, actual.socketFactory)
+                        assertSame(client.sslSocketFactory, actual.sslSocketFactory)
+                        assertEquals(Proxy.NO_PROXY, actual.proxy)
+                        fun chapter(path: String, authorization: String? = null): Int {
+                            val request = Request.Builder()
+                                .url("https://v4api.zaimanhua.com/app/v1/comic/chapter/$path")
+                            if (authorization != null) request.header("Authorization", "Bearer $authorization")
+                            return actual.newCall(request.build()).execute().use { it.code }
+                        }
+                        assertEquals(200, chapter("fixture-a", tokenA))
+                        val settings = items(source)
+                        SourcePreferenceBindingRuntime({ true }).use { binding ->
+                            assertEquals(
+                                null,
+                                binding.execute(settings.single { it.key == "USERNAME" }, "fixture-account-b").feedback,
+                            )
+                            assertEquals("", preferences.getString("TOKEN", null))
+                            assertEquals(200, chapter("fixture-b"))
+                            assertEquals(tokenB, preferences.getString("TOKEN", null))
+                            assertEquals(1, logins.get())
+
+                            preferences.edit().putString("TOKEN", expired).commit()
+                            val expiredStatus = chapter("fixture-expired")
+                            val expiredAuth = transport.requests.last().headers["Authorization"]
+                            val category = when (expiredAuth) {
+                                "Bearer $expired" -> "expired"
+                                "Bearer $tokenB" -> "current"
+                                null -> "missing"
+                                else -> "other"
+                            }
+                            assertEquals(
+                                200,
+                                expiredStatus,
+                                "Synthetic token category=$category, loginCount=${logins.get()}",
+                            )
+                            assertEquals("current", category)
+                            assertEquals(tokenB, preferences.getString("TOKEN", null))
+                            assertEquals(2, logins.get())
+                            assertEquals(401, chapter("fixture-rejected", tokenB))
+                            assertEquals(
+                                null,
+                                binding.execute(settings.single { it.key == "PASSWORD" }, "password").feedback,
+                            )
+                            assertEquals("", preferences.getString("TOKEN", null))
+                            assertEquals(200, chapter("fixture-b"))
+                            assertEquals(tokenB, preferences.getString("TOKEN", null))
+                            assertEquals(3, logins.get())
+                        }
+                        assertTrue(transport.deniedHosts.isEmpty() && transport.deniedSocketRoutes.isEmpty())
+                    } finally {
+                        loaded.map {
+                            it.classLoader
+                        }.distinct().filterIsInstance<AutoCloseable>().forEach { it.close() }
+                        client.connectionPool.evictAll()
+                    }
+                }
+            } finally {
+                context.closeAndJoin()
+                Injekt = previous
+            }
+        }
+
     @Test
     fun `Tongli account change obtains a new token through the original page request`(@TempDir root: File) =
         runBlocking<Unit> {
