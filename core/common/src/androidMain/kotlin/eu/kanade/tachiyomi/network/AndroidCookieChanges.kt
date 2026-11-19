@@ -77,7 +77,7 @@ class AndroidCookieMutation internal constructor(
     internal val target: AndroidCookieScopeTarget = AndroidCookieScopeTarget.forHost(host),
 )
 class AndroidCookieVisit internal constructor(internal val identity: String)
-enum class AndroidCookieChangeOrigin { JarWrite, WebViewReturn, HostClear, WebViewOpened }
+enum class AndroidCookieChangeOrigin { JarWrite, WebViewReturn, HostClear, WebViewOpened, AccountChanged }
 enum class AndroidCookieObservationKind { Present, Absent, Expired, ExplicitDelete }
 data class AndroidCookieChangeEvent(
     val sequence: Long,
@@ -418,5 +418,21 @@ object AndroidCookieChanges {
             val op = start(AndroidCookieScopeTarget.Global, AndroidCookieChangeOrigin.WebViewReturn, limited = true)
             complete(op)
         }
+    }
+
+    /** Advances local operation generation for declared hosts when a plugin account preference changes. */
+    fun recordHostAccountChange(hosts: Set<String>): Long = synchronized(lock) {
+        val canonical = hosts.asSequence()
+            .take(16)
+            .mapNotNull(SourceSessionMerge::canonicalCookieDomain)
+            .toSet()
+        val target = if (canonical.isEmpty()) {
+            AndroidCookieScopeTarget.Global
+        } else {
+            AndroidCookieScopeTarget(hostOnly = canonical)
+        }
+        val op = start(target, AndroidCookieChangeOrigin.AccountChanged, limited = false)
+        complete(op)
+        op.id
     }
 }

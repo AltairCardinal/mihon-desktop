@@ -36,6 +36,7 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.preference.SharedPreferencesDataStore
+import eu.kanade.tachiyomi.data.sync.AndroidPluginAccountSessions
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.SourcePreferenceScreenSetup
 import eu.kanade.tachiyomi.source.setupSourcePreferenceScreen
@@ -149,20 +150,25 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
             SourcePreferenceScreenSetup.Missing,
             SourcePreferenceScreenSetup.NonConfigurable,
             -> Unit
-            SourcePreferenceScreenSetup.Success -> sourceScreen.forEach { pref ->
-                pref.isIconSpaceReserved = false
-                pref.isSingleLineTitle = false
-                if (pref is DialogPreference && pref.dialogTitle.isNullOrEmpty()) {
-                    pref.dialogTitle = pref.title
-                }
-
-                // Apply incognito IME for EditTextPreference
-                if (pref is EditTextPreference) {
-                    val setListener = pref.getOnBindEditTextListener()
-                    pref.setOnBindEditTextListener {
-                        setListener?.onBindEditText(it)
-                        it.setIncognito(lifecycleScope)
+            SourcePreferenceScreenSetup.Success -> {
+                sourceScreen.forEach { pref ->
+                    pref.isIconSpaceReserved = false
+                    pref.isSingleLineTitle = false
+                    if (pref is DialogPreference && pref.dialogTitle.isNullOrEmpty()) {
+                        pref.dialogTitle = pref.title
                     }
+
+                    // Apply incognito IME for EditTextPreference
+                    if (pref is EditTextPreference) {
+                        val setListener = pref.getOnBindEditTextListener()
+                        pref.setOnBindEditTextListener {
+                            setListener?.onBindEditText(it)
+                            it.setIncognito(lifecycleScope)
+                        }
+                    }
+                }
+                if (source is ConfigurableSource) {
+                    AndroidPluginAccountSessions.attachPreferenceListeners(source, sourceScreen)
                 }
             }
             is SourcePreferenceScreenSetup.Failure -> throw setup.error

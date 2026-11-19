@@ -126,7 +126,7 @@ RS-03C 已完成；RS-03E 原批准上限3小时45分钟，按本批结论提前
 
 ### RS-03D — 一个 Android 插件的改账号失效契约
 
-- [ ] **结果**：再漫画当前固定产物在真实 Android 运行时修改账号后，旧认证材料和旧采集尝试不再被当作新登录发布。
+- [x] **结果**：再漫画当前固定产物在真实 Android 运行时修改账号后，旧认证材料和旧采集尝试不再被当作新登录发布。
 - **工作**：复用现有正式 APK、插件偏好存储与宿主回调；绑定实际 Source/存储 owner，接 RS-03C 的操作代次及既有材料策略。按该插件实际认证结果识别新登录，不泛读全部 Preferences。
 - **验证**：真实设置回调→实际存储→认证请求；改账号后旧材料失效，取消/失败不生成成功新 epoch，本地重新登录仍可使用。Desktop 未受影响的固定产物证据沿用。
 - **完成边界**：一个插件的一条 ART 契约，不重新建立 APK→JVM 转换链；其他插件和跨端 token 应用属于 RS-07B。
@@ -349,3 +349,9 @@ RS-03C 从现有 Android Cookie instrumentation、真实 WebView/HTTP 与清除�
 - 基线 `0e68c1cf23`。先在 `AndroidCookieChangesContractTest` 取得有效行为红测 `rs03cr-unit-red`（8 项 4 失败：无关 host 写入错误使 `current(clearA)` 返回 false、重访第 16 个 host 错误触发 `unsupported = true`、以及 `authorityBoundary()` 未使 pending 清除失效）。
 - 最小实现：在 `AndroidCookieChanges` 引入按 `AndroidCookieScopeTarget`（`global` / `hostOnly` / `domainWide`）判定的 `PendingMutation.superseded`，保留全局单调 `operation` 作事件身份；`AndroidCookieSessions.save` 与 `AndroidCookieJar.remove` 按实际 Cookie 域（未知来源保守回退全局）登记影响范围，`authorityBoundary()` 与 `unsettled()` 保守标记全部 pending 为 superseded；`webViewNavigation` 仅在新增不同 host 时检查 16 上限，重访已记录 host 保持观察可用并继续推进导航代次。
 - 定向验证：JVM `AndroidCookieChangesContractTest` 8 项 + `AndroidNetworkHelperExtensionCompatibilityTest` 5 项全部通过（`rs03cr-focused-build`）；隔离 AVD `mihon-api36-task20`（`emulator-5560`，API 36 x86_64，未触碰实体设备）上，`AndroidCookieChangesInstrumentationTest` 7 项（含无公共域 A 站挂起清除期间 B 站受管 HTTP host-only 写入不取消 A 清除、A 站同 host 较新写入抑制旧清除）及独立进程 `AndroidCookieNavigationOverflowInstrumentationTest` 1 项（重访第 16 个 host 仍 Observed 且 rescanRequired=false，真实第 17 个不同 host 进入 NeedsAdapter）全部通过（0 失败/错误/跳过）。6 个本批 Kotlin 文件定向 Spotless（`rs03cr-format`）与 `git diff --check` 通过。Debug host APK SHA256 `196bce0b372caa66dc84750d8dee7bb49e9cd6b75e20f04cb4bfa06a4c8b0baa`，test APK SHA256 `040361c761bd785c5adc241f5d07d372afd23b30bfccc103f93e9f6ba06bccdc`（仅仪器中间产物）。未运行完整模块/全量。下一项 RS-03D。
+
+### RS-03D — 再漫画 Android 改账号失效契约（2026-11-19）
+
+- 基线 `eaba42813f`。先在 `AndroidPluginAccountSessionsTest` 取得真实 `SourcePreferencesFragment` 行为红测 `rs03d-unit-red2`（修改 `USERNAME` 后跨越编辑的旧采集返回 `Unauthenticated` 而非 `Stale`）。
+- 最小实现：新增 `AndroidPluginAccountSessions` 显式声明式插件账号观察器（限定 `source.id` / 实例绑定、仅包裹声明的 `USERNAME`/`PASSWORD` 回调、不读取密码且不泛读 `preferences.all`、通过 `SourceSessionPortability` 校验声明的 `ACCESS_TOKEN`），在 `SourcePreferencesFragment.populateScreen()` 接入 `attachPreferenceListeners`，并通过 `AndroidCookieChanges.recordHostAccountChange` 联动 RS-03C 本机操作代次。
+- 定向验证：Robolectric `AndroidPluginAccountSessionsTest` 通过（`rs03d-format-and-apk2`）；隔离 AVD `mihon-api36-task20`（`emulator-5560`，API 36 x86_64）上，`AndroidZaimanhuaAccountInvalidationInstrumentationTest` 加载固定官方 `tachiyomi-zh.zaimanhua-v1.6.2.apk`（63311 bytes，SHA256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`，签名 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`），挂载真实 `SourcePreferencesFragment` 与本地 HTTPS 回环 `MockWebServer`，验证 A 账号 200 → 取消/重进保留 A → A 改 B 使旧插件采集和旧 Cookie 采集同步变 Stale → 错密码登录失败保持 Unauthenticated 无新 epoch → 有效凭据经原 `authIntercept` 重登并获得新 `loginEpoch` 与 B 身份 → 重进设置读回原节点，1/1 通过（9.38s，0 失败/错误/跳过）。5 个 Kotlin 文件定向 Spotless 与 `git diff --check` 通过。Debug host APK SHA256 `30b2f07125c029b6717fcf83940ff2fe69bf7b5aab64302aad2aee0ae3a9ecf2`，test APK SHA256 `9c4cb9cff3cf84166766c7898bf46d8c923c483bffedca7fdae8bea0df37e3d3`（仅仪器中间产物）。随后清理推送夹具并正常关闭 `emulator-5560`。下一项 RS-04A。
