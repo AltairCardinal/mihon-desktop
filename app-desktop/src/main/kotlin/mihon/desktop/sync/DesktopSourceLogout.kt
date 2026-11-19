@@ -9,6 +9,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.session.SourceSessionLogoutProofRegistry
 import mihon.domain.sync.session.SourceSessionLogoutProof
 import mihon.domain.sync.session.SourceSessionLogoutTicket
 
@@ -28,27 +29,24 @@ internal class DesktopSourceLogoutCoordinator(
     private val clock: () -> Long,
 ) {
     private val mutex = Mutex()
-    private val lock = Any()
-    private val pending = mutableMapOf<String, SourceSessionLogoutProof>()
+    private val pending = SourceSessionLogoutProofRegistry(clock)
 
-    fun peek(candidate: SourceSessionExchangeCandidate): SourceSessionLogoutProof? = synchronized(lock) {
-        val contract = candidate.cookieContract ?: return@synchronized null
+    fun peek(candidate: SourceSessionExchangeCandidate): SourceSessionLogoutProof? {
+        val contract = candidate.cookieContract ?: return null
         val key = contract.canonicalScopeKey()
-        val proof = pending[key] ?: return@synchronized null
+        val proof = pending.peek(key) ?: return null
         val current = jar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host)))
         if (proof.ticket.expiresAtMillis <= clock() || proof.ticket.source != candidate.scope.source ||
             proof.ticket.registrationId != candidate.catalogRevision ||
             current.revision != proof.localOperationGeneration
         ) {
-            pending.remove(key)
-            return@synchronized null
+            pending.acknowledge(proof)
+            return null
         }
-        proof
+        return proof
     }
 
-    fun acknowledge(proof: SourceSessionLogoutProof) = synchronized(lock) {
-        if (pending[proof.ticket.canonicalScopeKey] === proof) pending.remove(proof.ticket.canonicalScopeKey)
-    }
+    fun acknowledge(proof: SourceSessionLogoutProof) = pending.acknowledge(proof)
 
     suspend fun execute(
         source: HttpSource,
@@ -61,7 +59,7 @@ internal class DesktopSourceLogoutCoordinator(
         if (!mutex.tryLock()) return DesktopSourceLogoutResult.Busy
         try {
             peek(candidate)?.takeIf { it.ticket.id == ticket.id }?.let { return DesktopSourceLogoutResult.Verified(it) }
-            if (synchronized(lock) { pending.size >= 32 }) return DesktopSourceLogoutResult.Busy
+            if (pending.full()) return DesktopSourceLogoutResult.Busy
             currentCoroutineContext().ensureActive()
             if (!permitted() || !current() || ticket.expiresAtMillis <= clock() ||
                 ticket.canonicalScopeKey != contract.cookieContract.canonicalScopeKey() ||
@@ -94,7 +92,7 @@ internal class DesktopSourceLogoutCoordinator(
                 return DesktopSourceLogoutResult.Stale
             }
             val proof = SourceSessionLogoutProof(ticket, clock(), after.revision, contract.cookieContract.cookieKeys)
-            synchronized(lock) { pending[ticket.canonicalScopeKey] = proof }
+            pending.put(proof)
             return DesktopSourceLogoutResult.Verified(proof)
         } catch (cancelled: CancellationException) {
             throw cancelled

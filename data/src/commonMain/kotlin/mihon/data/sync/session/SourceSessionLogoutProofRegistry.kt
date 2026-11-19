@@ -1,9 +1,9 @@
-package eu.kanade.tachiyomi.data.sync
+package mihon.data.sync.session
 
 import mihon.domain.sync.session.SourceSessionLogoutProof
 
 /** Bounded host-owned proofs; only the identical acknowledged proof may remove a receipt. */
-internal class AndroidSourceLogoutProofRegistry(private val clock: () -> Long) {
+class SourceSessionLogoutProofRegistry(private val clock: () -> Long) {
     private val pending = mutableMapOf<String, SourceSessionLogoutProof>()
 
     @Synchronized

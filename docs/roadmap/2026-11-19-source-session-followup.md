@@ -12,7 +12,7 @@
 - [x] **A2 · 乱序记录收敛（1.5–2.5 h；04A）**。修正 AuthScopeCausalState 与必要的持久摘要，兼容已有能识别的记录。共享协议契约按 B→A、A→B（B 为 A 后继）、重复及并发兄弟分别入库并重启；得到相同合法 heads，撤销仍拒收旧 epoch。超上限可见并暂停，不截断。此项只改变因果与恢复表示。
 - [x] **A3 · Git 读写有界（2–3 h；04B）**。在 AuthGitChannel 和现有 transport 实现索引驱动读取、并发合并与当前树清理，承接 A2 的支配判定。扩充 AuthGitChannelTest：连续更新只留下有效头，竞争提交保留双方并发头、撤销水位及普通文件；超过每轮字节/数量预算时不继续下载，后续可推进；旧格式、超限和坏 blob 有明确结果，书架继续同步。
 - [x] **B1 · 用户选关即生效（1–1.5 h；06）**。从 SyncPanelController.submitCreateSpace 修复选择落盘与首次调度的先后。用已有 SyncSourceSessionSettingsIntegrationTest 操作配置界面，选择关闭并注入写失败；断言出现恢复反馈，首次同步/重启均无 auth I/O，重试复用原空间并保存关闭。覆盖正常默认开启及取消草稿。
-- [ ] **B2 · 真实账号、退出与恢复事件（2–3 h；03D、05A/B）**。在 Android 正式插件绑定/销毁、受保护请求和双端采集接线，消费已验证退出；从真实启动解锁/同步入口恢复冷 inbox。复用再漫画 1.6.2 及冷导入夹具。通过真实改账号、取消、错误凭据、成功重登和源内退出驱动 epoch，验证过期/401/仅本机清除零撤销；排队后关开关或本机改账号，重启不覆盖。正常恢复无需测试主动注册观察器、通知认证成功或直接调用 retryPendingApplies。
+- [x] **B2 · 真实账号、退出与恢复事件（2–3 h；03D、05A/B）**。在 Android 正式插件绑定/销毁、受保护请求和双端采集接线，消费已验证退出；从真实启动解锁/同步入口恢复冷 inbox。复用再漫画 1.6.2 及冷导入夹具。通过真实改账号、取消、错误凭据、成功重登和源内退出驱动 epoch，验证过期/401/仅本机清除零撤销；排队后关开关或本机改账号，重启不覆盖。正常恢复无需测试主动注册观察器、通知认证成功或直接调用 retryPendingApplies。
 - [x] **B3 · 首条 Windows ↔ Android 冷同步用户验收（1.5–3 h，含双进程夹具联通；05A/B、06）**。运行设计中的双向 A/B 场景，复用同一 Git fixture、两个正式 adapter 和真实受保护 HTTP。覆盖关开、冲突整组选择与跨端退出，收录一份双向 HTTP 身份与无关 Cookie 保留的脱敏证据，写明 Android 冷窗口。发现生产缺口归入对应 A/B 项；通过后可独立交付受限体验候选。
 
 A1 证据（2026-11-19）：`a1-desktop-host-green` 通过 7 项 Desktop 定向测试及本批 ktlint。真实已签名、由生产安装器加载的 Jar 经图源客户端验证未登录 401、SID 采集、精确清除、远端应用 200 及退出后 401。`a1-data-green-desktop-ui-red` 的数据层 11 项通过，覆盖旧 scope 远端 blob 未下载、SQLite 待应用隔离和未授权入口拒绝。Android 两项定向 JVM 测试通过，API 36 隔离 ART 中 SID 精确更新/退出、热进程保留加密待重启记录、冷进程恢复 HTTP 200 以及正式 DI 无默认声明四项通过。ART 证据保存在 `.gradle-coordinator/h0-art-final`、`.gradle-coordinator/h0-art-final-resume` 和 `.gradle-coordinator/a1-art-di`，宿主固定，DI 项使用更新的 test APK。应用默认声明表为空，首份单 host SID 声明仅用于签名测试夹具。真实双向共用 Git 验收留在 B3。
@@ -32,6 +32,8 @@ B2 桌面站内退出已通过 `b2-logout-final-green` 的 5 项共享用例、8
 B2 Android 站内退出证据（2026-11-20）：`b2-android-logout-art-ui-red5` 在真实签名源、HTTP 登录和持久发布记录均就绪后，复现设置页缺少入口。`b2-android-logout-art-ui-green3` 与 `b2-android-logout-art-ui-401` 各通过一项。立即进入源设置后接入真实连接状态，取消零请求，确认走站点真实 POST 和原生 SID 删除，只为已发布的对应 epoch 持久写入一条 Revoke。站点返回 401 时保留 Cookie、显示失败并零撤销。两轮用同一签名 APK 对，安装摘要匹配且模拟器已关闭。HTTP 精确删除的原生事件先由 `b2-android-logout-art-native-red` 复现，再由 `b2-android-logout-art-native-green` 复验，本轮正例再次覆盖。
 
 `b2-android-logout-art-local-clear` 与 `b2-android-logout-art-unconfirmed-expiry` 各通过一项。真实设置页本机清除、真实源客户端收到精确过期响应分别清除了原生 SID，两组都未生成授权票据或持久撤销，也未发出站内退出请求。过期证明容量由 `b2-android-proof-capacity-red` 复现，`b2-android-proof-capacity-green` 验证过期后释放名额、未过期证明保留和同一证明 ACK。`b2-android-logout-art-capacity-final` 用最终候选再次通过真实设置取消、退出确认与对应 epoch 入队。上述 ART 运行均核对已安装签名 APK，结束后模拟器均已退出。
+
+B2 双端容量收口：`b2-h1-verified-foundations2` 通过共享容量用例、Desktop 真实退出 8 项、定向格式和两 APK 构建。`b2-android-logout-art-shared-final` 在签名扩展和最终共享实现上再次通过真实 Android 源设置、取消零请求、确认后原生精确删除，以及对应 epoch 的持久 Revoke 入队。已核对 APK 安装摘要、签名和设备退出。
 
 B3 证据（2026-11-20）：[Windows](../../app-desktop/src/test/kotlin/mihon/desktop/sync/DesktopAndroidSourceSessionAcceptanceTest.kt) 和 [Android](../../app/src/androidTest/java/eu/kanade/tachiyomi/data/sync/AndroidWindowsSourceSessionAcceptanceInstrumentationTest.kt) 用同一受密码保护的 Git API 夹具、签名测试源及回环站点。Windows 定向 JVM 一项、API 36 x86_64 与 WebView 133.0.6943.137 的 Android 五次独立进程运行均通过。APK 签名、实际安装摘要和模拟器退出均已核对，证据见 `.gradle-coordinator/b3-e2e-full-two/result.json` 和 `b3-windows-full-two`。自动化通过，人工体验仍待独立确认。
 

@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
 import mihon.data.sync.session.SourceSessionLogoutHttp
+import mihon.data.sync.session.SourceSessionLogoutProofRegistry
 import mihon.domain.sync.session.SourceSessionLogoutContract
 import mihon.domain.sync.session.SourceSessionLogoutProof
 import mihon.domain.sync.session.SourceSessionLogoutTicket
@@ -29,7 +30,7 @@ internal class AndroidSourceLogoutCoordinator(
     private val clock: () -> Long,
 ) {
     private val mutex = Mutex()
-    private val pending = AndroidSourceLogoutProofRegistry(clock)
+    private val pending = SourceSessionLogoutProofRegistry(clock)
 
     fun peek(candidate: SourceSessionExchangeCandidate): SourceSessionLogoutProof? {
         val contract = candidate.cookieContract ?: return null
