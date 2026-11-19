@@ -37,6 +37,11 @@ S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行�
 - [ ] S3 完成 CCC 的上述验收。
 - [ ] M 完成 macOS 的上述验收。
 
+S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。历史发布 `b035310-3` 提供 Komiic 1.6.11（APK 声明 SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`）和 CCC 1.6.4（`ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`）作为候选，实物及签名待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
+
+- Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
+- CCC 插件从 `https://www.creative-comic.tw` 读取 localStorage 的 `accessToken`，同时缓存令牌及其派生的页面解密参数。匿名访问 API 的 `/member` 返回 HTTP 401。网页用该接口的 `data.id` 识别账号，401 时会尝试使用自身 refresh 材料。验收应核对新令牌导入后的插件缓存失效、相邻键保留以及旧刷新材料是否能覆盖新账号。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/creativecomic/src/eu/kanade/tachiyomi/extension/zh/creativecomic/Creativecomic.kt) [公开网页脚本](https://www.creative-comic.tw/js/app.3733dbea.js)
+
 ## 收口
 
 - [ ] **F · 用户体验与资源测量（2.5–4 h；09）**。用相同架构、JRE 与构建条件比较基线和功能候选。记录压缩/解包体积、独立 runtime 与缓存、未开网页的阅读、首开/再开时间、打开及关闭稳定期内存/句柄、10 次开关趋势。Windows 实体 IME、图源请求头/UA/代理、取消/失效请求只重试有效原请求、各平台用户链按原设计补尚缺证据。交付可追溯的 preview 与逐平台支持表，列明哪些站点由固定插件/本地站点验证、哪些实际站点已体验。
