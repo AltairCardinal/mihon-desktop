@@ -7,6 +7,7 @@ import mihon.data.sync.crypto.SyncAeadEngineFactory
 import mihon.domain.sync.crypto.SyncAeadEngine
 import mihon.domain.sync.crypto.SyncCryptoException
 import mihon.domain.sync.crypto.SyncSpaceMaterial
+import mihon.domain.sync.session.AUTH_MAX_PARENT_REFS
 import mihon.domain.sync.session.AuthEncryptedRecord
 import mihon.domain.sync.session.AuthExpiryPolicy
 import mihon.domain.sync.session.AuthIngestOutcome
@@ -103,6 +104,8 @@ data class AuthInboxIngestResult(
     val scope: AuthScopeSnapshot,
 )
 
+internal class AuthScopePausedException(val status: AuthScopeCausalStatus) : SyncCryptoException(status.name)
+
 /**
  * Durable encrypted auth-v1 outbox/inbox, causal head/revocation watermark, and apply receipt store.
  * Keeps cross-device inbox/outbox state strictly separated from platform native compensation journals.
@@ -139,15 +142,16 @@ class AuthSessionStore(
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
 
-        handler.await(inTransaction = true) {
+        val pauseStatus = handler.await(inTransaction = true) {
             val existing = sync_authQueries.getAuthScope(spaceId, generation, record.opaqueScopeId)
                 .executeAsOneOrNull()
                 ?.let(::toScopeSnapshot)
             val currentCausal = existing?.causalState ?: AuthScopeCausalState()
             val (nextCausal, outcome) = currentCausal.ingest(record, now)
-            if (outcome == AuthIngestOutcome.REJECTED_BUDGET_PAUSED ||
-                outcome == AuthIngestOutcome.REJECTED_REVOKED_EPOCH ||
-                outcome == AuthIngestOutcome.REJECTED_EPHEMERAL_EXPIRED
+            if (outcome == AuthIngestOutcome.REJECTED_REVOKED_EPOCH ||
+                outcome == AuthIngestOutcome.REJECTED_EPHEMERAL_EXPIRED ||
+                outcome == AuthIngestOutcome.REJECTED_CAUSAL_CYCLE ||
+                outcome == AuthIngestOutcome.ACCEPTED_SUPERSEDED
             ) {
                 throw SyncCryptoException("cannot enqueue rejected auth record: $outcome")
             }
@@ -162,6 +166,16 @@ class AuthSessionStore(
                 applied_receipt_json = existing?.appliedReceipt?.let { json.encodeToString(it) },
                 updated_at = now,
             )
+            if (outcome == AuthIngestOutcome.REJECTED_BUDGET_PAUSED) return@await nextCausal.status
+            val superseded = currentCausal.activeRecordIds - nextCausal.activeRecordIds
+            if (superseded.isNotEmpty()) {
+                sync_authQueries.supersedePendingAuthInboxRecords(
+                    spaceId,
+                    generation,
+                    record.opaqueScopeId,
+                    superseded,
+                )
+            }
             sync_authQueries.upsertAuthOutbox(
                 space_id = spaceId,
                 generation = generation,
@@ -180,8 +194,10 @@ class AuthSessionStore(
                 created_at = now,
             )
             afterWriteHook?.invoke()
+            null
         }
 
+        if (pauseStatus != null) throw AuthScopePausedException(pauseStatus)
         return StoredAuthOutboxEntry(
             spaceId = spaceId,
             generation = generation,
@@ -249,12 +265,16 @@ class AuthSessionStore(
                 .executeAsOneOrNull()
                 ?.let(::toScopeSnapshot)
             val currentCausal = existing?.causalState ?: AuthScopeCausalState()
-            val (nextCausal, outcome) = currentCausal.ingest(record, now)
+            val verifiedLegacyReplay = currentCausal.needsLegacyParentProof(record.recordId) &&
+                sync_authQueries.knownAuthRecordDigests(spaceId, generation, record.opaqueScopeId, record.recordId)
+                    .executeAsList().singleOrNull() == encrypted.plaintextSha256Hex
+            val (nextCausal, outcome) = currentCausal.ingest(record, now, verifiedLegacyReplay)
 
             val inboxStatus = when (outcome) {
                 AuthIngestOutcome.ACCEPTED_ACTIVE -> AuthInboxStatus.PENDING_APPLY
                 AuthIngestOutcome.ACCEPTED_CONFLICT -> AuthInboxStatus.CONFLICT
                 AuthIngestOutcome.ACCEPTED_REVOKED -> AuthInboxStatus.PENDING_APPLY
+                AuthIngestOutcome.ACCEPTED_SUPERSEDED -> AuthInboxStatus.SUPERSEDED
                 AuthIngestOutcome.DUPLICATE -> {
                     val prev = sync_authQueries.getAuthInboxRecord(
                         spaceId,
@@ -266,6 +286,7 @@ class AuthSessionStore(
                 }
                 AuthIngestOutcome.REJECTED_REVOKED_EPOCH,
                 AuthIngestOutcome.REJECTED_EPHEMERAL_EXPIRED,
+                AuthIngestOutcome.REJECTED_CAUSAL_CYCLE,
                 AuthIngestOutcome.REJECTED_BUDGET_PAUSED,
                 -> AuthInboxStatus.REJECTED
             }
@@ -283,10 +304,19 @@ class AuthSessionStore(
                 updated_at = now,
             )
 
+            val superseded = (currentCausal.activeRecordIds - nextCausal.activeRecordIds).toMutableSet()
+            if (outcome == AuthIngestOutcome.ACCEPTED_SUPERSEDED) superseded += record.recordId
+            if (superseded.isNotEmpty()) {
+                sync_authQueries.supersedePendingAuthInboxRecords(
+                    spaceId,
+                    generation,
+                    record.opaqueScopeId,
+                    superseded,
+                )
+            }
             if (outcome != AuthIngestOutcome.DUPLICATE &&
-                outcome != AuthIngestOutcome.REJECTED_REVOKED_EPOCH &&
-                outcome != AuthIngestOutcome.REJECTED_EPHEMERAL_EXPIRED &&
-                outcome != AuthIngestOutcome.REJECTED_BUDGET_PAUSED
+                inboxStatus != AuthInboxStatus.REJECTED &&
+                inboxStatus != AuthInboxStatus.SUPERSEDED
             ) {
                 sync_authQueries.upsertAuthInbox(
                     space_id = spaceId,
@@ -395,7 +425,7 @@ class AuthSessionStore(
                 ?.let(::toScopeSnapshot)
                 ?: return@await null
             val compacted = existing.causalState.compact()
-            val retain = (compacted.heads.keys + compacted.unacknowledgedRevokeIds).toList()
+            val retain = compacted.activeRecordIds.toList()
             if (retain.isEmpty()) {
                 sync_authQueries.deleteAllPublishedOrDiscardedOutboxForScope(spaceId, generation, opaqueScopeId)
                 sync_authQueries.deleteAllTerminalInboxForScope(spaceId, generation, opaqueScopeId)
@@ -431,16 +461,24 @@ class AuthSessionStore(
         }
     }
 
-    private fun toScopeSnapshot(row: tachiyomi.data.Sync_auth_scopes): AuthScopeSnapshot = AuthScopeSnapshot(
-        spaceId = row.space_id,
-        generation = row.generation,
-        opaqueScopeId = row.opaque_scope_id,
-        status = AuthScopeCausalStatus.valueOf(row.status),
-        causalState = json.decodeFromString(row.causal_state_json),
-        appliedHeadId = row.applied_head_id,
-        appliedReceipt = row.applied_receipt_json?.let { json.decodeFromString(it) },
-        updatedAtMillis = row.updated_at,
-    )
+    private fun toScopeSnapshot(row: tachiyomi.data.Sync_auth_scopes): AuthScopeSnapshot {
+        val decoded = json.decodeFromString<AuthScopeCausalState>(row.causal_state_json)
+        val causal = if (!decoded.status.paused && decoded.activeRecordIds.size > AUTH_MAX_PARENT_REFS) {
+            decoded.copy(status = AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET)
+        } else {
+            decoded
+        }
+        return AuthScopeSnapshot(
+            spaceId = row.space_id,
+            generation = row.generation,
+            opaqueScopeId = row.opaque_scope_id,
+            status = causal.status,
+            causalState = causal,
+            appliedHeadId = row.applied_head_id,
+            appliedReceipt = row.applied_receipt_json?.let { json.decodeFromString(it) },
+            updatedAtMillis = row.updated_at,
+        )
+    }
 
     private fun toOutboxEntry(row: tachiyomi.data.Sync_auth_outbox): StoredAuthOutboxEntry = StoredAuthOutboxEntry(
         spaceId = row.space_id,

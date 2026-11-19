@@ -26,6 +26,9 @@ const val AUTH_MAX_RECORD_BYTES = 128 * 1024
 const val AUTH_MAX_CONFLICT_HEADS = 8
 const val AUTH_MAX_REVOKED_EPOCHS = 256
 const val AUTH_MAX_ACTOR_WATERMARKS = 256
+const val AUTH_MAX_PARENT_REFS = 32
+const val AUTH_MAX_CAUSAL_RECORDS = 2_048
+const val AUTH_MAX_CAUSAL_PARENT_REFERENCES = 8_192
 const val AUTH_MAX_EPHEMERAL_WINDOW_MS = 5 * 60 * 1000L
 
 @Serializable
@@ -155,6 +158,10 @@ enum class AuthScopeCausalStatus {
     PAUSED_CONFLICT_BUDGET,
     PAUSED_REVOCATION_BUDGET,
     PAUSED_WATERMARK_BUDGET,
+    PAUSED_CAUSAL_BUDGET,
+    ;
+
+    val paused: Boolean get() = this != READY && this != CONFLICT_PENDING_USER
 }
 
 @Serializable
@@ -176,7 +183,9 @@ enum class AuthIngestOutcome {
     ACCEPTED_ACTIVE,
     ACCEPTED_CONFLICT,
     ACCEPTED_REVOKED,
+    ACCEPTED_SUPERSEDED,
     DUPLICATE,
+    REJECTED_CAUSAL_CYCLE,
     REJECTED_REVOKED_EPOCH,
     REJECTED_EPHEMERAL_EXPIRED,
     REJECTED_BUDGET_PAUSED,
@@ -192,132 +201,133 @@ data class AuthScopeCausalState(
     val seenRecordEpochs: Map<String, String> = emptyMap(),
     val unacknowledgedRevokeIds: Set<String> = emptySet(),
     val status: AuthScopeCausalStatus = AuthScopeCausalStatus.READY,
+    val parentRefsByRecord: Map<String, List<String>> = emptyMap(),
+    val revokedParentIds: Set<String> = emptySet(),
 ) {
-    fun ingest(record: AuthSessionRecord, nowMillis: Long = 0L): Pair<AuthScopeCausalState, AuthIngestOutcome> {
-        if (status == AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET ||
-            status == AuthScopeCausalStatus.PAUSED_REVOCATION_BUDGET ||
-            status == AuthScopeCausalStatus.PAUSED_WATERMARK_BUDGET
-        ) {
-            return this to AuthIngestOutcome.REJECTED_BUDGET_PAUSED
-        }
-        if (record.recordId in seenRecordIds) {
-            return this to AuthIngestOutcome.DUPLICATE
-        }
-        val nextActorWatermarks = actorWatermarks.toMutableMap()
-        if (record.actorId !in nextActorWatermarks && nextActorWatermarks.size >= AUTH_MAX_ACTOR_WATERMARKS) {
-            return copy(status = AuthScopeCausalStatus.PAUSED_WATERMARK_BUDGET) to
-                AuthIngestOutcome.REJECTED_BUDGET_PAUSED
-        }
-        val priorSeq = nextActorWatermarks[record.actorId] ?: 0L
-        nextActorWatermarks[record.actorId] = maxOf(priorSeq, record.seq)
+    val activeRecordIds: Set<String> get() = heads.keys + unacknowledgedRevokeIds
 
-        val nextSeenIds = seenRecordIds + record.recordId
-        val nextSeenEpochs = if (record.loginEpoch.isNotBlank()) {
-            seenRecordEpochs + (record.recordId to record.loginEpoch)
-        } else {
-            seenRecordEpochs
-        }
+    fun needsLegacyParentProof(recordId: String): Boolean =
+        recordId in seenRecordIds && recordId !in parentRefsByRecord && recordId !in heads
 
-        if (record.kind == AuthRecordKind.REVOKE) {
-            val parentEpochs = record.parentRefs.mapNotNull { seenRecordEpochs[it] }.filter { it.isNotBlank() }
-            val nextRevoked = revokedEpochs + record.revokedEpochs + parentEpochs
-            if (nextRevoked.size > AUTH_MAX_REVOKED_EPOCHS) {
-                return copy(status = AuthScopeCausalStatus.PAUSED_REVOCATION_BUDGET) to
-                    AuthIngestOutcome.REJECTED_BUDGET_PAUSED
-            }
-            val nextScopeWatermark = maxOf(scopeRevocationWatermark, record.revocationWatermark)
-            val remainingHeads = heads.filterValues { head ->
-                head.recordId !in record.parentRefs && head.loginEpoch !in nextRevoked
-            }
-            val nextUnackedRevokes = (unacknowledgedRevokeIds - record.parentRefs.toSet()) + record.recordId
-            return if (remainingHeads.isEmpty()) {
-                copy(
-                    heads = emptyMap(),
-                    revokedEpochs = nextRevoked,
-                    actorWatermarks = nextActorWatermarks,
-                    scopeRevocationWatermark = nextScopeWatermark,
-                    seenRecordIds = nextSeenIds,
-                    seenRecordEpochs = nextSeenEpochs,
-                    unacknowledgedRevokeIds = nextUnackedRevokes,
-                    status = AuthScopeCausalStatus.READY,
-                ) to AuthIngestOutcome.ACCEPTED_REVOKED
+    fun ingest(
+        record: AuthSessionRecord,
+        nowMillis: Long = 0L,
+        verifiedLegacyReplay: Boolean = false,
+    ): Pair<AuthScopeCausalState, AuthIngestOutcome> {
+        if (status.paused) return this to AuthIngestOutcome.REJECTED_BUDGET_PAUSED
+        if (activeRecordIds.size > AUTH_MAX_PARENT_REFS) return pause(AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET)
+        val knownRecord = record.recordId in seenRecordIds || record.recordId in parentRefsByRecord
+        val legacyReplay = verifiedLegacyReplay && needsLegacyParentProof(record.recordId)
+        if (knownRecord && !legacyReplay) {
+            val outcome = if (record.kind == AuthRecordKind.SESSION && record.loginEpoch in revokedEpochs) {
+                AuthIngestOutcome.REJECTED_REVOKED_EPOCH
             } else {
-                copy(
-                    heads = remainingHeads,
-                    revokedEpochs = nextRevoked,
-                    actorWatermarks = nextActorWatermarks,
-                    scopeRevocationWatermark = nextScopeWatermark,
-                    seenRecordIds = nextSeenIds,
-                    seenRecordEpochs = nextSeenEpochs,
-                    unacknowledgedRevokeIds = nextUnackedRevokes,
-                    status = AuthScopeCausalStatus.CONFLICT_PENDING_USER,
-                ) to AuthIngestOutcome.ACCEPTED_CONFLICT
+                AuthIngestOutcome.DUPLICATE
             }
+            return this to outcome
+        }
+        if (!knownRecord && seenRecordIds.size >= AUTH_MAX_CAUSAL_RECORDS) {
+            return pause(AuthScopeCausalStatus.PAUSED_CAUSAL_BUDGET)
+        }
+        if (record.actorId !in actorWatermarks && actorWatermarks.size >= AUTH_MAX_ACTOR_WATERMARKS) {
+            return pause(AuthScopeCausalStatus.PAUSED_WATERMARK_BUDGET)
         }
 
-        // SESSION record
-        val policy = record.expiryPolicy
-        if (policy is AuthExpiryPolicy.EphemeralSession && nowMillis > 0L && nowMillis >= policy.receiveByMillis) {
-            return copy(
-                actorWatermarks = nextActorWatermarks,
-                seenRecordIds = nextSeenIds,
-                seenRecordEpochs = nextSeenEpochs,
-            ) to AuthIngestOutcome.REJECTED_EPHEMERAL_EXPIRED
+        val revoke = record.kind == AuthRecordKind.REVOKE
+        val nextRevokedEpochs = when {
+            revoke -> revokedEpochs + record.revokedEpochs + record.parentRefs.mapNotNull(seenRecordEpochs::get)
+            record.recordId in revokedParentIds -> revokedEpochs + record.loginEpoch
+            else -> revokedEpochs
         }
-        if (record.loginEpoch in revokedEpochs) {
-            return copy(
-                actorWatermarks = nextActorWatermarks,
-                seenRecordIds = nextSeenIds,
-                seenRecordEpochs = nextSeenEpochs,
-            ) to AuthIngestOutcome.REJECTED_REVOKED_EPOCH
+        if (nextRevokedEpochs.size > AUTH_MAX_REVOKED_EPOCHS) {
+            return pause(AuthScopeCausalStatus.PAUSED_REVOCATION_BUDGET)
         }
 
-        val remainingHeads = heads.filterKeys { it !in record.parentRefs }
-        val remainingUnackedRevokes = unacknowledgedRevokeIds - record.parentRefs.toSet()
-        val concurrentWithRevoke = remainingUnackedRevokes.isNotEmpty()
-        val summary = AuthHeadSummary(
-            recordId = record.recordId,
-            actorId = record.actorId,
-            seq = record.seq,
-            loginEpoch = record.loginEpoch,
-            kind = record.kind,
-            accountKnown = record.accountIdentity is SourceSessionAccountIdentity.Known,
-            accountDigestHex = (record.accountIdentity as? SourceSessionAccountIdentity.Known)?.let {
-                it.id.encodeToByteArray().toByteString().sha256().hex()
+        val observed = copy(
+            actorWatermarks =
+            actorWatermarks + (record.actorId to maxOf(actorWatermarks[record.actorId] ?: 0L, record.seq)),
+            seenRecordIds = seenRecordIds + record.recordId,
+            seenRecordEpochs = if (record.loginEpoch.isNotBlank()) {
+                seenRecordEpochs + (record.recordId to record.loginEpoch)
+            } else {
+                seenRecordEpochs
             },
-            parentRefs = record.parentRefs,
-            recordedAtMillis = record.recordedAtMillis,
         )
-        val nextHeads = remainingHeads + (record.recordId to summary)
-        if (nextHeads.size > AUTH_MAX_CONFLICT_HEADS) {
-            return copy(status = AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET) to
-                AuthIngestOutcome.REJECTED_BUDGET_PAUSED
+        val policy = record.expiryPolicy
+        if (policy is AuthExpiryPolicy.EphemeralSession && nowMillis > 0L && nowMillis >= policy.receiveByMillis &&
+            record.loginEpoch !in nextRevokedEpochs
+        ) {
+            return observed to AuthIngestOutcome.REJECTED_EPHEMERAL_EXPIRED
         }
-        val isConflict = nextHeads.size > 1 || concurrentWithRevoke
-        return copy(
+        val revokedSession = !revoke && record.loginEpoch in nextRevokedEpochs
+        val legacyInactive = legacyReplay && record.recordId !in activeRecordIds
+
+        // Rows written by older versions still carry direct parents on their surviving heads.
+        val priorParents = heads.values.associate { it.recordId to it.parentRefs } + parentRefsByRecord
+        if (wouldCreateCycle(record.recordId, record.parentRefs, priorParents)) {
+            return this to AuthIngestOutcome.REJECTED_CAUSAL_CYCLE
+        }
+        val nextParents = priorParents + (record.recordId to record.parentRefs.toList())
+        if (nextParents.size > AUTH_MAX_CAUSAL_RECORDS ||
+            nextParents.values.sumOf { it.size } > AUTH_MAX_CAUSAL_PARENT_REFERENCES
+        ) {
+            return pause(AuthScopeCausalStatus.PAUSED_CAUSAL_BUDGET)
+        }
+
+        // A reference supersedes its parent even if that parent has never been downloaded.
+        // Keep the parents of dominated records too, so a late intermediate proves its older ancestors.
+        val superseded = nextParents.values.flatMapTo(mutableSetOf()) { it }
+        val proposedHeads = if (revoke || revokedSession || legacyInactive) {
+            heads
+        } else {
+            heads + (record.recordId to record.headSummary())
+        }
+        val nextHeads = proposedHeads.filterValues { it.recordId !in superseded && it.loginEpoch !in nextRevokedEpochs }
+        if (nextHeads.size > AUTH_MAX_CONFLICT_HEADS) return pause(AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET)
+
+        val proposedRevokes = if (revoke && !legacyInactive) {
+            unacknowledgedRevokeIds + record.recordId
+        } else {
+            unacknowledgedRevokeIds
+        }
+        val nextRevokes = proposedRevokes - superseded
+        if (nextHeads.size + nextRevokes.size > AUTH_MAX_PARENT_REFS) {
+            return pause(AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET)
+        }
+        val nextStatus = statusFor(nextHeads, nextRevokes)
+        val next = observed.copy(
             heads = nextHeads,
-            actorWatermarks = nextActorWatermarks,
-            seenRecordIds = nextSeenIds,
-            seenRecordEpochs = nextSeenEpochs,
-            unacknowledgedRevokeIds = remainingUnackedRevokes,
-            status = if (isConflict) AuthScopeCausalStatus.CONFLICT_PENDING_USER else AuthScopeCausalStatus.READY,
-        ) to if (isConflict) AuthIngestOutcome.ACCEPTED_CONFLICT else AuthIngestOutcome.ACCEPTED_ACTIVE
+            revokedEpochs = nextRevokedEpochs,
+            scopeRevocationWatermark = if (revoke) {
+                maxOf(scopeRevocationWatermark, record.revocationWatermark)
+            } else {
+                scopeRevocationWatermark
+            },
+            unacknowledgedRevokeIds = nextRevokes,
+            status = nextStatus,
+            parentRefsByRecord = nextParents,
+            revokedParentIds = if (revoke) revokedParentIds + record.parentRefs else revokedParentIds,
+        )
+        val outcome = when {
+            revokedSession -> AuthIngestOutcome.REJECTED_REVOKED_EPOCH
+            legacyInactive || record.recordId in superseded -> AuthIngestOutcome.ACCEPTED_SUPERSEDED
+            legacyReplay -> AuthIngestOutcome.DUPLICATE
+            nextStatus == AuthScopeCausalStatus.CONFLICT_PENDING_USER -> AuthIngestOutcome.ACCEPTED_CONFLICT
+            revoke -> AuthIngestOutcome.ACCEPTED_REVOKED
+            else -> AuthIngestOutcome.ACCEPTED_ACTIVE
+        }
+        return next to outcome
     }
 
-    /**
-     * Reclaims superseded record IDs/epochs while preserving all revocation tombstones and causal watermarks.
-     */
+    /** Reclaims rejected observations while retaining accepted causal and revocation evidence. */
     fun compact(): AuthScopeCausalState {
-        val activeIds = heads.keys + unacknowledgedRevokeIds
+        val retainedIds = activeRecordIds + parentRefsByRecord.keys
         return copy(
-            seenRecordIds = seenRecordIds.intersect(activeIds),
-            seenRecordEpochs = seenRecordEpochs.filterKeys { it in activeIds },
+            seenRecordIds = seenRecordIds.intersect(retainedIds),
+            seenRecordEpochs = seenRecordEpochs.filterKeys { it in retainedIds },
         )
     }
 
-    /**
-     * Resolves a pending conflict by retaining the user-selected head and revoking competing epochs if desired.
-     */
     fun resolveConflictKeeping(selectedRecordId: String): AuthScopeCausalState {
         val chosen = heads[selectedRecordId] ?: return this
         return copy(
@@ -326,6 +336,45 @@ data class AuthScopeCausalState(
             status = AuthScopeCausalStatus.READY,
         )
     }
+
+    private fun pause(reason: AuthScopeCausalStatus) =
+        copy(status = reason) to AuthIngestOutcome.REJECTED_BUDGET_PAUSED
+
+    private fun statusFor(heads: Map<String, AuthHeadSummary>, revokes: Set<String>): AuthScopeCausalStatus =
+        if (heads.size > 1 || (heads.isNotEmpty() && revokes.isNotEmpty())) {
+            AuthScopeCausalStatus.CONFLICT_PENDING_USER
+        } else {
+            AuthScopeCausalStatus.READY
+        }
+
+    private fun wouldCreateCycle(
+        recordId: String,
+        parentRefs: List<String>,
+        priorParents: Map<String, List<String>>,
+    ): Boolean {
+        val visited = mutableSetOf<String>()
+        val pending = ArrayDeque(parentRefs)
+        while (pending.isNotEmpty()) {
+            val parent = pending.removeLast()
+            if (parent == recordId) return true
+            if (visited.add(parent)) pending.addAll(priorParents[parent].orEmpty())
+        }
+        return false
+    }
+
+    private fun AuthSessionRecord.headSummary() = AuthHeadSummary(
+        recordId = recordId,
+        actorId = actorId,
+        seq = seq,
+        loginEpoch = loginEpoch,
+        kind = kind,
+        accountKnown = accountIdentity is SourceSessionAccountIdentity.Known,
+        accountDigestHex = (accountIdentity as? SourceSessionAccountIdentity.Known)?.let {
+            it.id.encodeToByteArray().toByteString().sha256().hex()
+        },
+        parentRefs = parentRefs.toList(),
+        recordedAtMillis = recordedAtMillis,
+    )
 }
 
 object AuthSessionCryptoCodec {
@@ -554,7 +603,7 @@ object AuthSessionCryptoCodec {
         if (record.seq <= 0L || record.revocationWatermark < 0L || record.recordedAtMillis < 0L) {
             throw SyncCryptoException("invalid auth sequence or timestamp")
         }
-        if (record.parentRefs.size > 32 || record.parentRefs.any { !idPattern.matches(it) }) {
+        if (record.parentRefs.size > AUTH_MAX_PARENT_REFS || record.parentRefs.any { !idPattern.matches(it) }) {
             throw SyncCryptoException("invalid parent refs")
         }
         if (record.materials.size > AUTH_MAX_COOKIES) {

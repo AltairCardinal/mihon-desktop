@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mihon.data.sync.auth.GitHubSyncSpaceClient
+import mihon.data.sync.crypto.SyncAeadEngineFactory
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
 import mihon.data.sync.runtime.SyncPanelAction
 import mihon.data.sync.runtime.SyncPanelController
@@ -36,7 +37,10 @@ import mihon.domain.sync.runtime.SyncRunStatus
 import mihon.domain.sync.runtime.SyncTrigger
 import mihon.domain.sync.session.AuthIngestOutcome
 import mihon.domain.sync.session.AuthMaterialItem
+import mihon.domain.sync.session.AuthMaterialKind
+import mihon.domain.sync.session.AuthRecordKind
 import mihon.domain.sync.session.AuthSessionCryptoCodec
+import mihon.domain.sync.session.AuthSessionRecord
 import mihon.domain.sync.session.SourceSessionAccountIdentity
 import mihon.domain.sync.session.SourceSessionAdapterIdentity
 import mihon.domain.sync.session.SourceSessionMaterialKind
@@ -78,6 +82,74 @@ class AuthSessionBidirectionalIntegrationTest {
 
     @TempDir
     lateinit var tempDir: File
+
+    @Test
+    fun `cold recovery applies the active head when a legacy ancestor is pending later`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "causal-recovery",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                val (material) = peer.connectionInfo()
+                val space = material.descriptor.spaceId
+                val generation = material.descriptor.generation
+                val candidate = peer.adapter.candidates(space, generation).single()
+                val scopeKey = peer.adapter.canonicalScopeKey(candidate)
+                val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+                    AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+                    scopeKey,
+                )
+                val aead = SyncAeadEngineFactory.create()
+                val cookie = AuthMaterialItem(
+                    kind = AuthMaterialKind.PERSISTENT_COOKIE,
+                    name = "sid",
+                    value = "tok-old",
+                    domain = peer.host,
+                    hostOnly = true,
+                    path = "/",
+                    expiresAtMillis = System.currentTimeMillis() + 3_600_000L,
+                    sameSite = "LAX",
+                )
+                val old = AuthSessionRecord(
+                    recordId = "stale",
+                    opaqueScopeId = opaque,
+                    scopeId = scopeKey,
+                    adapterId = candidate.scope.adapter.id,
+                    adapterVersion = candidate.scope.adapter.version,
+                    accountIdentity = SourceSessionAccountIdentity.Unknown,
+                    loginEpoch = "recovery-epoch",
+                    actorId = "remote",
+                    seq = 1L,
+                    parentRefs = emptyList(),
+                    kind = AuthRecordKind.SESSION,
+                    materials = listOf(cookie),
+                )
+                val current = old.copy(
+                    recordId = "current",
+                    seq = 2L,
+                    parentRefs = listOf(old.recordId),
+                    materials = listOf(cookie.copy(value = "tok-current")),
+                )
+                for (record in listOf(old, current)) {
+                    val wire = AuthSessionCryptoCodec.encodeWireEnvelope(
+                        AuthSessionCryptoCodec.encrypt(aead, material, record),
+                    )
+                    peer.store.ingestInbox(material, wire)
+                }
+                // Older stores left pending ancestor rows behind when the active head changed.
+                peer.storage.driver.execute(
+                    null,
+                    "UPDATE sync_auth_inbox SET status = 'PENDING_APPLY', " +
+                        "received_at = received_at + 1000000000 WHERE record_id = 'stale'",
+                    0,
+                )
+                assertEquals(401, peer.getProtected().first)
+                assertTrue(peer.port.retryPendingApplies(material, candidate) is PlatformSessionApplyOutcome.Applied)
+                assertEquals(200 to "user:current", peer.getProtected())
+            }
+        }
+    }
 
     @Test
     fun `current declared source with unavailable capture shows adapter feedback while books sync`() = runBlocking {

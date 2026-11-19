@@ -265,6 +265,151 @@ class AuthSessionStoreTest {
     }
 
     @Test
+    fun `successor remains the only pending session after restart and ancestor replay`() = runBlocking {
+        val material = passwordMaterial()
+        val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+            AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+            "scope-causal-restart",
+        )
+        val aead = SyncAeadEngineFactory.create()
+        val ancestor = AuthSessionRecord(
+            recordId = "ancestor",
+            opaqueScopeId = opaque,
+            scopeId = "scope-causal-restart",
+            adapterId = "cookie-host-only",
+            adapterVersion = 1,
+            accountIdentity = SourceSessionAccountIdentity.Known("account"),
+            loginEpoch = "login-epoch",
+            actorId = "device",
+            seq = 2L,
+            parentRefs = listOf("older"),
+            kind = AuthRecordKind.SESSION,
+            recordedAtMillis = 1_700_000_000_000L,
+            materials = listOf(cookie("old")),
+        )
+        val successor = ancestor.copy(
+            recordId = "successor",
+            seq = 3L,
+            parentRefs = listOf(ancestor.recordId),
+            materials = listOf(cookie("new")),
+        )
+        fun wire(record: AuthSessionRecord) = AuthSessionCryptoCodec.encodeWireEnvelope(
+            AuthSessionCryptoCodec.encrypt(aead, material, record),
+        )
+        val oldWire = wire(ancestor)
+        val newWire = wire(successor)
+        val oldest = ancestor.copy(recordId = "older", seq = 1L, parentRefs = emptyList())
+        val oldestWire = wire(oldest)
+        val space = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        for ((successorFirst, legacy) in listOf(true to false, false to false, false to true)) {
+            val file = Files.createTempFile("auth-causal-restart", ".db")
+            try {
+                val (beforeRestart, initialHandler) = openDb(file.toString())
+                beforeRestart.use {
+                    val store = AuthSessionStore(initialHandler, aead)
+                    if (!successorFirst) store.ingestInbox(material, oldWire)
+                    store.ingestInbox(material, newWire)
+                    if (legacy) {
+                        // A previous version persisted parent references on surviving heads only.
+                        beforeRestart.execute(
+                            null,
+                            "UPDATE sync_auth_scopes SET causal_state_json = " +
+                                "json_remove(causal_state_json, '$.parentRefsByRecord', '$.revokedParentIds')",
+                            0,
+                        )
+                        beforeRestart.execute(
+                            null,
+                            "UPDATE sync_auth_inbox SET status = 'PENDING_APPLY' WHERE record_id = 'ancestor'",
+                            0,
+                        )
+                    } else {
+                        store.compactScope(space, generation, opaque)
+                    }
+                }
+
+                val (afterRestart, recoveredHandler) = openDb(file.toString())
+                afterRestart.use {
+                    val store = AuthSessionStore(recoveredHandler, aead)
+                    if (legacy) {
+                        val conflictingBody = wire(ancestor.copy(parentRefs = listOf("unrelated")))
+                        assertEquals(AuthIngestOutcome.DUPLICATE, store.ingestInbox(material, conflictingBody).outcome)
+                        val unchanged = checkNotNull(store.scope(space, generation, opaque)).causalState
+                        assertFalse(ancestor.recordId in unchanged.parentRefsByRecord)
+                    }
+                    val late = store.ingestInbox(material, oldWire)
+                    assertEquals(AuthInboxStatus.SUPERSEDED, late.inboxStatus)
+                    assertEquals(AuthInboxStatus.SUPERSEDED, store.ingestInbox(material, oldestWire).inboxStatus)
+                    assertEquals(AuthIngestOutcome.DUPLICATE, store.ingestInbox(material, newWire).outcome)
+                    val scope = checkNotNull(store.scope(space, generation, opaque))
+                    assertEquals(setOf(successor.recordId), scope.causalState.heads.keys)
+                    val pending = store.pendingPersistentInbox(space, generation).map { it.recordId }
+                    assertEquals(listOf(successor.recordId), pending)
+                }
+            } finally {
+                Files.deleteIfExists(file)
+            }
+        }
+    }
+
+    @Test
+    fun `outbound frontier overflow pauses durably before adding an outbox row`() = runBlocking {
+        val file = Files.createTempFile("auth-causal-budget", ".db")
+        val material = passwordMaterial()
+        val space = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val scopeKey = "causal-budget"
+        val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+            AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+            scopeKey,
+        )
+        val template = AuthSessionRecord(
+            recordId = "revoke",
+            opaqueScopeId = opaque,
+            scopeId = scopeKey,
+            adapterId = "cookie-host-only",
+            adapterVersion = 1,
+            accountIdentity = SourceSessionAccountIdentity.Unknown,
+            loginEpoch = "",
+            actorId = "device",
+            seq = 1L,
+            parentRefs = emptyList(),
+            kind = AuthRecordKind.REVOKE,
+            revokedEpochs = setOf("old-login"),
+        )
+        try {
+            val (beforeRestart, initialHandler) = openDb(file.toString())
+            beforeRestart.use {
+                val aead = SyncAeadEngineFactory.create()
+                val store = AuthSessionStore(initialHandler, aead)
+                for (seq in 1L..32L) {
+                    val revoke = template.copy(recordId = "revoke-$seq", seq = seq)
+                    val wire = AuthSessionCryptoCodec.encodeWireEnvelope(
+                        AuthSessionCryptoCodec.encrypt(aead, material, revoke),
+                    )
+                    store.ingestInbox(material, wire)
+                }
+                assertThrows(SyncCryptoException::class.java) {
+                    runBlocking { store.enqueueOutbox(material, template.copy(recordId = "overflow", seq = 33L)) }
+                }
+                assertTrue(store.queuedOutbox(space, generation).isEmpty())
+            }
+
+            val (afterRestart, recoveredHandler) = openDb(file.toString())
+            afterRestart.use {
+                val store = AuthSessionStore(recoveredHandler)
+                val scope = checkNotNull(store.scope(space, generation, opaque))
+                assertTrue(scope.status.paused)
+                assertEquals(32, scope.causalState.activeRecordIds.size)
+                assertEquals(setOf("old-login"), scope.causalState.revokedEpochs)
+                assertTrue(store.queuedOutbox(space, generation).isEmpty())
+            }
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    @Test
     fun `transaction rollback leaves no partial state and none or wrong key is rejected`() = runBlocking {
         val file = Files.createTempFile("auth-v1-tx", ".db")
         val material = passwordMaterial()

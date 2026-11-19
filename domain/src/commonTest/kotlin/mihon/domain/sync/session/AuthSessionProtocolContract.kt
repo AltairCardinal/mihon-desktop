@@ -297,6 +297,120 @@ abstract class AuthSessionProtocolContract {
     }
 
     @Test
+    fun successorAndConcurrentSiblingConvergeAcrossArrivalOrdersAndCompaction() {
+        val opaque = "e".repeat(64)
+        val parent = sessionRecord(opaque, recordId = "parent", seq = 1L)
+        val first = sessionRecord(opaque, recordId = "first", seq = 2L, parentRefs = listOf(parent.recordId))
+        val sibling = sessionRecord(opaque, recordId = "sibling", seq = 3L, parentRefs = listOf(parent.recordId))
+        val grandchild = sessionRecord(opaque, recordId = "grandchild", seq = 4L, parentRefs = listOf(first.recordId))
+
+        for (delivery in listOf(
+            listOf(parent, first, sibling, grandchild, parent),
+            listOf(grandchild, parent, sibling, first, grandchild),
+            listOf(sibling, first, grandchild, parent, sibling),
+        )) {
+            val final = delivery.fold(AuthScopeCausalState()) { state, record -> state.ingest(record).first.compact() }
+            assertEquals(
+                setOf(sibling.recordId, grandchild.recordId),
+                final.heads.keys,
+                delivery.map { it.recordId }.toString(),
+            )
+            assertEquals(AuthScopeCausalStatus.CONFLICT_PENDING_USER, final.status)
+        }
+    }
+
+    @Test
+    fun lateParentOfRevokeStillRevokesTheObservedEpoch() {
+        val parent = sessionRecord("f".repeat(64), recordId = "old-login")
+        val revoke = parent.copy(
+            recordId = "revoke",
+            seq = 2L,
+            kind = AuthRecordKind.REVOKE,
+            loginEpoch = "",
+            parentRefs = listOf(parent.recordId),
+            materials = emptyList(),
+        )
+        val beforeParent = AuthScopeCausalState().ingest(revoke).first.compact()
+        val (afterParent, outcome) = beforeParent.ingest(parent)
+        assertEquals(AuthIngestOutcome.REJECTED_REVOKED_EPOCH, outcome)
+        assertTrue(afterParent.heads.isEmpty())
+        assertTrue(parent.loginEpoch in afterParent.revokedEpochs)
+        val replay = parent.copy(recordId = "old-login-replayed")
+        assertEquals(AuthIngestOutcome.REJECTED_REVOKED_EPOCH, afterParent.compact().ingest(replay).second)
+    }
+
+    @Test
+    fun revokedMiddleRecordStillProvesSupersessionOfAnOlderEpoch() {
+        val opaque = "b".repeat(64)
+        val older = sessionRecord(opaque, recordId = "older", loginEpoch = "old-epoch")
+        val newer = sessionRecord(
+            opaque,
+            recordId = "newer",
+            seq = 2L,
+            loginEpoch = "new-epoch",
+            parentRefs = listOf(older.recordId),
+        )
+        val revoke = newer.copy(
+            recordId = "revoke",
+            seq = 3L,
+            kind = AuthRecordKind.REVOKE,
+            loginEpoch = "",
+            parentRefs = listOf(newer.recordId),
+            revokedEpochs = setOf(newer.loginEpoch),
+            materials = emptyList(),
+        )
+        for (delivery in listOf(listOf(older, newer, revoke), listOf(revoke, newer, older))) {
+            val state = delivery.fold(AuthScopeCausalState()) { before, record ->
+                before.ingest(record).first.compact()
+            }
+            assertTrue(state.heads.isEmpty(), delivery.map { it.recordId }.toString())
+            assertEquals(setOf(revoke.recordId), state.unacknowledgedRevokeIds)
+            assertEquals(setOf(newer.loginEpoch), state.revokedEpochs)
+        }
+    }
+
+    @Test
+    fun fullCausalHistoryPausesWithoutDroppingKnownRecords() {
+        val opaque = "d".repeat(64)
+        val current = sessionRecord(opaque, recordId = "current")
+        val observed = AuthScopeCausalState().ingest(current).first
+        val ids = observed.seenRecordIds + (1 until 2_048).map { "legacy-observation-$it" }
+        val full = observed.copy(seenRecordIds = ids)
+        val successor = current.copy(recordId = "next", seq = 2L, parentRefs = listOf(current.recordId))
+        val (paused, result) = full.ingest(successor)
+        assertEquals(AuthIngestOutcome.REJECTED_BUDGET_PAUSED, result)
+        assertEquals(full.heads, paused.heads)
+        assertEquals(ids, paused.seenRecordIds)
+        assertEquals(AuthIngestOutcome.REJECTED_BUDGET_PAUSED, paused.ingest(successor).second)
+    }
+
+    @Test
+    fun cyclicParentEvidenceDoesNotDiscardAValidHead() {
+        val first = sessionRecord("c".repeat(64), recordId = "first", parentRefs = listOf("missing"))
+        val accepted = AuthScopeCausalState().ingest(first).first
+        val cycle = first.copy(recordId = "missing", parentRefs = listOf(first.recordId))
+        assertEquals(accepted, accepted.ingest(cycle).first)
+    }
+
+    @Test
+    fun concurrentRevokesPauseBeforeTheFrontierExceedsTheWireParentBudget() {
+        val template = sessionRecord("a".repeat(64)).copy(
+            kind = AuthRecordKind.REVOKE,
+            loginEpoch = "",
+            revokedEpochs = setOf("old-epoch"),
+            materials = emptyList(),
+        )
+        val frontier = (1..32).fold(AuthScopeCausalState()) { state, seq ->
+            state.ingest(template.copy(recordId = "revoke-$seq", seq = seq.toLong())).first
+        }
+        assertEquals(32, frontier.activeRecordIds.size)
+        val (paused, result) = frontier.ingest(template.copy(recordId = "revoke-33", seq = 33L))
+        assertEquals(AuthIngestOutcome.REJECTED_BUDGET_PAUSED, result)
+        assertEquals(frontier.activeRecordIds, paused.activeRecordIds)
+        assertEquals(frontier.revokedEpochs, paused.revokedEpochs)
+    }
+
+    @Test
     fun revocationBudgetOverflowPausesScopeWithoutDroppingTombstones() {
         val opaque = "b".repeat(64)
         var state = AuthScopeCausalState()
@@ -311,7 +425,7 @@ abstract class AuthSessionProtocolContract {
                 loginEpoch = "",
                 actorId = "actor-a",
                 seq = i.toLong(),
-                parentRefs = emptyList(),
+                parentRefs = if (i == 1) emptyList() else listOf("rev-${i - 1}"),
                 kind = AuthRecordKind.REVOKE,
                 revokedEpochs = setOf("epoch-$i"),
                 revocationWatermark = i.toLong(),

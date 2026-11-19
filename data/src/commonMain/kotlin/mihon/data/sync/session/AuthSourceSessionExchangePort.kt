@@ -24,7 +24,6 @@ import mihon.domain.sync.crypto.SyncAeadEngine
 import mihon.domain.sync.crypto.SyncSpaceMaterial
 import mihon.domain.sync.session.AuthExpiryPolicy
 import mihon.domain.sync.session.AuthHeadSummary
-import mihon.domain.sync.session.AuthIngestOutcome
 import mihon.domain.sync.session.AuthMaterialItem
 import mihon.domain.sync.session.AuthMaterialKind
 import mihon.domain.sync.session.AuthRecordKind
@@ -178,13 +177,16 @@ class AuthSourceSessionExchangePort(
         val subkeys = AuthSessionCryptoCodec.deriveSubkeys(ctx.material)
         val scopeKey = platformAdapter.canonicalScopeKey(candidate)
         val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
+        val sourceId = candidate.scope.source.sourceId
 
-        ensureHydratedFromStore(ctx.material, opaqueScopeId)
+        val persisted = store.scope(spaceId, generation, opaqueScopeId)
+        if (reportPausedScope(sourceId, opaqueScopeId, persisted?.status)) return false
+        ensureHydratedFromStore(ctx.material, persisted)
 
         val received = cachedReceive[opaqueScopeId] ?: run {
             val snapshot = ctx.transport.readSnapshot(ctx.repository, spaceId, generation).getOrElse {
                 updateProjection(
-                    candidate.scope.source.sourceId,
+                    sourceId,
                     opaqueScopeId,
                     AuthScopeDeliveryState.FAILED,
                     lastError = "remote snapshot unavailable",
@@ -197,21 +199,8 @@ class AuthSourceSessionExchangePort(
         }
         if (!canUseCandidate(candidate)) return false
         for (item in received.records.filter { it.opaqueScopeId == opaqueScopeId }) {
-            store.ingestInbox(ctx.material, item.wireEnvelope)
-        }
-        val scope = store.scope(spaceId, generation, opaqueScopeId)
-        if (scope != null && scope.status in setOf(
-                AuthScopeCausalStatus.PAUSED_CONFLICT_BUDGET,
-                AuthScopeCausalStatus.PAUSED_REVOCATION_BUDGET,
-                AuthScopeCausalStatus.PAUSED_WATERMARK_BUDGET,
-            )
-        ) {
-            updateProjection(
-                candidate.scope.source.sourceId,
-                opaqueScopeId,
-                AuthScopeDeliveryState.PAUSED_BUDGET,
-            )
-            return false
+            val ingested = store.ingestInbox(ctx.material, item.wireEnvelope)
+            if (reportPausedScope(sourceId, opaqueScopeId, ingested.scope.status)) return false
         }
         return true
     }
@@ -249,6 +238,7 @@ class AuthSourceSessionExchangePort(
         }
         val scope = store.scope(spaceId, generation, opaqueScopeId)
         val causal = scope?.causalState ?: AuthScopeCausalState()
+        if (reportPausedScope(sourceId, opaqueScopeId, causal.status)) return
         if (causal.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER) {
             publishConflictProjection(sourceId, opaqueScopeId, causal)
             return
@@ -317,7 +307,12 @@ class AuthSourceSessionExchangePort(
         if (!lease.canTransfer(SourceSessionDirection.PUBLISH)) return
         if (!platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)) return
 
-        val queued = store.enqueueOutbox(material, record)
+        val queued = try {
+            store.enqueueOutbox(material, record)
+        } catch (paused: AuthScopePausedException) {
+            reportPausedScope(sourceId, opaqueScopeId, paused.status)
+            return
+        }
         val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
         val channel = AuthGitChannel(ctx.transport, aeadEngine)
         val pubResult = channel.publish(
@@ -368,12 +363,15 @@ class AuthSourceSessionExchangePort(
         val sourceId = candidate.scope.source.sourceId
 
         val scope = store.scope(spaceId, generation, opaqueScopeId) ?: return null
+        if (reportPausedScope(sourceId, opaqueScopeId, scope.status)) {
+            return PlatformSessionApplyOutcome.Failed(scope.status.name)
+        }
         if (scope.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER) {
             publishConflictProjection(sourceId, opaqueScopeId, scope.causalState)
             return PlatformSessionApplyOutcome.LocalNewerOrConflict
         }
         val pending = store.pendingPersistentInbox(spaceId, generation, opaqueScopeId)
-            .lastOrNull()
+            .lastOrNull { it.recordId in scope.causalState.activeRecordIds }
             ?: return null
 
         val decrypted = store.decryptInboxEntry(material, pending)
@@ -413,9 +411,15 @@ class AuthSourceSessionExchangePort(
 
         val scope = store.scope(spaceId, generation, opaqueScopeId)
             ?: return PlatformSessionApplyOutcome.Failed("scope not found")
+        if (reportPausedScope(sourceId, opaqueScopeId, scope.status)) {
+            return PlatformSessionApplyOutcome.Failed(scope.status.name)
+        }
 
         return when (choice) {
             is AuthConflictChoice.UseRemote -> {
+                if (choice.recordId !in scope.causalState.activeRecordIds) {
+                    return PlatformSessionApplyOutcome.LocalNewerOrConflict
+                }
                 val entry = store.inboxForScope(spaceId, generation, opaqueScopeId)
                     .firstOrNull { it.recordId == choice.recordId }
                     ?: return PlatformSessionApplyOutcome.Failed("selected remote record missing")
@@ -470,7 +474,12 @@ class AuthSourceSessionExchangePort(
                     recordedAtMillis = clock(),
                     materials = materials,
                 )
-                val queued = store.enqueueOutbox(material, record)
+                val queued = try {
+                    store.enqueueOutbox(material, record)
+                } catch (paused: AuthScopePausedException) {
+                    reportPausedScope(sourceId, opaqueScopeId, paused.status)
+                    return PlatformSessionApplyOutcome.Failed(paused.status.name)
+                }
                 val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
                 val channel = AuthGitChannel(transport, aeadEngine)
                 val pub = channel.publish(
@@ -535,11 +544,11 @@ class AuthSourceSessionExchangePort(
         val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
         val sourceId = candidate.scope.source.sourceId
 
-        val preimage = platformAdapter.capture(candidate)?.rawPreimageCookies.orEmpty()
-        platformAdapter.apply(candidate, emptyList(), preimage, clearScope = true)
-
         val existing = store.scope(spaceId, generation, opaqueScopeId)
         val causal = existing?.causalState ?: AuthScopeCausalState()
+        if (reportPausedScope(sourceId, opaqueScopeId, causal.status)) {
+            return AuthGitPublishResult(AuthGitPublishStatus.BUDGET_EXCEEDED, error = causal.status.name)
+        }
         val epochsToRevoke = buildSet {
             activeEpochs[opaqueScopeId]?.let { if (it.isNotBlank()) add(it) }
             causal.heads.values.forEach { if (it.loginEpoch.isNotBlank()) add(it.loginEpoch) }
@@ -566,7 +575,14 @@ class AuthSourceSessionExchangePort(
             recordedAtMillis = clock(),
             materials = emptyList(),
         )
-        val queued = store.enqueueOutbox(material, revokeRecord)
+        val queued = try {
+            store.enqueueOutbox(material, revokeRecord)
+        } catch (paused: AuthScopePausedException) {
+            reportPausedScope(sourceId, opaqueScopeId, paused.status)
+            return AuthGitPublishResult(AuthGitPublishStatus.BUDGET_EXCEEDED, error = paused.status.name)
+        }
+        val preimage = platformAdapter.capture(candidate)?.rawPreimageCookies.orEmpty()
+        platformAdapter.apply(candidate, emptyList(), preimage, clearScope = true)
         val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
         val channel = AuthGitChannel(transport, aeadEngine)
         val pub = channel.publish(
@@ -608,15 +624,15 @@ class AuthSourceSessionExchangePort(
 
         val scope = store.scope(spaceId, generation, opaqueScopeId) ?: return false
         val causal = scope.causalState
+        if (reportPausedScope(sourceId, opaqueScopeId, causal.status)) return true
         if (causal.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER) {
             publishConflictProjection(sourceId, opaqueScopeId, causal)
             return true
         }
-        val pendingEntries = store.pendingPersistentInbox(spaceId, generation, opaqueScopeId)
-            .filter { it.recordId != scope.appliedHeadId }
-        if (pendingEntries.isEmpty()) return false
-
-        val latestEntry = pendingEntries.last()
+        val active = causal.activeRecordIds
+        val latestEntry = store.pendingPersistentInbox(spaceId, generation, opaqueScopeId)
+            .lastOrNull { it.recordId in active && it.recordId != scope.appliedHeadId }
+            ?: return false
         val record = store.decryptInboxEntry(material, latestEntry)
 
         // Check existing local session identity before applying a SESSION record (never silently overwrite).
@@ -750,6 +766,16 @@ class AuthSourceSessionExchangePort(
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
         val sourceId = candidate.scope.source.sourceId
+        val causal = store.scope(spaceId, generation, opaqueScopeId)?.causalState
+            ?: return PlatformSessionApplyOutcome.LocalNewerOrConflict
+        if (reportPausedScope(sourceId, opaqueScopeId, causal.status)) {
+            return PlatformSessionApplyOutcome.Failed(causal.status.name)
+        }
+        if (record.recordId !in causal.activeRecordIds ||
+            (causal.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER && resolvedKeepingHeadId == null)
+        ) {
+            return PlatformSessionApplyOutcome.LocalNewerOrConflict
+        }
 
         val cookies = record.materials
             .filter { it.kind == AuthMaterialKind.PERSISTENT_COOKIE }
@@ -896,11 +922,12 @@ class AuthSourceSessionExchangePort(
         )
     }
 
-    private suspend fun ensureHydratedFromStore(material: SyncSpaceMaterial, opaqueScopeId: String) {
+    private suspend fun ensureHydratedFromStore(material: SyncSpaceMaterial, scope: AuthScopeSnapshot?) {
+        if (scope == null) return
+        val opaqueScopeId = scope.opaqueScopeId
         if (opaqueScopeId in syncedMaterialDigests) return
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
-        val scope = store.scope(spaceId, generation, opaqueScopeId) ?: return
         val appliedId = scope.appliedHeadId
         if (appliedId != null) {
             val appliedEntry = store.inboxForScope(spaceId, generation, opaqueScopeId)
@@ -954,6 +981,12 @@ class AuthSourceSessionExchangePort(
         candidate.scope.problem() == null && candidate.adapterSupported &&
             candidate.trustedSources.containsAll(candidate.scope.sharingSources) &&
             platformAdapter.isCandidateCurrent(candidate)
+
+    private fun reportPausedScope(sourceId: Long, opaqueScopeId: String, status: AuthScopeCausalStatus?): Boolean {
+        if (status?.paused != true) return false
+        updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.PAUSED_BUDGET, lastError = status.name)
+        return true
+    }
 
     private fun materialsDigestHex(items: List<AuthMaterialItem>): String {
         val canonical = items

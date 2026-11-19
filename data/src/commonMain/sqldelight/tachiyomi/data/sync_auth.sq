@@ -165,6 +165,13 @@ getAuthInboxRecord:
 SELECT * FROM sync_auth_inbox
 WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND record_id = ?;
 
+knownAuthRecordDigests:
+SELECT plaintext_sha256 FROM sync_auth_inbox
+WHERE space_id = :spaceId AND generation = :generation AND opaque_scope_id = :scopeId AND record_id = :recordId
+UNION
+SELECT plaintext_sha256 FROM sync_auth_outbox
+WHERE space_id = :spaceId AND generation = :generation AND opaque_scope_id = :scopeId AND record_id = :recordId;
+
 listAuthInboxForScope:
 SELECT * FROM sync_auth_inbox
 WHERE space_id = ? AND generation = ? AND opaque_scope_id = ?
@@ -186,6 +193,13 @@ updateAuthInboxStatus:
 UPDATE sync_auth_inbox
 SET status = ?
 WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND record_id = ?;
+
+supersedePendingAuthInboxRecords:
+UPDATE sync_auth_inbox
+SET status = 'SUPERSEDED'
+WHERE space_id = ? AND generation = ? AND opaque_scope_id = ?
+  AND status IN ('RECEIVED', 'PENDING_APPLY', 'NEEDS_RESTART', 'NEEDS_ADAPTER', 'CONFLICT')
+  AND record_id IN :recordIds;
 
 deleteSupersededInboxForScope:
 DELETE FROM sync_auth_inbox
