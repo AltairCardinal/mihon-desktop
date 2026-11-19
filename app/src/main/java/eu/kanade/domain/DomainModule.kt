@@ -149,27 +149,21 @@ class DomainModule : InjektModule {
     override fun InjektRegistrar.registerInjectables() {
         addSingletonFactory<SyncSecureStore> { AndroidSyncSecureStore(get<Application>()) }
         addSingletonFactory { mihon.data.sync.session.AuthSessionStore(get()) }
-        addSingletonFactory {
-            val context = get<Application>()
+        addSingletonFactory { mihon.domain.sync.session.SourceSessionCookieContracts() }
+        addSingletonFactory<mihon.data.sync.session.SourceSessionPlatformAdapter> {
             val sources = get<SourceManager>()
             val extensions = get<ExtensionManager>()
-            val adapter = eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter(
+            eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter(
                 cookieJar = get<NetworkHelper>().cookieJar,
                 sourceProvider = { sources.getOnlineSources() },
-                trustResolver = eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter.defaultTrustResolver(
-                    packageLookup = extensions::getExtensionPackage,
-                    signerLookup = { sourceId ->
-                        val pkg = extensions.getExtensionPackage(sourceId) ?: return@defaultTrustResolver null
-                        val info = eu.kanade.tachiyomi.extension.util.ExtensionLoader
-                            .getExtensionPackageInfoFromPkgName(context, pkg)
-                            ?: return@defaultTrustResolver null
-                        eu.kanade.tachiyomi.extension.util.ExtensionLoader.getSignatures(info)?.lastOrNull()
-                    },
-                ),
+                trustResolver = extensions::sourceSessionTrust,
+                contracts = get(),
             )
+        }
+        addSingletonFactory {
             mihon.data.sync.session.AuthSourceSessionExchangePort(
                 store = get(),
-                platformAdapter = adapter,
+                platformAdapter = get(),
             )
         }
         addSingletonFactory {

@@ -4,6 +4,7 @@ import android.webkit.CookieManager
 import androidx.test.platform.app.InstrumentationRegistry
 import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
 import eu.kanade.tachiyomi.network.AndroidCookieSessions
+import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -32,6 +33,8 @@ import mihon.domain.sync.session.AuthRecordKind
 import mihon.domain.sync.session.AuthSessionCryptoCodec
 import mihon.domain.sync.session.AuthSessionRecord
 import mihon.domain.sync.session.SourceSessionAccountIdentity
+import mihon.domain.sync.session.SourceSessionCookieContract
+import mihon.domain.sync.session.SourceSessionCookieContracts
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -39,6 +42,7 @@ import mockwebserver3.RecordedRequest
 import okhttp3.Request
 import okhttp3.Response
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,6 +51,80 @@ import uy.kohesive.injekt.api.get
 import kotlin.coroutines.resume
 
 class AndroidSourceSessionBidirectionalInstrumentationTest {
+
+    @Test
+    fun phase4_productionDiHasNoImplicitCookieDeclarations() {
+        val adapter = Injekt.get<mihon.data.sync.session.SourceSessionPlatformAdapter>()
+        val port = Injekt.get<AuthSourceSessionExchangePort>()
+        assertFalse(adapter.supportsHotApply)
+        assertTrue(port.candidates("fixture-space", 1).none { it.adapterSupported })
+    }
+
+    @Test
+    fun phase3_missingIdentityAndPreciseSidPatch(): Unit = runBlocking {
+        awaitCookieSessionsReady()
+        val networkHelper = Injekt.get<NetworkHelper>()
+        val source = StubLoopbackSource(SOURCE_ID, SCOPE_BASE_URL)
+        assertFalse(AndroidSourceSessionPlatformAdapter.defaultTrustResolver({ null })(source).trusted)
+        assertFalse(AndroidSourceSessionPlatformAdapter.defaultTrustResolver({ "fixture.source" })(source).trusted)
+        clearAllNativeCookies()
+        withContext(Dispatchers.Main) {
+            for (header in listOf(
+                "sid=local; Path=/; SameSite=Lax; Max-Age=3600",
+                "theme=dark; Path=/; SameSite=Lax; Max-Age=3600",
+                "sid=other-path; Path=/other; SameSite=Lax; Max-Age=3600",
+            )) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    CookieManager.getInstance().setCookie(SCOPE_BASE_URL, header) { success ->
+                        assertTrue(success)
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+            }
+            CookieManager.getInstance().flush()
+        }
+        val adapter = AndroidSourceSessionPlatformAdapter(
+            cookieJar = networkHelper.cookieJar,
+            sourceProvider = { listOf(source) },
+            trustResolver = AndroidSourceSessionPlatformAdapter.defaultTrustResolver({
+                "fixture.source"
+            }, { "a".repeat(64) }),
+            contracts = fixtureContracts(),
+        )
+        try {
+            val candidate = adapter.candidates("space", 1L).single()
+            val captured = adapter.capture(candidate)!!
+            assertEquals(listOf("sid" to "/"), captured.cookies.map { it.name to it.path })
+            val outcome = adapter.apply(
+                candidate,
+                captured.cookies.map {
+                    it.copy(value = "remote")
+                },
+                captured.rawPreimageCookies,
+                false,
+            )
+            assertTrue("Expected cold exact patch, got $outcome", outcome is PlatformSessionApplyOutcome.Applied)
+            val afterUpdate = CookieManager.getInstance().getCookie("$SCOPE_BASE_URL/other").orEmpty()
+            assertTrue(afterUpdate.contains("theme=dark"))
+            assertTrue(afterUpdate.contains("sid=other-path"))
+            assertTrue(afterUpdate.contains("sid=remote"))
+            val updated = adapter.capture(candidate)!!
+            assertTrue(
+                adapter.apply(
+                    candidate,
+                    emptyList(),
+                    updated.rawPreimageCookies,
+                    true,
+                ) is PlatformSessionApplyOutcome.Applied,
+            )
+            val afterClear = CookieManager.getInstance().getCookie("$SCOPE_BASE_URL/other").orEmpty()
+            assertTrue(afterClear.contains("theme=dark"))
+            assertTrue(afterClear.contains("sid=other-path"))
+            assertFalse(afterClear.contains("sid=remote"))
+        } finally {
+            clearAllNativeCookies()
+        }
+    }
 
     @Test
     fun phase1_androidPublishAndWarmReceiveRetainsEncryptedNeedsRestart(): Unit = runBlocking {
@@ -65,7 +143,10 @@ class AndroidSourceSessionBidirectionalInstrumentationTest {
             val adapter = AndroidSourceSessionPlatformAdapter(
                 cookieJar = networkHelper.cookieJar,
                 sourceProvider = { listOf(source) },
-                trustResolver = AndroidSourceSessionPlatformAdapter.defaultTrustResolver({ null }),
+                trustResolver = AndroidSourceSessionPlatformAdapter.defaultTrustResolver({
+                    "fixture.source"
+                }, { "a".repeat(64) }),
+                contracts = fixtureContracts(),
             )
             val port = AuthSourceSessionExchangePort(store = store, platformAdapter = adapter)
             val candidate = adapter.candidates(spaceId, generation).single()
@@ -211,7 +292,10 @@ class AndroidSourceSessionBidirectionalInstrumentationTest {
             val adapter = AndroidSourceSessionPlatformAdapter(
                 cookieJar = networkHelper.cookieJar,
                 sourceProvider = { listOf(source) },
-                trustResolver = AndroidSourceSessionPlatformAdapter.defaultTrustResolver({ null }),
+                trustResolver = AndroidSourceSessionPlatformAdapter.defaultTrustResolver({
+                    "fixture.source"
+                }, { "a".repeat(64) }),
+                contracts = fixtureContracts(),
             )
             val port = AuthSourceSessionExchangePort(store = store, platformAdapter = adapter)
             val candidate = adapter.candidates(spaceId, generation).single()
@@ -332,6 +416,20 @@ class AndroidSourceSessionBidirectionalInstrumentationTest {
         override fun pageListParse(response: Response): List<Page> = throw UnsupportedOperationException()
         override fun imageUrlParse(response: Response): String = throw UnsupportedOperationException()
     }
+
+    private fun fixtureContracts() = SourceSessionCookieContracts(
+        listOf(
+            SourceSessionCookieContract(
+                "loopback-sid",
+                1,
+                "fixture.source",
+                "a".repeat(64),
+                setOf(SOURCE_ID),
+                SCOPE_BASE_URL,
+                setOf(CookieKey("sid", "127.0.0.1", "/")),
+            ),
+        ),
+    )
 
     private companion object {
         const val SOURCE_ID = 9051L

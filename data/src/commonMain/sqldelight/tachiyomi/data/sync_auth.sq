@@ -176,6 +176,12 @@ WHERE space_id = ? AND generation = ? AND ephemeral = 0
   AND status IN ('RECEIVED', 'PENDING_APPLY', 'NEEDS_RESTART', 'NEEDS_ADAPTER', 'CONFLICT')
 ORDER BY received_at, record_id;
 
+listPendingPersistentInboxForScope:
+SELECT * FROM sync_auth_inbox
+WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND ephemeral = 0
+  AND status IN ('RECEIVED', 'PENDING_APPLY', 'NEEDS_RESTART', 'NEEDS_ADAPTER', 'CONFLICT')
+ORDER BY received_at, record_id;
+
 updateAuthInboxStatus:
 UPDATE sync_auth_inbox
 SET status = ?

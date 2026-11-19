@@ -6,6 +6,15 @@ data class SourceSessionSourceIdentity(val sourceId: Long, val ownerPackage: Str
     override fun toString() = "SourceSessionSourceIdentity(<redacted>)"
 }
 
+/** Proof belongs to the loaded source instance. A replacement gets a different registration identity. */
+data class SourceSessionSourceTrust(
+    val identity: SourceSessionSourceIdentity,
+    val trusted: Boolean,
+    val registrationId: String,
+) {
+    override fun toString() = "SourceSessionSourceTrust(<redacted>)"
+}
+
 data class SourceSessionAdapterIdentity(val id: String, val version: Int)
 
 sealed interface SourceSessionAccountIdentity {

@@ -86,6 +86,10 @@ class AndroidSourceSessionHostSettingsTest {
 
         assertNotNull("Host per-source toggle must exist even for non-ConfigurableSource", toggle)
         assertTrue("Per-source toggle must default to enabled", toggle!!.isChecked)
+        assertEquals(
+            tachiyomi.i18n.MR.strings.sync_source_sessions_status_needs_adapter.getString(context),
+            toggle.summary.toString(),
+        )
         assertNotNull("Local clear preference must exist separately from cross-device revoke", localClear)
         assertNotNull("Cross-device revoke preference must exist for Password space", revoke)
 

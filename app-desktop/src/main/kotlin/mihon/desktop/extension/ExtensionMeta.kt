@@ -13,6 +13,7 @@ import kotlin.concurrent.write
 enum class ExtensionOrigin {
     /** Pre-compiled JVM JAR downloaded from an extensions-desktop repository. */
     COMPILED_JAR,
+
     /** Converted from an Android APK using dex2jar at install time. */
     CONVERTED_APK,
 }
@@ -29,6 +30,8 @@ data class ExtensionMeta(
     val repoFingerprint: String = "",
     val installedAt: Long = 0L,
     val artifactSha256: String = "",
+    /** Written only after artifact authentication, bound to the installed transformed JAR digest above. */
+    val authenticatedSignerSha256: String? = null,
     val source: ExtensionOrigin = ExtensionOrigin.COMPILED_JAR,
     /** Version of the APK-to-JAR format used to create this installed artifact. */
     val apkConversionVersion: Int = 0,
@@ -47,6 +50,7 @@ data class ExtensionMeta(
 )
 
 private val metaJson = Json { ignoreUnknownKeys = true }
+
 // Snapshot publication can outlive the installation window. Keep its file handles from
 // overlapping metadata replacement/deletion without locking the whole runtime projection.
 private val metadataAccess = ReentrantReadWriteLock(true)

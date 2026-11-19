@@ -191,9 +191,17 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
         val networkHelper = runCatching { Injekt.get<eu.kanade.tachiyomi.network.NetworkHelper>() }.getOrNull()
         val panelState = syncRuntime.panel.state.value
         val connection = panelState.connection
-        val identity = eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter.defaultTrustResolver(
-            packageLookup = { extensions?.getExtensionPackage(it) },
-        )(source).first
+        val identity = extensions?.sourceSessionTrust(source)?.identity
+            ?: eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter.defaultTrustResolver({
+                null
+            })(source).identity
+        val candidate = runCatching {
+            syncRuntime.authSourceSessionPort?.candidates(connection?.spaceId.orEmpty(), connection?.generation ?: 0)
+                ?.singleOrNull { it.scope.source == identity }
+        }.getOrNull()
+        val supported = candidate?.let {
+            it.adapterSupported && it.scope.problem() == null && it.trustedSources.containsAll(it.scope.sharingSources)
+        } == true
         val sourceKey = connection?.let {
             mihon.domain.sync.runtime.SourceSessionPreferences.SourceKey(
                 spaceId = it.spaceId,
@@ -226,6 +234,7 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
                     tachiyomi.i18n.MR.strings.sync_source_sessions_per_source_global_off.getString(ctx)
                 connection?.protectionMode == "none" ->
                     tachiyomi.i18n.MR.strings.sync_source_sessions_requires_password_hint.getString(ctx)
+                !supported -> tachiyomi.i18n.MR.strings.sync_source_sessions_status_needs_adapter.getString(ctx)
                 projection != null -> when (projection.deliveryState) {
                     mihon.data.sync.session.AuthScopeDeliveryState.READY ->
                         tachiyomi.i18n.MR.strings.sync_source_sessions_status_ready.getString(ctx)

@@ -12,7 +12,9 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.collect
@@ -26,7 +28,9 @@ import mihon.domain.extension.suggestion.ExtensionInventory
 import mihon.domain.extension.suggestion.ExtensionPresence
 import okhttp3.Response
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -39,6 +43,87 @@ import uy.kohesive.injekt.registry.default.DefaultRegistrar
 import java.util.concurrent.atomic.AtomicReference
 
 class AndroidExtensionMetadataProjectionTest {
+    @Test
+    fun `session identity rejects package and registration replacements`() = runTest {
+        environment {
+            val source = UrlSource(7771L, failing = false)
+            val replacement = UrlSource(7771L, failing = false)
+            val file = java.nio.file.Files.createTempFile("session-extension", ".apk").toFile()
+            file.writeText("fixture", Charsets.UTF_8)
+            val signer = "a".repeat(64)
+            val oldOwner = extension("pkg.session", source).copy(
+                authenticatedSignerSha256 = signer,
+                sourceSessionArtifactPath = file.absolutePath,
+                sourceSessionArtifactLength = file.length(),
+                sourceSessionArtifactModifiedAt = file.lastModified(),
+            )
+            val nextOwner = extension("pkg.session", replacement).copy(
+                authenticatedSignerSha256 = signer,
+                sourceSessionArtifactPath = file.absolutePath,
+                sourceSessionArtifactLength = file.length(),
+                sourceSessionArtifactModifiedAt = file.lastModified(),
+            )
+            val currentInfo = android.content.pm.PackageInfo().apply {
+                packageName = "pkg.session"
+                versionCode = oldOwner.versionCode.toInt()
+                applicationInfo = android.content.pm.ApplicationInfo().apply { sourceDir = file.absolutePath }
+            }
+            var currentSigner = signer
+            val loader = eu.kanade.tachiyomi.extension.util.ExtensionLoader
+            mockkObject(loader)
+            every { loader.getExtensionPackageInfoFromPkgName(any(), "pkg.session") } returns currentInfo
+            every { loader.getCurrentSigner(any()) } answers { currentSigner }
+            try {
+                lateinit var receiver: ExtensionInstallReceiver.Listener
+                val preferences = SourcePreferences(InMemoryPreferenceStore())
+                preferences.enabledLanguages().set(setOf("en"))
+                val manager = ExtensionManager(
+                    context = mockk<Context>(relaxed = true),
+                    preferences = preferences,
+                    trustExtension = mockk(relaxed = true),
+                    installedExtensionsLoader = { listOf(LoadResult.Success(oldOwner)) },
+                    installerFactory = {
+                        mockk(relaxed = true) {
+                            every { isInstallTransactionActive(any()) } returns
+                                false
+                        }
+                    },
+                    installReceiverRegistrar = { receiver = it },
+                    scope = backgroundScope,
+                    inventoryProvider = {
+                        ExtensionInventory(
+                            initialized = true,
+                            packages = mapOf("pkg.session" to ExtensionPresence.PRESENT),
+                        )
+                    },
+                )
+                runCurrent()
+                val first = manager.sourceSessionTrust(source)
+                assertTrue(first.trusted)
+                assertEquals(signer, first.identity.signerSha256)
+                assertFalse(
+                    manager.sourceSessionTrust(replacement).trusted,
+                    "same source ID cannot impersonate the loaded instance",
+                )
+                currentSigner = "b".repeat(64)
+                val stale = manager.sourceSessionTrust(source)
+                assertFalse(stale.trusted, "current APK must only invalidate the old proof")
+                assertEquals(signer, stale.identity.signerSha256, "a new signer cannot be assigned to an old Source")
+                currentSigner = signer
+                receiver.onExtensionLoadStarted("pkg.session")
+                assertFalse(manager.sourceSessionTrust(source).trusted)
+                receiver.onExtensionUpdated(nextOwner)
+                assertFalse(manager.sourceSessionTrust(source).trusted)
+                val next = manager.sourceSessionTrust(replacement)
+                assertTrue(next.trusted)
+                assertNotEquals(first.registrationId, next.registrationId)
+            } finally {
+                unmockkObject(loader)
+                file.delete()
+            }
+        }
+    }
+
     @Test
     fun `source preference emissions reuse prepared details metadata and keep the original Source`() = runTest {
         environment {

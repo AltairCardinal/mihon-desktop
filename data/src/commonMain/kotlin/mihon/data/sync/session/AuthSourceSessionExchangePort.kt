@@ -68,6 +68,8 @@ interface SourceSessionPlatformAdapter {
 
     fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate>
 
+    fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean
+
     fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String =
         "source:${candidate.scope.source.sourceId}:${candidate.scope.origins.sorted().joinToString(",")}"
 
@@ -131,7 +133,7 @@ class AuthSourceSessionExchangePort(
 
     private val runMutex = Mutex()
     private var activeContext: SourceSessionExchangeContext? = null
-    private var cachedReceive: AuthGitReceiveResult? = null
+    private val cachedReceive = mutableMapOf<String, AuthGitReceiveResult>()
     private val mutableScopeStates = MutableStateFlow<Map<Long, AuthScopeRuntimeProjection>>(emptyMap())
     val scopeStates: StateFlow<Map<Long, AuthScopeRuntimeProjection>> = mutableScopeStates.asStateFlow()
 
@@ -148,7 +150,7 @@ class AuthSourceSessionExchangePort(
     ) {
         runMutex.withLock {
             activeContext = context
-            cachedReceive = null
+            cachedReceive.clear()
             try {
                 if (context != null) {
                     store.discardStaleEphemeralOutbox(
@@ -159,7 +161,7 @@ class AuthSourceSessionExchangePort(
                 }
                 block()
             } finally {
-                cachedReceive = null
+                cachedReceive.clear()
                 activeContext = null
             }
         }
@@ -169,6 +171,7 @@ class AuthSourceSessionExchangePort(
         candidate: SourceSessionExchangeCandidate,
         stamp: SourceSessionPolicyStamp,
     ): Boolean {
+        if (!canUseCandidate(candidate)) return false
         val ctx = activeContext ?: return false
         val spaceId = ctx.material.descriptor.spaceId
         val generation = ctx.material.descriptor.generation
@@ -178,7 +181,7 @@ class AuthSourceSessionExchangePort(
 
         ensureHydratedFromStore(ctx.material, opaqueScopeId)
 
-        val received = cachedReceive ?: run {
+        val received = cachedReceive[opaqueScopeId] ?: run {
             val snapshot = ctx.transport.readSnapshot(ctx.repository, spaceId, generation).getOrElse {
                 updateProjection(
                     candidate.scope.source.sourceId,
@@ -189,8 +192,10 @@ class AuthSourceSessionExchangePort(
                 return false
             }
             val channel = AuthGitChannel(ctx.transport, aeadEngine)
-            channel.receive(ctx.repository, ctx.material, snapshot).also { cachedReceive = it }
+            channel.receive(ctx.repository, ctx.material, snapshot, setOf(opaqueScopeId))
+                .also { cachedReceive[opaqueScopeId] = it }
         }
+        if (!canUseCandidate(candidate)) return false
         for (item in received.records.filter { it.opaqueScopeId == opaqueScopeId }) {
             store.ingestInbox(ctx.material, item.wireEnvelope)
         }
@@ -215,6 +220,7 @@ class AuthSourceSessionExchangePort(
         candidate: SourceSessionExchangeCandidate,
         lease: SourceSessionExchangeLease,
     ) {
+        if (!canUseCandidate(candidate)) return
         val ctx = activeContext ?: return
         val material = ctx.material
         val spaceId = material.descriptor.spaceId
@@ -235,7 +241,12 @@ class AuthSourceSessionExchangePort(
 
         // Step 2: Capture & publish local changes (publish direction) when lease still holds.
         if (!lease.canTransfer(SourceSessionDirection.PUBLISH)) return
-        val capture = platformAdapter.capture(candidate) ?: return
+        val capture = platformAdapter.capture(candidate) ?: run {
+            if (canUseCandidate(candidate)) {
+                updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.NEEDS_ADAPTER)
+            }
+            return
+        }
         val scope = store.scope(spaceId, generation, opaqueScopeId)
         val causal = scope?.causalState ?: AuthScopeCausalState()
         if (causal.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER) {
@@ -348,6 +359,7 @@ class AuthSourceSessionExchangePort(
         material: SyncSpaceMaterial,
         candidate: SourceSessionExchangeCandidate,
     ): PlatformSessionApplyOutcome? {
+        if (!canUseCandidate(candidate)) return PlatformSessionApplyOutcome.NeedsAdapter
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
         val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
@@ -360,8 +372,7 @@ class AuthSourceSessionExchangePort(
             publishConflictProjection(sourceId, opaqueScopeId, scope.causalState)
             return PlatformSessionApplyOutcome.LocalNewerOrConflict
         }
-        val pending = store.pendingPersistentInbox(spaceId, generation)
-            .filter { it.opaqueScopeId == opaqueScopeId }
+        val pending = store.pendingPersistentInbox(spaceId, generation, opaqueScopeId)
             .lastOrNull()
             ?: return null
 
@@ -392,6 +403,7 @@ class AuthSourceSessionExchangePort(
         candidate: SourceSessionExchangeCandidate,
         choice: AuthConflictChoice,
     ): PlatformSessionApplyOutcome {
+        if (!canUseCandidate(candidate)) return PlatformSessionApplyOutcome.NeedsAdapter
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
         val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
@@ -513,6 +525,9 @@ class AuthSourceSessionExchangePort(
         actorId: String,
         candidate: SourceSessionExchangeCandidate,
     ): AuthGitPublishResult {
+        if (!canUseCandidate(candidate)) {
+            return AuthGitPublishResult(AuthGitPublishStatus.FAILED, error = "source session capability unavailable")
+        }
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
         val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
@@ -597,8 +612,8 @@ class AuthSourceSessionExchangePort(
             publishConflictProjection(sourceId, opaqueScopeId, causal)
             return true
         }
-        val pendingEntries = store.pendingPersistentInbox(spaceId, generation)
-            .filter { it.opaqueScopeId == opaqueScopeId && it.recordId != scope.appliedHeadId }
+        val pendingEntries = store.pendingPersistentInbox(spaceId, generation, opaqueScopeId)
+            .filter { it.recordId != scope.appliedHeadId }
         if (pendingEntries.isEmpty()) return false
 
         val latestEntry = pendingEntries.last()
@@ -727,6 +742,11 @@ class AuthSourceSessionExchangePort(
         expectedPreimage: List<SessionCookie>,
         resolvedKeepingHeadId: String?,
     ): PlatformSessionApplyOutcome {
+        if (!canUseCandidate(candidate) || record.scopeId != platformAdapter.canonicalScopeKey(candidate) ||
+            record.adapterId != candidate.scope.adapter.id || record.adapterVersion != candidate.scope.adapter.version
+        ) {
+            return PlatformSessionApplyOutcome.NeedsAdapter
+        }
         val spaceId = material.descriptor.spaceId
         val generation = material.descriptor.generation
         val sourceId = candidate.scope.source.sourceId
@@ -929,6 +949,11 @@ class AuthSourceSessionExchangePort(
 
     private fun captureDigestHex(capture: PlatformSessionCapture): String =
         materialsDigestHex(capture.cookies.map { it.toAuthMaterialItem() } + capture.extraMaterials)
+
+    private fun canUseCandidate(candidate: SourceSessionExchangeCandidate): Boolean =
+        candidate.scope.problem() == null && candidate.adapterSupported &&
+            candidate.trustedSources.containsAll(candidate.scope.sharingSources) &&
+            platformAdapter.isCandidateCurrent(candidate)
 
     private fun materialsDigestHex(items: List<AuthMaterialItem>): String {
         val canonical = items

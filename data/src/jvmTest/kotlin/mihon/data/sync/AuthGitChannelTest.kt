@@ -46,6 +46,44 @@ class AuthGitChannelTest {
     private val repo = SyncRepository("fixture-owner", "private-sync", "mihon-sync")
     private val aead = SyncAeadEngineFactory.create()
 
+    @Test
+    fun `declared scope allowlist skips legacy blobs before download and decode`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val channel = AuthGitChannel(transport, aead)
+            val legacy =
+                authPublishRecord(
+                    material,
+                    "source:101:https://reader.example.test:443",
+                    "old",
+                    "actor-old",
+                    1,
+                    "legacy-value",
+                )
+            val current =
+                authPublishRecord(
+                    material,
+                    "declared-cookie-v2:fixture",
+                    "current",
+                    "actor-current",
+                    1,
+                    "current-value",
+                )
+            val published = channel.publish(repo, material, listOf(legacy, current))
+            assertEquals(AuthGitPublishStatus.PUBLISHED, published.status)
+            val snapshot = published.confirmedSnapshot!!
+            val legacyOid = snapshot.tree.entries.single {
+                it.path == channel.headBlobPath(legacy.record.opaqueScopeId, legacy.record.recordId)
+            }.sha
+            fixture.blobReadOids.clear()
+            val received = channel.receive(repo, material, snapshot, setOf(current.record.opaqueScopeId))
+            assertEquals(listOf(current.record.recordId), received.records.map { it.recordId })
+            assertTrue(legacyOid !in fixture.blobReadOids)
+        }
+    }
+
     private fun passwordMaterial(spaceId: String = "space-rs04b", generation: Long = 1L): SyncSpaceMaterial =
         SyncSpaceCrypto.create(spaceId, generation, "strong-passphrase-rs04b")
 

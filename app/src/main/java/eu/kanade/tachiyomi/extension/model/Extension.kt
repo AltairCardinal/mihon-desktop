@@ -36,6 +36,13 @@ sealed class Extension {
         val availableCompatibility: ExtensionCompatibility? = null,
         /** Prepared only by the current management projection; source objects remain unchanged. */
         val presentationSources: List<mihon.domain.extension.presentation.ExtensionPresentationSource>? = null,
+        /** Current APK certificate captured by the authenticated loader that created these source instances. */
+        val authenticatedSignerSha256: String? = null,
+        /** Metadata copies retain the load identity, while an actual reload receives a new identity. */
+        val sourceSessionLoadId: String = java.util.UUID.randomUUID().toString(),
+        val sourceSessionArtifactPath: String? = null,
+        val sourceSessionArtifactLength: Long = 0L,
+        val sourceSessionArtifactModifiedAt: Long = 0L,
     ) : Extension()
 
     data class Available(

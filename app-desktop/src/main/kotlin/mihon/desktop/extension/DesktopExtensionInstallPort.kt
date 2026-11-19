@@ -1,5 +1,18 @@
 package mihon.desktop.extension
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import mihon.desktop.platform.retryTransientAccessDenied
+import mihon.domain.error.AppError
+import mihon.domain.extension.model.ExtensionArtifact
+import mihon.domain.extension.service.ExtensionInstallFailure
+import mihon.domain.extension.service.ExtensionInstallPort
+import mihon.domain.extension.service.ExtensionInstallRequest
+import mihon.domain.extension.service.ExtensionInstallRollbackToken
+import mihon.domain.extension.service.PreparedExtensionInstallToken
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -14,19 +27,6 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipFile
 import kotlin.concurrent.withLock
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import mihon.domain.error.AppError
-import mihon.domain.extension.model.ExtensionArtifact
-import mihon.domain.extension.service.ExtensionInstallFailure
-import mihon.domain.extension.service.ExtensionInstallPort
-import mihon.domain.extension.service.ExtensionInstallRequest
-import mihon.domain.extension.service.ExtensionInstallRollbackToken
-import mihon.domain.extension.service.PreparedExtensionInstallToken
-import mihon.desktop.platform.retryTransientAccessDenied
 
 internal typealias DesktopArtifactProvider = suspend (ExtensionArtifact, File) -> Unit
 
@@ -219,7 +219,9 @@ internal class DesktopExtensionInstallPort(
         }
     }
 
-    override suspend fun validate(token: PreparedExtensionInstallToken): ExtensionInstallRollbackToken = storageBoundary {
+    override suspend fun validate(
+        token: PreparedExtensionInstallToken,
+    ): ExtensionInstallRollbackToken = storageBoundary {
         val install = prepared[token.value] ?: failStorage("Unknown prepared extension token")
         val declared = install.artifact.declaredSha256
         if (declared != null && !declared.equals(install.download.sha256(), ignoreCase = true)) {
@@ -244,7 +246,11 @@ internal class DesktopExtensionInstallPort(
                     if (identity.packageName != install.artifact.packageName) {
                         failMalformed("Extension manifest package does not match ${install.artifact.packageName}")
                     }
-                    if (install.artifact.sources.isEmpty()) failMalformed("Manifest extension requires declared Source identities")
+                    if (install.artifact.sources.isEmpty()) {
+                        failMalformed(
+                            "Manifest extension requires declared Source identities",
+                        )
+                    }
                     install.extensionClass = identity.extensionClass
                     install.strictProvider = true
                 }
@@ -257,7 +263,12 @@ internal class DesktopExtensionInstallPort(
                     ?.takeIf(String::isNotBlank)
                     ?: failMalformed("APK manifest does not declare an extension provider")
                 validateDeclaredClass(install.artifact, install.extensionClass.orEmpty().split(':'))
-                val converted = when (val conversion = apkConverter.convertDetailed(install.download, install.transactionDirectory)) {
+                val converted = when (
+                    val conversion = apkConverter.convertDetailed(
+                        install.download,
+                        install.transactionDirectory,
+                    )
+                ) {
                     is ApkConversionResult.Success -> conversion.jar
                     is ApkConversionResult.Failure -> failMalformed(
                         message = "APK convert failed at ${conversion.stage}",
@@ -293,6 +304,8 @@ internal class DesktopExtensionInstallPort(
                 repoFingerprint = install.artifact.repository.signingKeyFingerprint,
                 installedAt = System.currentTimeMillis(),
                 artifactSha256 = candidate.sha256(),
+                authenticatedSignerSha256 = install.artifact.repository.signingKeyFingerprint
+                    .replace(":", "").trim().lowercase(),
                 source = if (content.hasDex) ExtensionOrigin.CONVERTED_APK else ExtensionOrigin.COMPILED_JAR,
                 apkConversionVersion = if (content.hasDex) CURRENT_APK_CONVERSION_VERSION else 0,
                 name = install.artifact.name,
@@ -368,7 +381,12 @@ internal class DesktopExtensionInstallPort(
         try {
             if (loaded.isEmpty()) failMalformed("Extension runtime contains no loadable Source provider")
             val packagePrefix = "${install.artifact.packageName}."
-            if (!install.strictProvider && loaded.any { it.source.javaClass.name != install.artifact.packageName && !it.source.javaClass.name.startsWith(packagePrefix) }) {
+            if (!install.strictProvider &&
+                loaded.any {
+                    it.source.javaClass.name != install.artifact.packageName &&
+                        !it.source.javaClass.name.startsWith(packagePrefix)
+                }
+            ) {
                 failMalformed("Extension Source provider does not match ${install.artifact.packageName}")
             }
             val expected = install.artifact.sources.map { it.id }.toSet()
@@ -443,7 +461,14 @@ internal class DesktopExtensionInstallPort(
     }
 
     private fun restore(snapshot: File?, destination: File, existed: Boolean) {
-        if (existed) fileSystem.replaceFromSnapshot(checkNotNull(snapshot), destination) else fileSystem.delete(destination)
+        if (existed) {
+            fileSystem.replaceFromSnapshot(
+                checkNotNull(snapshot),
+                destination,
+            )
+        } else {
+            fileSystem.delete(destination)
+        }
     }
 
     private fun containedTransactionDirectory(id: String): File {

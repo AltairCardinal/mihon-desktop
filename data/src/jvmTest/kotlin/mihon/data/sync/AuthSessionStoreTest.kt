@@ -37,6 +37,55 @@ import java.nio.file.Files
 
 class AuthSessionStoreTest {
 
+    @Test
+    fun `pending consumer reads only the declared scope after restart`() = runBlocking {
+        val file = Files.createTempFile("declared-scope-inbox", ".db")
+        val material = passwordMaterial()
+        val engine = SyncAeadEngineFactory.create()
+        val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
+        fun record(scopeKey: String, id: String) = AuthSessionRecord(
+            recordId = id, opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey),
+            scopeId = scopeKey, adapterId = "cookie.declared.v2", adapterVersion = 2,
+            accountIdentity = SourceSessionAccountIdentity.Unknown, loginEpoch = "epoch-$id", actorId = "peer",
+            seq = 1, parentRefs = emptyList(), kind = AuthRecordKind.SESSION, recordedAtMillis = 1_700_000_000_000L,
+            materials = listOf(cookie()),
+        )
+        val legacy = record("source:42:secret-manga.example.test", "legacy")
+        val current = record("declared-cookie-v2:current", "current")
+        try {
+            val (driver, handler) = openDb(file.toString())
+            driver.use {
+                val store = AuthSessionStore(handler, engine)
+                for (item in listOf(legacy, current)) {
+                    store.ingestInbox(
+                        material,
+                        AuthSessionCryptoCodec.encodeWireEnvelope(
+                            AuthSessionCryptoCodec.encrypt(engine, material, item),
+                        ),
+                    )
+                }
+            }
+            val (reopened, handler2) = openDb(file.toString())
+            reopened.use {
+                val store = AuthSessionStore(handler2, engine)
+                assertEquals(
+                    listOf("current"),
+                    store.pendingPersistentInbox(
+                        material.descriptor.spaceId,
+                        material.descriptor.generation,
+                        current.opaqueScopeId,
+                    ).map { it.recordId },
+                )
+                assertEquals(
+                    2,
+                    store.pendingPersistentInbox(material.descriptor.spaceId, material.descriptor.generation).size,
+                )
+            }
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
     private fun openDb(path: String): Pair<JdbcSqliteDriver, JvmDatabaseHandler> {
         val driver = JdbcSqliteDriver("jdbc:sqlite:$path")
         val existingVersion = queryLong(driver, "PRAGMA user_version")

@@ -359,6 +359,8 @@ internal suspend fun initDesktopDIForTest(
     taskStoreFactory: ((java.nio.file.Path) -> FileTaskCheckpointStore)? = null,
     deviceConditionsOverride: mihon.desktop.platform.DesktopDeviceConditions? = null,
     syncRepositoryScope: mihon.data.sync.auth.SyncRepositoryScope = mihon.data.sync.auth.SyncRepositoryScope.Default,
+    sourceSessionCookieContracts: mihon.domain.sync.session.SourceSessionCookieContracts =
+        mihon.domain.sync.session.SourceSessionCookieContracts(),
 ): DesktopTestDIContext {
     activeDesktopTestDIContext?.closeAndJoin()
     patchInjekt()
@@ -371,7 +373,7 @@ internal suspend fun initDesktopDIForTest(
     initExtensionLayer(paths, networkHelper, handler, artifactAuthenticator, trackerServiceRegistry, builtInSources)
     // Tests need a deterministic set of sources, so the background load is awaited.
     Injekt.get<DesktopExtensionManager>().awaitInitialized()
-    initDomainLayer(handler)
+    initDomainLayer(handler, sourceSessionCookieContracts)
     try {
         initUILayer(
             paths,
@@ -874,7 +876,12 @@ private fun registerDesktopTracking(
 // All use cases. Only depends on repositories (data layer).
 // Can be initialised in unit tests without network/extension/UI layers.
 
-internal fun initDomainLayer(handler: DatabaseHandler) {
+internal fun initDomainLayer(
+    handler: DatabaseHandler,
+    sourceSessionCookieContracts: mihon.domain.sync.session.SourceSessionCookieContracts =
+        mihon.domain.sync.session.SourceSessionCookieContracts(),
+) {
+    Injekt.addSingleton(sourceSessionCookieContracts)
     val mangaRepository = Injekt.get<MangaRepository>()
     val chapterRepository = Injekt.get<ChapterRepository>()
     val categoryRepository = Injekt.get<CategoryRepository>()
@@ -1546,10 +1553,11 @@ internal suspend fun initUILayer(
         val desktopSourceSessionAdapter = mihon.desktop.sync.DesktopSourceSessionPlatformAdapter(
             cookieJar = networkHelper.cookieJar,
             sourceProvider = { Injekt.get<SourceManager>().getOnlineSources() },
-            trustResolver = mihon.desktop.sync.DesktopSourceSessionPlatformAdapter.defaultTrustResolver(
-                packageLookup = Injekt.get<DesktopExtensionManager>()::getExtensionPackage,
-            ),
+            trustResolver = Injekt.get<DesktopExtensionManager>()::sourceSessionTrust,
+            contracts = Injekt.get(),
+            registrationRevision = Injekt.get<DesktopExtensionManager>()::sourceSessionCatalogRevision,
         )
+        Injekt.addSingleton<mihon.data.sync.session.SourceSessionPlatformAdapter>(desktopSourceSessionAdapter)
         val authSessionExchangePort = mihon.data.sync.session.AuthSourceSessionExchangePort(
             store = authSessionStore,
             platformAdapter = desktopSourceSessionAdapter,

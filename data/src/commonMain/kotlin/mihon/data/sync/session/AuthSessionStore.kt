@@ -327,6 +327,15 @@ class AuthSessionStore(
             sync_authQueries.listPendingPersistentInbox(spaceId, generation)
         }.map(::toInboxEntry)
 
+    suspend fun pendingPersistentInbox(
+        spaceId: String,
+        generation: Long,
+        opaqueScopeId: String,
+    ): List<StoredAuthInboxEntry> =
+        handler.awaitList {
+            sync_authQueries.listPendingPersistentInboxForScope(spaceId, generation, opaqueScopeId)
+        }.map(::toInboxEntry)
+
     suspend fun inboxForScope(spaceId: String, generation: Long, opaqueScopeId: String): List<StoredAuthInboxEntry> =
         handler.awaitList {
             sync_authQueries.listAuthInboxForScope(spaceId, generation, opaqueScopeId)

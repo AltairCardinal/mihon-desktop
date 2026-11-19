@@ -309,6 +309,7 @@ class AuthGitChannel(
         repository: SyncRepository,
         material: SyncSpaceMaterial,
         snapshot: SyncSnapshot,
+        allowedScopeIds: Set<String>? = null,
     ): AuthGitReceiveResult {
         val subkeys = AuthSessionCryptoCodec.deriveSubkeys(material)
         val isolatedErrors = mutableListOf<AuthGitIsolatedError>()
@@ -341,6 +342,7 @@ class AuthGitChannel(
                 continue
             }
             val expectedOpaque = match.groupValues[1]
+            if (allowedScopeIds != null && expectedOpaque !in allowedScopeIds) continue
             val expectedRecordId = match.groupValues[2]
             val raw = readBlobPropagatingTransportErrors(repository, entry.sha)
             try {

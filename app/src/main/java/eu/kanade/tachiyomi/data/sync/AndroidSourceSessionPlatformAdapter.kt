@@ -5,126 +5,82 @@ import eu.kanade.tachiyomi.network.AndroidCookieExportResult
 import eu.kanade.tachiyomi.network.AndroidCookieImportResult
 import eu.kanade.tachiyomi.network.AndroidCookieJar
 import eu.kanade.tachiyomi.network.AndroidCookieSessions
-import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.SessionCookie
-import eu.kanade.tachiyomi.network.SessionCookieSameSite
-import eu.kanade.tachiyomi.network.SourceSessionMerge
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.CancellationException
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.session.DeclaredCookieSessionCatalog
+import mihon.data.sync.session.InstalledCookieSessionSource
 import mihon.data.sync.session.PlatformSessionApplyOutcome
 import mihon.data.sync.session.PlatformSessionCapture
 import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.domain.sync.session.AuthMaterialItem
-import mihon.domain.sync.session.SourceSessionAccountIdentity
-import mihon.domain.sync.session.SourceSessionAdapterIdentity
-import mihon.domain.sync.session.SourceSessionMaterialKind
-import mihon.domain.sync.session.SourceSessionMaterialMetadata
-import mihon.domain.sync.session.SourceSessionPortabilityDeclaration
+import mihon.domain.sync.session.SourceSessionCookieContract
+import mihon.domain.sync.session.SourceSessionCookieContracts
 import mihon.domain.sync.session.SourceSessionScope
 import mihon.domain.sync.session.SourceSessionSourceIdentity
-import okhttp3.HttpUrl
+import mihon.domain.sync.session.SourceSessionSourceTrust
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
-/**
- * Android platform adapter connecting [AndroidCookieJar], [AndroidCookieChanges], and
- * [AndroidCookieSessions.applyPatch] to [mihon.data.sync.session.AuthSourceSessionExchangePort].
- * Preserves the RS-03E cold-import eligibility boundary (NeedsRestart vs NeedsAdapter).
- */
+/** Declared-key projection over the native authority, retaining the existing cold-import boundary. */
 class AndroidSourceSessionPlatformAdapter(
     private val cookieJar: AndroidCookieJar,
     private val sourceProvider: () -> List<HttpSource>,
-    private val trustResolver: (HttpSource) -> Pair<SourceSessionSourceIdentity, Boolean>,
+    private val trustResolver: (HttpSource) -> SourceSessionSourceTrust,
     private val clock: () -> Long = System::currentTimeMillis,
     private val processEpoch: String = UUID.randomUUID().toString(),
+    contracts: SourceSessionCookieContracts = SourceSessionCookieContracts(),
+    private val registrationRevision: () -> String = { "" },
 ) : SourceSessionPlatformAdapter {
+    private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
+    override val supportsHotApply = false
 
-    override val supportsHotApply: Boolean = false
+    override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean = authorized(candidate) != null
 
-    override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> {
-        val sources = sourceProvider().filter { it.id >= 0L }
-        val resolved = sources.mapNotNull { source ->
-            val url = source.baseUrl.toHttpUrlOrNull() ?: return@mapNotNull null
-            val host = SourceSessionMerge.canonicalCookieDomain(url.host) ?: return@mapNotNull null
-            val origin = SourceSessionScope.canonicalOrigin("${url.scheme}://${url.host}:${url.port}")
-                ?: return@mapNotNull null
-            val (identity, trusted) = trustResolver(source)
-            ResolvedSource(source, host, origin, url, identity, trusted)
-        }
-        val byHost = resolved.groupBy { it.host }
-        return resolved.map { item ->
-            val group = byHost.getValue(item.host)
-            val sharingSources = group.map { it.identity }.toSet()
-            val trustedSources = group.filter { it.trusted }.map { it.identity }.toSet()
-            val hostGen = AndroidCookieChanges.hostOperationGeneration(item.host) ?: -1L
-            val scope = SourceSessionScope(
-                source = item.identity,
-                adapter = ADAPTER_IDENTITY,
-                origins = setOf(item.origin),
-                sharingSources = sharingSources,
-                sharingComplete = true,
-                account = SourceSessionAccountIdentity.Unknown,
-                localEpoch = processEpoch,
-            )
-            val metadata = listOf(
-                SourceSessionMaterialMetadata(
-                    id = "declared-persistent-cookie:${item.host}",
-                    kind = SourceSessionMaterialKind.PERSISTENT_COOKIE,
-                    origin = item.origin,
-                    key = "*",
-                    attributesComplete = true,
-                    firstParty = true,
-                    sameSiteKnown = true,
-                    partitionKnown = true,
-                    partitioned = false,
-                    declared = true,
-                ),
-            )
-            SourceSessionExchangeCandidate(
-                scope = scope,
-                trustedSources = trustedSources,
-                adapterSupported = true,
-                catalogRevision = "$processEpoch:$hostGen:${trustedSources.size}",
-                materials = metadata,
-                declaration = SourceSessionPortabilityDeclaration(allowSeparatedGroup = false),
-            )
-        }
-    }
+    override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
+        catalog.candidates(
+            sourceProvider().filter { it.id >= 0 }.mapNotNull { source ->
+                val url = source.baseUrl.toHttpUrlOrNull() ?: return@mapNotNull null
+                val origin = SourceSessionScope.canonicalOrigin(url.newBuilder().encodedPath("/").build().toString())
+                    ?: return@mapNotNull null
+                val trust = trustResolver(source)
+                InstalledCookieSessionSource(trust.identity, origin, trust.trusted, trust.registrationId)
+            },
+            registrationRevision(),
+        )
+
+    override fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String =
+        candidate.cookieContract?.canonicalScopeKey() ?: "unavailable-cookie-v2:${candidate.scope.source.sourceId}"
 
     override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture? {
-        val (host, rootUrl) = singleHostAndUrl(candidate) ?: return null
-        val genBefore = AndroidCookieChanges.hostOperationGeneration(host) ?: return null
-        val cookieScope = CookieScope(id = "host:$host", allowedHosts = setOf(host))
+        val contract = authorized(candidate) ?: return null
+        val before = AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return null
+        val cookieScope = CookieScope("host:${contract.host}", setOf(contract.host))
+        val root = contract.origin.toHttpUrlOrNull() ?: return null
+        val urls = contract.cookieKeys.mapTo(linkedSetOf()) { root.newBuilder().encodedPath(it.path).build() }
         val exported = try {
-            cookieJar.exportSession(cookieScope, setOf(rootUrl))
+            cookieJar.exportSession(cookieScope, urls)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             return null
         }
         val snapshot = (exported as? AndroidCookieExportResult.Exported)?.snapshot ?: return null
-        val genAfter = AndroidCookieChanges.hostOperationGeneration(host) ?: return null
-        if (genAfter != genBefore) return null
-
-        val now = clock()
-        val portable = snapshot.cookies.filter { cookie ->
-            val expiresAt = cookie.expiresAt
-            cookie.hostOnly &&
-                cookie.canonicalDomain == host &&
-                expiresAt != null &&
-                expiresAt > now &&
-                cookie.sameSite != SessionCookieSameSite.UNKNOWN &&
-                cookie.partitionKnowledge == CookiePartitionKnowledge.UNPARTITIONED &&
-                cookie.partitionKey == null &&
-                cookie.name != "cf_clearance"
-        }
+        val after = AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return null
+        if (before != after || authorized(candidate) == null) return null
+        val managed = contract.project(snapshot.cookies)
+        if (managed.any { !contract.accepts(it, clock()) }) return null
+        if (managed.isNotEmpty() && managed.map { it.key }.toSet() != contract.cookieKeys) return null
         return PlatformSessionCapture(
-            canonicalScopeKey = canonicalScopeKey(candidate),
-            host = host,
-            account = candidate.scope.account,
-            localOperationGeneration = genAfter,
-            explicitDelete = false,
-            cookies = portable,
-            rawPreimageCookies = snapshot.cookies,
+            contract.canonicalScopeKey(),
+            contract.host,
+            candidate.scope.account,
+            after,
+            false,
+            managed,
+            rawPreimageCookies = managed,
         )
     }
 
@@ -132,8 +88,8 @@ class AndroidSourceSessionPlatformAdapter(
         candidate: SourceSessionExchangeCandidate,
         expectedGen: Long,
     ): Boolean {
-        val (host, _) = singleHostAndUrl(candidate) ?: return false
-        return AndroidCookieChanges.hostOperationGeneration(host) == expectedGen
+        val contract = authorized(candidate) ?: return false
+        return AndroidCookieChanges.hostOperationGeneration(contract.host) == expectedGen
     }
 
     override suspend fun apply(
@@ -143,48 +99,38 @@ class AndroidSourceSessionPlatformAdapter(
         clearScope: Boolean,
         extraMaterials: List<AuthMaterialItem>,
     ): PlatformSessionApplyOutcome {
-        val (host, _) = singleHostAndUrl(candidate) ?: return PlatformSessionApplyOutcome.NeedsAdapter
-        if (extraMaterials.isNotEmpty()) return PlatformSessionApplyOutcome.NeedsAdapter
-        val cookieScope = CookieScope(id = "host:$host", allowedHosts = setOf(host))
-        val targetCookies = if (clearScope) {
+        val contract = authorized(candidate) ?: return PlatformSessionApplyOutcome.NeedsAdapter
+        if (extraMaterials.isNotEmpty() || expectedPreimage.any { it.key !in contract.cookieKeys }) {
+            return PlatformSessionApplyOutcome.NeedsAdapter
+        }
+        val target = if (clearScope) {
             emptyList()
         } else {
-            val now = clock()
-            val valid = cookies.mapNotNull { cookie ->
-                val rawExpiry = cookie.expiresAt ?: return@mapNotNull null
-                val wholeSecondExpiry = (rawExpiry / 1000L) * 1000L
-                if (!cookie.hostOnly ||
-                    SourceSessionMerge.canonicalCookieDomain(cookie.canonicalDomain) != host ||
-                    wholeSecondExpiry <= now ||
-                    cookie.partitionKnowledge != CookiePartitionKnowledge.UNPARTITIONED ||
-                    cookie.partitionKey != null ||
-                    cookie.name == "cf_clearance"
-                ) {
-                    return@mapNotNull null
-                }
-                cookie.copy(expiresAt = wholeSecondExpiry)
+            cookies.map { cookie ->
+                cookie.copy(expiresAt = cookie.expiresAt?.let { (it / 1000L) * 1000L })
             }
-            if (valid.size != cookies.size) return PlatformSessionApplyOutcome.NeedsAdapter
-            valid
         }
-        val targetKeys = targetCookies.map { it.key }.toSet()
-        val deletes = if (clearScope) {
-            expectedPreimage.map { it.key }.toSet()
-        } else {
-            expectedPreimage.map { it.key }.filter { it !in targetKeys }.toSet()
+        if (target.any { !contract.accepts(it, clock()) } ||
+            (
+                !clearScope &&
+                    (target.map { it.key }.toSet() != contract.cookieKeys || target.size != contract.cookieKeys.size)
+                )
+        ) {
+            return PlatformSessionApplyOutcome.NeedsAdapter
         }
-
+        val deletes = contract.cookieKeys - target.map { it.key }.toSet()
+        if (authorized(candidate) == null) return PlatformSessionApplyOutcome.NeedsAdapter
         return when (
             val result = AndroidCookieSessions.applyPatch(
-                scope = cookieScope,
-                cookies = targetCookies,
+                scope = CookieScope("host:${contract.host}", setOf(contract.host)),
+                cookies = target,
                 deletes = deletes,
                 expected = expectedPreimage,
             )
         ) {
             AndroidCookieImportResult.Applied -> PlatformSessionApplyOutcome.Applied(
-                operationId = "android-cold-${UUID.randomUUID()}",
-                localOperationGeneration = AndroidCookieChanges.hostOperationGeneration(host) ?: 0L,
+                "android-cold-${UUID.randomUUID()}",
+                AndroidCookieChanges.hostOperationGeneration(contract.host) ?: 0L,
             )
             AndroidCookieImportResult.NeedsRestart -> PlatformSessionApplyOutcome.NeedsRestart
             AndroidCookieImportResult.NeedsAdapter,
@@ -193,43 +139,32 @@ class AndroidSourceSessionPlatformAdapter(
             AndroidCookieImportResult.Busy -> PlatformSessionApplyOutcome.Busy
             AndroidCookieImportResult.Conflict -> PlatformSessionApplyOutcome.LocalNewerOrConflict
             AndroidCookieImportResult.RepairRequired -> PlatformSessionApplyOutcome.RepairRequired
-            AndroidCookieImportResult.StorageFailure,
-            AndroidCookieImportResult.NativeFailure,
-            AndroidCookieImportResult.Restored,
-            AndroidCookieImportResult.NothingPending,
+            AndroidCookieImportResult.StorageFailure, AndroidCookieImportResult.NativeFailure,
+            AndroidCookieImportResult.Restored, AndroidCookieImportResult.NothingPending,
             -> PlatformSessionApplyOutcome.Failed(result.name)
         }
     }
 
-    private fun singleHostAndUrl(candidate: SourceSessionExchangeCandidate): Pair<String, HttpUrl>? {
-        val origin = candidate.scope.origins.singleOrNull() ?: return null
-        val url = origin.toHttpUrlOrNull() ?: return null
-        val host = SourceSessionMerge.canonicalCookieDomain(url.host) ?: return null
-        return host to url.newBuilder().encodedPath("/").query(null).fragment(null).build()
-    }
-
-    private data class ResolvedSource(
-        val source: HttpSource,
-        val host: String,
-        val origin: String,
-        val rootUrl: HttpUrl,
-        val identity: SourceSessionSourceIdentity,
-        val trusted: Boolean,
-    )
+    private fun authorized(candidate: SourceSessionExchangeCandidate): SourceSessionCookieContract? =
+        catalog.authorize(candidate, candidates("", 0))
 
     companion object {
-        val ADAPTER_IDENTITY = SourceSessionAdapterIdentity("cookie.host.v1", 1)
+        val ADAPTER_IDENTITY = SourceSessionCookieContract.ADAPTER_IDENTITY
         const val BUILTIN_SIGNER_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
         fun defaultTrustResolver(
             packageLookup: (Long) -> String?,
             signerLookup: (Long) -> String? = { null },
-        ): (HttpSource) -> Pair<SourceSessionSourceIdentity, Boolean> = { source ->
+        ): (HttpSource) -> SourceSessionSourceTrust = { source ->
             val rawPkg = packageLookup(source.id)
             val pkg = rawPkg?.takeIf { it.matches(PACKAGE_REGEX) } ?: "builtin.source"
             val rawSigner = signerLookup(source.id)?.lowercase()
             val signer = rawSigner?.takeIf { it.matches(SHA256_REGEX) } ?: BUILTIN_SIGNER_SHA256
-            SourceSessionSourceIdentity(source.id, pkg, signer) to true
+            SourceSessionSourceTrust(
+                SourceSessionSourceIdentity(source.id, pkg, signer),
+                rawPkg == pkg && rawSigner == signer && signer != BUILTIN_SIGNER_SHA256,
+                "lookup:${System.identityHashCode(source)}",
+            )
         }
 
         private val PACKAGE_REGEX = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")

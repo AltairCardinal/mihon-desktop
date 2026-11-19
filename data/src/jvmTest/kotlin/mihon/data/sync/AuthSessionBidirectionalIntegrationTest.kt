@@ -80,6 +80,65 @@ class AuthSessionBidirectionalIntegrationTest {
     lateinit var tempDir: File
 
     @Test
+    fun `current declared source with unavailable capture shows adapter feedback while books sync`() = runBlocking {
+        val server = startAuthServer()
+        try {
+            val peer =
+                createPrimaryProfile("capture-unavailable", server.url("/").toString().trimEnd('/'), "rs05-password")
+            peer.use {
+                peer.login("alice")
+                peer.storage.favorite("/capture-unavailable-book")
+                peer.adapter.captureUnavailable = true
+                val result = peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+                assertEquals(SyncRunStatus.SUCCESS, result.status)
+                assertEquals(1, result.uploaded)
+                assertEquals(
+                    AuthScopeDeliveryState.NEEDS_ADAPTER,
+                    peer.port.scopeStates.value[SOURCE_ID]?.deliveryState,
+                )
+                assertEquals(200 to "user:alice", peer.getProtected())
+            }
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `untrusted direct restore and revoke perform zero auth IO and preserve local login`() = runBlocking {
+        val server = startAuthServer()
+        try {
+            val peer =
+                createPrimaryProfile("untrusted-direct", server.url("/").toString().trimEnd('/'), "rs05-password")
+            peer.use {
+                peer.login("alice")
+                val (material, repository, actor) = peer.connectionInfo()
+                val candidate = peer.adapter.candidates(
+                    material.descriptor.spaceId,
+                    material.descriptor.generation,
+                ).single()
+                    .copy(trustedSources = emptySet())
+                val writesBefore = peer.ownerFixture!!.repositoryWrites
+                val result = peer.port.revokeScopeAcrossDevices(
+                    material,
+                    repository,
+                    peer.transport(material),
+                    actor,
+                    candidate,
+                )
+                assertEquals(AuthGitPublishStatus.FAILED, result.status)
+                assertEquals(writesBefore, peer.ownerFixture.repositoryWrites)
+                assertEquals(200 to "user:alice", peer.getProtected())
+                assertEquals(
+                    PlatformSessionApplyOutcome.NeedsAdapter,
+                    peer.port.retryPendingApplies(material, candidate),
+                )
+            }
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
     fun `bidirectional 401 to 200 across two isolated profiles preserves bookshelf and suppresses duplicates`() =
         runBlocking<Unit> {
             val authServer = startAuthServer()
@@ -592,6 +651,13 @@ class AuthSessionBidirectionalIntegrationTest {
         private val sources: MutableMap<Long, String>,
     ) : SourceSessionPlatformAdapter {
         override val supportsHotApply: Boolean = true
+        var captureUnavailable = false
+
+        override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
+            candidates("", 0).any {
+                it.scope.source == candidate.scope.source &&
+                    it.scope.adapter == candidate.scope.adapter
+            }
 
         fun addSource(id: Long, baseUrl: String) {
             sources[id] = baseUrl
@@ -657,6 +723,7 @@ class AuthSessionBidirectionalIntegrationTest {
             }
 
         override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture? {
+            if (captureUnavailable) return null
             val host = candidate.scope.origins.single().toHttpUrl().host
             val snapshot = cookieJar.snapshot(CookieScope(id = "host:$host", allowedHosts = setOf(host)))
             val portable = snapshot.cookies.filter {

@@ -1,0 +1,83 @@
+package mihon.domain.sync.session
+
+import eu.kanade.tachiyomi.network.CookieKey
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.SessionCookie
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
+import eu.kanade.tachiyomi.network.SourceSessionMerge
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.security.MessageDigest
+
+/** Host-owned adaptation evidence. Extensions cannot grant themselves a material declaration. */
+class SourceSessionCookieContract(
+    val id: String,
+    val version: Int,
+    val ownerPackage: String,
+    val signerSha256: String,
+    sourceIds: Set<Long>,
+    val origin: String,
+    cookieKeys: Set<CookieKey>,
+) {
+    val sourceIds = sourceIds.toSet()
+    val cookieKeys = cookieKeys.toSet()
+    val host: String = origin.toHttpUrlOrNull()?.host.orEmpty()
+
+    init {
+        require(id.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")) && version > 0)
+        require(ownerPackage.matches(Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")))
+        require(signerSha256.matches(Regex("[0-9a-f]{64}")) && signerSha256 != "0".repeat(64))
+        require(this.sourceIds.isNotEmpty() && this.sourceIds.size <= 256 && this.sourceIds.all { it >= 0 })
+        require(SourceSessionScope.canonicalOrigin(origin) == origin)
+        require(this.cookieKeys.isNotEmpty() && this.cookieKeys.size <= 16)
+        require(
+            this.cookieKeys.all {
+                it.canonicalDomain == host && it.partitionKey == null && it.name != "cf_clearance" &&
+                    it.name.matches(Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")) &&
+                    it.path.length <= 2048 && it.path.startsWith('/') &&
+                    it.path.none { char -> char <= ' ' || char >= '\u007f' || char in ";?#\\" } &&
+                    origin.toHttpUrlOrNull()?.newBuilder()?.encodedPath(it.path)?.build()?.encodedPath == it.path
+            },
+        )
+    }
+
+    fun owns(source: SourceSessionSourceIdentity, sourceOrigin: String): Boolean =
+        source.ownerPackage == ownerPackage && source.signerSha256 == signerSha256 &&
+            source.sourceId in sourceIds && sourceOrigin == origin
+
+    fun project(cookies: List<SessionCookie>): List<SessionCookie> = cookies.filter { it.key in cookieKeys }
+
+    fun accepts(cookie: SessionCookie, nowMillis: Long): Boolean {
+        val expiresAt = cookie.expiresAt
+        return cookie.key in cookieKeys && cookie.hostOnly &&
+            SourceSessionMerge.canonicalCookieDomain(cookie.canonicalDomain) == host && expiresAt != null &&
+            expiresAt > nowMillis && cookie.sameSite != SessionCookieSameSite.UNKNOWN &&
+            cookie.partitionKnowledge == CookiePartitionKnowledge.UNPARTITIONED && cookie.partitionKey == null
+    }
+
+    /** A new namespace quarantines sourceId/origin-only records and every incompatible material contract. */
+    fun canonicalScopeKey(): String {
+        val fields = listOf("declared-cookie-v2", ownerPackage, signerSha256, id, version.toString(), origin) +
+            sourceIds.sorted().map(Long::toString) +
+            cookieKeys.sortedWith(compareBy({ it.path }, { it.name })).flatMap {
+                listOf(it.canonicalDomain, it.path, it.name, "host-only", "unpartitioned", "persistent")
+            }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(fields.joinToString("") { "${it.length}:$it" }.encodeToByteArray())
+            .joinToString("") { "%02x".format(it) }
+        return "declared-cookie-v2:$digest"
+    }
+
+    override fun toString() = "SourceSessionCookieContract(<redacted>)"
+
+    companion object {
+        val ADAPTER_IDENTITY = SourceSessionAdapterIdentity("cookie.declared.v2", 2)
+    }
+}
+
+/** Supported sites are added only after their authentication and expiry semantics have been verified. */
+class SourceSessionCookieContracts(contracts: List<SourceSessionCookieContract> = emptyList()) {
+    private val contracts = contracts.toList()
+
+    fun find(source: SourceSessionSourceIdentity, origin: String): SourceSessionCookieContract? =
+        contracts.filter { it.owns(source, origin) }.singleOrNull()
+}

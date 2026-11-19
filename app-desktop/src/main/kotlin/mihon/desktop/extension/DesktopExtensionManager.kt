@@ -145,6 +145,24 @@ class DesktopExtensionManager(
         loadedExtensions.find { it.registeredSourceId == sourceId }?.jarFile?.nameWithoutExtension
     }
 
+    fun sourceSessionCatalogRevision(): String = synchronized(runtimeLock) { runtimeRevision.toString() }
+
+    fun sourceSessionTrust(source: Source): mihon.domain.sync.session.SourceSessionSourceTrust = synchronized(
+        runtimeLock,
+    ) {
+        val loaded = loadedExtensions.singleOrNull { it.source === source }
+        val signer = loaded?.authenticatedSignerSha256
+        mihon.domain.sync.session.SourceSessionSourceTrust(
+            mihon.domain.sync.session.SourceSessionSourceIdentity(
+                loaded?.registeredSourceId ?: source.id,
+                loaded?.metadata?.pkgName ?: "builtin.source",
+                signer ?: "0".repeat(64),
+            ),
+            signer != null,
+            runtimeRevision.toString(),
+        )
+    }
+
     fun getExtensionVersion(sourceId: Long): String? = synchronized(runtimeLock) {
         loadedExtensions.find { it.registeredSourceId == sourceId }?.let { loaded ->
             val meta = loaded.metadata

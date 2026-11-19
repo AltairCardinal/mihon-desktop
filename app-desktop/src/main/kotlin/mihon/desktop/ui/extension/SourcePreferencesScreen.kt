@@ -1,7 +1,5 @@
 package mihon.desktop.ui.extension
 
-import mihon.desktop.LocalDesktopUiDependencies
-
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,9 +27,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,10 +55,11 @@ import eu.kanade.tachiyomi.source.preference.ListPreference
 import eu.kanade.tachiyomi.source.preference.MultiSelectListPreference
 import eu.kanade.tachiyomi.source.preference.PreferenceCategoryItem
 import eu.kanade.tachiyomi.source.preference.SwitchPreference
-import mihon.desktop.extension.DesktopSourcePreferenceContextFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import mihon.desktop.LocalDesktopUiDependencies
+import mihon.desktop.extension.DesktopSourcePreferenceContextFactory
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.core.common.preference.DesktopPreferenceStore
 import tachiyomi.i18n.MR
@@ -164,7 +163,10 @@ data class SourcePreferencesScreen(
                         title = { Text(sourceName) },
                         navigationIcon = {
                             IconButton(onClick = { navigator.pop() }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = MR.strings.action_bar_up_description.localized())
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = MR.strings.action_bar_up_description.localized(),
+                                )
                             }
                         },
                     )
@@ -187,7 +189,10 @@ data class SourcePreferencesScreen(
                     MR.strings.desktop_source_preferences_action_unavailable.localized(),
                     Modifier.padding(padding),
                 )
-                SourcePreferencesState.Missing -> SourcePreferencesStatus(MR.strings.desktop_source_preferences_missing.localized(), Modifier.padding(padding))
+                SourcePreferencesState.Missing -> SourcePreferencesStatus(
+                    MR.strings.desktop_source_preferences_missing.localized(),
+                    Modifier.padding(padding),
+                )
                 SourcePreferencesState.NonConfigurable -> if (httpSource != null) {
                     LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
                         item("host-source-session-sync") {
@@ -203,7 +208,10 @@ data class SourcePreferencesScreen(
                         }
                     }
                 } else {
-                    SourcePreferencesStatus(MR.strings.desktop_source_preferences_non_configurable.localized(), Modifier.padding(padding))
+                    SourcePreferencesStatus(
+                        MR.strings.desktop_source_preferences_non_configurable.localized(),
+                        Modifier.padding(padding),
+                    )
                 }
                 is SourcePreferencesState.SetupFailure -> SourcePreferencesStatus(
                     MR.strings.desktop_source_preferences_setup_failed.localized(),
@@ -224,7 +232,10 @@ data class SourcePreferencesScreen(
                         }
                     }
                 } else {
-                    SourcePreferencesStatus(MR.strings.desktop_source_preferences_empty.localized(), Modifier.padding(padding))
+                    SourcePreferencesStatus(
+                        MR.strings.desktop_source_preferences_empty.localized(),
+                        Modifier.padding(padding),
+                    )
                 }
                 is SourcePreferencesState.Content -> LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding),
@@ -251,19 +262,29 @@ data class SourcePreferencesScreen(
 private fun DesktopSourceSessionHostSection(source: HttpSource) {
     val syncRuntime = remember { runCatching { Injekt.get<mihon.data.sync.runtime.SyncRuntime>() }.getOrNull() }
         ?: return
-    val networkHelper = remember { runCatching { Injekt.get<mihon.desktop.platform.DesktopNetworkHelper>() }.getOrNull() }
-    val extensionManager = remember { runCatching { Injekt.get<mihon.desktop.extension.DesktopExtensionManager>() }.getOrNull() }
+    val networkHelper =
+        remember { runCatching { Injekt.get<mihon.desktop.platform.DesktopNetworkHelper>() }.getOrNull() }
+    val extensionManager =
+        remember { runCatching { Injekt.get<mihon.desktop.extension.DesktopExtensionManager>() }.getOrNull() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val panelState by syncRuntime.panel.state.collectAsState()
     val scopeStatesFlow = syncRuntime.authSourceSessionPort?.scopeStates
-        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<Map<Long, mihon.data.sync.session.AuthScopeRuntimeProjection>>(emptyMap()) }
+        ?: remember {
+            kotlinx.coroutines.flow.MutableStateFlow<Map<Long, mihon.data.sync.session.AuthScopeRuntimeProjection>>(
+                emptyMap(),
+            )
+        }
     val scopeStates by scopeStatesFlow.collectAsState()
     val connection = panelState.connection
-    val identity = remember(source.id) {
-        mihon.desktop.sync.DesktopSourceSessionPlatformAdapter.defaultTrustResolver(
-            packageLookup = { extensionManager?.getExtensionPackage(it) },
-        )(source).first
-    }
+    val identity = extensionManager?.sourceSessionTrust(source)?.identity
+        ?: mihon.desktop.sync.DesktopSourceSessionPlatformAdapter.defaultTrustResolver({ null })(source).identity
+    val candidate = runCatching {
+        syncRuntime.authSourceSessionPort?.candidates(connection?.spaceId.orEmpty(), connection?.generation ?: 0)
+            ?.singleOrNull { it.scope.source == identity }
+    }.getOrNull()
+    val supported = candidate?.let {
+        it.adapterSupported && it.scope.problem() == null && it.trustedSources.containsAll(it.scope.sharingSources)
+    } == true
     val sourceKey = remember(connection?.spaceId, connection?.generation, identity) {
         connection?.let {
             mihon.domain.sync.runtime.SourceSessionPreferences.SourceKey(
@@ -337,17 +358,28 @@ private fun DesktopSourceSessionHostSection(source: HttpSource) {
         val statusText = when {
             !panelState.sourceSessionsEnabled -> MR.strings.sync_source_sessions_per_source_global_off.localized()
             connection?.protectionMode == "none" -> MR.strings.sync_source_sessions_requires_password_hint.localized()
+            !supported -> MR.strings.sync_source_sessions_status_needs_adapter.localized()
             projection != null -> when (projection.deliveryState) {
-                mihon.data.sync.session.AuthScopeDeliveryState.READY -> MR.strings.sync_source_sessions_status_ready.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.RECEIVED_PENDING -> MR.strings.sync_source_sessions_status_pending.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.NEEDS_RESTART -> MR.strings.sync_source_sessions_status_needs_restart.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.NEEDS_ADAPTER -> MR.strings.sync_source_sessions_status_needs_adapter.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.APPLIED -> MR.strings.sync_source_sessions_status_applied.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.CONFLICT -> MR.strings.sync_source_sessions_status_conflict.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.REVOKED -> MR.strings.sync_source_sessions_status_revoked.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.PAUSED_BUDGET -> MR.strings.sync_source_sessions_status_paused_budget.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.REPAIR_REQUIRED -> MR.strings.sync_source_sessions_status_repair.localized()
-                mihon.data.sync.session.AuthScopeDeliveryState.FAILED -> MR.strings.sync_source_sessions_status_failed.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.READY ->
+                    MR.strings.sync_source_sessions_status_ready.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.RECEIVED_PENDING ->
+                    MR.strings.sync_source_sessions_status_pending.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.NEEDS_RESTART ->
+                    MR.strings.sync_source_sessions_status_needs_restart.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.NEEDS_ADAPTER ->
+                    MR.strings.sync_source_sessions_status_needs_adapter.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.APPLIED ->
+                    MR.strings.sync_source_sessions_status_applied.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.CONFLICT ->
+                    MR.strings.sync_source_sessions_status_conflict.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.REVOKED ->
+                    MR.strings.sync_source_sessions_status_revoked.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.PAUSED_BUDGET ->
+                    MR.strings.sync_source_sessions_status_paused_budget.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.REPAIR_REQUIRED ->
+                    MR.strings.sync_source_sessions_status_repair.localized()
+                mihon.data.sync.session.AuthScopeDeliveryState.FAILED ->
+                    MR.strings.sync_source_sessions_status_failed.localized()
             }
             else -> MR.strings.sync_source_sessions_status_ready.localized()
         }
@@ -478,7 +510,9 @@ private fun SwitchRow(item: SwitchPreference, prefStore: DesktopPreferenceStore)
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge)
-            item.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            item.summary?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Switch(
             checked = checked,
@@ -508,7 +542,9 @@ private fun CheckBoxRow(item: CheckBoxPreference, prefStore: DesktopPreferenceSt
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge)
-            item.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            item.summary?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Checkbox(
             checked = checked,
@@ -537,7 +573,9 @@ private fun EditTextRow(item: EditTextPreference, prefStore: DesktopPreferenceSt
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge)
             val hint = item.summary ?: storedValue.takeIf { it.isNotEmpty() }
-            hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            hint?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 
@@ -601,7 +639,9 @@ private fun ListRow(item: ListPreference, prefStore: DesktopPreferenceStore) {
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge)
             val hint = item.summary ?: displayValue
-            hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            hint?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 
@@ -640,7 +680,15 @@ private fun ListRow(item: ListPreference, prefStore: DesktopPreferenceStore) {
 private fun MultiSelectRow(item: MultiSelectListPreference, prefStore: DesktopPreferenceStore) {
     val pref = remember(item.key) { prefStore.getStringSet(item.key, item.defaultValue) }
     var showDialog by remember { mutableStateOf(false) }
-    val selected = remember(item.key) { mutableStateMapOf<String, Boolean>().also { map -> pref.get().forEach { map[it] = true } } }
+    val selected =
+        remember(item.key) {
+            mutableStateMapOf<String, Boolean>().also { map ->
+                pref.get().forEach {
+                    map[it] =
+                        true
+                }
+            }
+        }
 
     Row(
         modifier = Modifier
@@ -651,7 +699,9 @@ private fun MultiSelectRow(item: MultiSelectListPreference, prefStore: DesktopPr
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge)
-            item.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            item.summary?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 

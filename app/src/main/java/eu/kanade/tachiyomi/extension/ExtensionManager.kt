@@ -151,6 +151,7 @@ class ExtensionManager internal constructor(
 
     private val installationStateLock = Any()
     private val loadTokens = mutableMapOf<String, Any>()
+    private val sourceSessionBlockedLoads = mutableSetOf<String>()
     private val loadRetryTokens = mutableMapOf<String, Any>()
     private val mutableLoadRetries = MutableStateFlow(emptySet<String>())
     val loadRetries = mutableLoadRetries.asStateFlow()
@@ -199,6 +200,43 @@ class ExtensionManager internal constructor(
             extension.sources.any { it.id == sourceId }
         }?.let { extension ->
             "${extension.versionName}+${extension.versionCode}"
+        }
+    }
+
+    /** Bind disclosure to the trusted load that created this exact Source, including broadcast gaps. */
+    fun sourceSessionTrust(
+        source: eu.kanade.tachiyomi.source.Source,
+    ): mihon.domain.sync.session.SourceSessionSourceTrust {
+        val owner = synchronized(installationStateLock) {
+            installedExtensionMapFlow.value.values.singleOrNull { extension -> extension.sources.any { it === source } }
+        }
+        val signer = owner?.authenticatedSignerSha256
+        val sameArtifact = if (owner?.sourceSessionArtifactPath == null || signer == null) {
+            false
+        } else {
+            try {
+                val current = ExtensionLoader.getExtensionPackageInfoFromPkgName(context, owner.pkgName)
+                val artifact = java.io.File(owner.sourceSessionArtifactPath)
+                current != null && current.applicationInfo?.sourceDir == owner.sourceSessionArtifactPath &&
+                    androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(current) == owner.versionCode &&
+                    ExtensionLoader.getCurrentSigner(current) == signer && artifact.isFile &&
+                    artifact.length() == owner.sourceSessionArtifactLength &&
+                    artifact.lastModified() == owner.sourceSessionArtifactModifiedAt
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return synchronized(installationStateLock) {
+            mihon.domain.sync.session.SourceSessionSourceTrust(
+                mihon.domain.sync.session.SourceSessionSourceIdentity(
+                    source.id,
+                    owner?.pkgName ?: "builtin.source",
+                    signer ?: "0".repeat(64),
+                ),
+                sameArtifact && owner != null && installedExtensionMapFlow.value[owner.pkgName] === owner &&
+                    owner.pkgName !in sourceSessionBlockedLoads,
+                owner?.sourceSessionLoadId ?: "unregistered",
+            )
         }
     }
 
@@ -280,6 +318,7 @@ class ExtensionManager internal constructor(
                     installedExtensions = event.applyToInstalled(installedExtensions)
                     untrustedExtensions = event.applyToUntrusted(untrustedExtensions)
                     loadFailures = event.applyToFailures(loadFailures)
+                    sourceSessionBlockedLoads.remove(event.packageName)
                 }
                 val replayedEvents = pendingInstallationEvents.isNotEmpty()
                 pendingInstallationEvents.clear()
@@ -303,6 +342,7 @@ class ExtensionManager internal constructor(
                     installedExtensionMapFlow.update(event::applyToInstalled)
                     untrustedExtensionMapFlow.update(event::applyToUntrusted)
                     mutableLoadFailures.update(event::applyToFailures)
+                    sourceSessionBlockedLoads.remove(event.packageName)
                 }
                 pendingInstallationEvents.clear()
                 installationEventsLive = true
@@ -386,6 +426,7 @@ class ExtensionManager internal constructor(
     private fun invalidateLoadToken(pkgName: String, owner: Any = Any()) {
         // Callers hold installationStateLock. A superseded retry may still finish, but owns no UI state.
         loadTokens[pkgName] = owner
+        sourceSessionBlockedLoads.add(pkgName)
         loadRetryTokens.remove(pkgName)
         mutableLoadRetries.update { it - pkgName }
     }
@@ -960,6 +1001,7 @@ class ExtensionManager internal constructor(
                 installedExtensionMapFlow.update(event::applyToInstalled)
                 untrustedExtensionMapFlow.update(event::applyToUntrusted)
                 mutableLoadFailures.update(event::applyToFailures)
+                sourceSessionBlockedLoads.remove(event.packageName)
                 true
             }
         }

@@ -12,6 +12,7 @@ import mihon.domain.sync.crypto.SyncSpaceMaterial
 import mihon.domain.sync.crypto.SyncSpaceProtection
 import mihon.domain.sync.runtime.SourceSessionPreferences
 import mihon.domain.sync.session.SourceSessionAccountIdentity
+import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionDirection
 import mihon.domain.sync.session.SourceSessionEffectiveState
 import mihon.domain.sync.session.SourceSessionMaterialMetadata
@@ -40,6 +41,7 @@ data class SourceSessionExchangeCandidate(
     val declaration: SourceSessionPortabilityDeclaration = SourceSessionPortabilityDeclaration(),
     val scopeConflict: Boolean = false,
     val repairPending: Boolean = false,
+    val cookieContract: SourceSessionCookieContract? = null,
 )
 
 data class SourceSessionExchangeContext(

@@ -14,6 +14,7 @@ import java.io.File
 import java.lang.reflect.Modifier
 import java.net.URL
 import java.net.URLClassLoader
+import java.security.MessageDigest
 import java.util.ServiceLoader
 import java.util.jar.JarFile
 
@@ -76,6 +77,20 @@ open class DesktopExtensionLoader(
         mutableDiagnostics.removeAll { it.jarName == jarFile.name }
         val metadata = readExtensionMeta(jarFile)
         return try {
+            val authenticatedSigner = metadata?.authenticatedSignerSha256?.takeIf { signer ->
+                signer.matches(Regex("[0-9a-f]{64}")) && metadata.pkgName == jarFile.nameWithoutExtension &&
+                    metadata.artifactSha256.matches(Regex("[0-9a-f]{64}")) &&
+                    jarFile.inputStream().use { input ->
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val buffer = ByteArray(8192)
+                        var count = input.read(buffer)
+                        while (count >= 0) {
+                            digest.update(buffer, 0, count)
+                            count = input.read(buffer)
+                        }
+                        digest.digest().joinToString("") { "%02x".format(it) }
+                    } == metadata.artifactSha256
+            }
             classLoader = ExtensionClassLoader(
                 jarFile.toURI().toURL(),
                 this::class.java.classLoader,
@@ -132,6 +147,7 @@ open class DesktopExtensionLoader(
                     classLoader = classLoader,
                     metadata = metadata,
                     registeredSourceId = registration.sourceId,
+                    authenticatedSignerSha256 = authenticatedSigner,
                 )
             }
         } catch (e: Throwable) {
@@ -304,6 +320,7 @@ data class LoadedExtension(
     val classLoader: ClassLoader,
     val metadata: ExtensionMeta? = null,
     val registeredSourceId: Long? = null,
+    val authenticatedSignerSha256: String? = null,
 )
 
 data class ExtensionLoadDiagnostic(
