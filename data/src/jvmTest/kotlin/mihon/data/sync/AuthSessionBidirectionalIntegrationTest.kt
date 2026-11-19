@@ -12,6 +12,8 @@ import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.network.SourceSessionMerge
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -83,6 +85,10 @@ import tachiyomi.data.UpdateStrategyColumnAdapter
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class AuthSessionBidirectionalIntegrationTest {
 
@@ -240,6 +246,70 @@ class AuthSessionBidirectionalIntegrationTest {
                 val snapshot = transport.readSnapshot(repository, space, generation).getOrThrow()
                 val remote = mihon.data.sync.transport.AuthGitChannel(transport).receive(repository, material, snapshot)
                 assertEquals(listOf(queued.recordId), remote.records.map { it.recordId })
+            }
+        }
+    }
+
+    @Test
+    fun `opt out during the publisher read blocks every later Git write`() = runBlocking {
+        verifyPublisherOptOut(interruptAfterBlob = false)
+    }
+
+    @Test
+    fun `opt out after an auth blob prevents later tree commit and ref writes`() = runBlocking {
+        verifyPublisherOptOut(interruptAfterBlob = true)
+    }
+
+    private suspend fun kotlinx.coroutines.CoroutineScope.verifyPublisherOptOut(interruptAfterBlob: Boolean) {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "publication-opt-out",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                assertEquals(200, peer.login("alice"))
+                val (material, repository, _) = peer.connectionInfo()
+                val space = material.descriptor.spaceId
+                val generation = material.descriptor.generation
+                val git = requireNotNull(peer.ownerFixture).git
+                val previousHead = git.head(repository.branch)
+                val reads = AtomicInteger()
+                val mutations = ConcurrentLinkedQueue<String>()
+                val snapshotStarted = CompletableDeferred<Unit>()
+                val release = CountDownLatch(1)
+                val originalDispatcher = git.server.dispatcher
+                git.server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.url.encodedPath
+                        val write = request.method != "GET" && "/git/" in path
+                        if (write) mutations += path
+                        val stop = if (interruptAfterBlob) {
+                            request.method == "POST" && path.endsWith("/git/blobs")
+                        } else {
+                            request.method == "GET" && "/git/ref/heads/" in path && reads.incrementAndGet() == 2
+                        }
+                        if (stop) {
+                            snapshotStarted.complete(Unit)
+                            check(release.await(8, TimeUnit.SECONDS))
+                        }
+                        return originalDispatcher.dispatch(request)
+                    }
+                }
+
+                val publisher = async { peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL) }
+                val queued = try {
+                    withTimeout(5_000) { snapshotStarted.await() }
+                    peer.store.queuedOutbox(space, generation).single().also {
+                        assertEquals(if (interruptAfterBlob) 1 else 0, mutations.size)
+                        peer.runtime.preferences.sourceSessions.setGlobal(false)
+                    }
+                } finally {
+                    release.countDown()
+                }
+                assertEquals(SyncRunStatus.SUCCESS, publisher.await().status)
+                assertEquals(if (interruptAfterBlob) 1 else 0, mutations.size, "Unexpected Git mutations: $mutations")
+                assertEquals(previousHead, git.head(repository.branch))
+                assertEquals(queued.recordId, peer.store.queuedOutbox(space, generation).single().recordId)
             }
         }
     }

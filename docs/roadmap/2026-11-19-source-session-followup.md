@@ -110,6 +110,10 @@ H2 Android 本机变更证据（2026-11-20）：`b3-e2e-h2-dirty-android-red` �
 
 同一候选的 `b3-e2e-h2-dirty-android-browser-final` 与 `b3-e2e-h2-dirty-android-http-final` 复验正向网页返回和受管 HTTP。两组均核对 APK 安装摘要、签名及模拟器与专属 ADB 退出；Windows 同仓核实 Android 发布的会话。
 
+H2 发布截止证据（2026-11-20）：`h2-auth-egress-optout-red` 在待发记录已持久化、发布方仍等待 Git 快照时停用，原实现实际发送 blob、tree、commit、ref。`h2-auth-egress-between-writes-red` 在首个 blob 已发出时停用，复现其余三类仍发送。`h2-auth-egress-optout-green` 分别验证后续写请求为零、远端头保持、原待发记录仍在；双向交换、Git 通道、策略租约与账户 HTTP 门禁共 47 项定向及格式通过。
+
+`b3-e2e-h2-auth-egress-native-regression` 在同一源码候选复验 Windows 自动发布、Android 暖进程网页登录与前台消费，核对签名、两份 APK 安装摘要及专属设备进程退出。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import mihon.data.sync.crypto.SyncAeadEngineFactory
+import mihon.data.sync.http.SyncAuthWriteDenied
 import mihon.data.sync.http.SyncHttpBodyLimitExceeded
 import mihon.data.sync.http.SyncHttpException
 import mihon.data.sync.http.SyncHttpFailureClass
@@ -324,6 +325,12 @@ class AuthGitChannel(
                     payloads = payloads,
                     operationKey = "auth-v1:${records.first().record.recordId}:$attempt",
                     deletedPaths = deletedPaths,
+                )
+            } catch (denied: SyncAuthWriteDenied) {
+                return AuthGitPublishResult(
+                    AuthGitPublishStatus.FAILED,
+                    attempts = attempt,
+                    error = denied.message,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled

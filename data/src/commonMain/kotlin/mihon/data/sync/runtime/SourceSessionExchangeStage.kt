@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
+import mihon.data.sync.http.SyncAuthWriteAdmission
 import mihon.data.sync.transport.GitHubSyncTransport
 import mihon.domain.sync.crypto.SyncSpaceDescriptor
 import mihon.domain.sync.crypto.SyncSpaceDescriptorCodec
@@ -111,6 +113,7 @@ interface SourceSessionExchangePort {
 class SourceSessionExchangeLease internal constructor(
     val stamp: SourceSessionPolicyStamp,
     private val nativeCommit: ((SourceSessionAccountIdentity?, () -> Unit) -> Boolean)? = null,
+    private val publishCommit: ((() -> Unit) -> Boolean)? = null,
     private val check: suspend (SourceSessionDirection, SourceSessionAccountIdentity?) -> Boolean,
 ) {
     val allowsNativeCommit get() = nativeCommit != null
@@ -127,6 +130,21 @@ class SourceSessionExchangeLease internal constructor(
 
     internal fun authorizeNativeWrite(existingAccount: SourceSessionAccountIdentity?, action: () -> Unit): Boolean =
         nativeCommit?.invoke(existingAccount, action) == true
+
+    internal suspend fun <T> withPublishAdmission(
+        materialStillCurrent: suspend () -> Boolean = { true },
+        publish: suspend () -> T,
+    ): T = withContext(
+        SyncAuthWriteAdmission(
+            stillPermitted = { canTransfer(SourceSessionDirection.PUBLISH) && materialStillCurrent() },
+            submit = publishCommit ?: { action ->
+                action()
+                true
+            },
+        ),
+    ) {
+        publish()
+    }
 
     override fun toString(): String = "SourceSessionExchangeLease(<redacted>)"
 }
@@ -293,7 +311,14 @@ class SourceSessionExchangeStage(
                 null
             }
 
-        return SourceSessionExchangeLease(stamp, nativeCommit) { direction, existingAccount ->
+        val publishCommit: ((() -> Unit) -> Boolean) = { action ->
+            preferences.withCommittedPolicy {
+                if (!current(true, SourceSessionDirection.PUBLISH, null)) return@withCommittedPolicy false
+                action()
+                true
+            }
+        }
+        return SourceSessionExchangeLease(stamp, nativeCommit, publishCommit) { direction, existingAccount ->
             active.get() && owner.isActive && current(stillConnected(), direction, existingAccount)
         }
     }

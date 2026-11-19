@@ -1,6 +1,7 @@
 package mihon.data.sync.http
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import mihon.data.sync.runtime.SyncJournalEventKind
@@ -21,6 +22,8 @@ import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.min
@@ -34,6 +37,16 @@ enum class SyncHttpFailureClass {
     SERVER,
     UNKNOWN,
 }
+
+/** Applies only to writes in the guarded auth publication coroutine. */
+internal class SyncAuthWriteAdmission(
+    val stillPermitted: suspend () -> Boolean,
+    val submit: (() -> Unit) -> Boolean,
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<SyncAuthWriteAdmission>
+}
+
+internal class SyncAuthWriteDenied : IllegalStateException("source session publication permission changed")
 
 open class SyncHttpException(
     val code: Int? = null,
@@ -185,6 +198,8 @@ class SyncHttpClient(
         require(url.isHttps || localHttp) { "sync endpoint must use HTTPS" }
         require(host in allowedHosts.map(String::lowercase).toSet()) { "sync endpoint host is not allowed" }
         requestGate?.beforeRequest()
+        val admission = currentCoroutineContext()[SyncAuthWriteAdmission].takeIf { request.method != "GET" }
+        if (admission?.stillPermitted() == false) throw SyncAuthWriteDenied()
         val requestId = nextRequestId.incrementAndGet()
         val diagnosticOperation = when {
             url.encodedPath == "/user" -> SyncJournalOperation.ACCOUNT
@@ -255,7 +270,7 @@ class SyncHttpClient(
         )
         val result = suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
+            val callback = object : Callback {
                 override fun onFailure(call: Call, error: IOException) {
                     if (!call.isCanceled()) SyncFailureDiagnostics.record(SyncFailurePhase.HTTP_CALL, error)
                     if (!call.isCanceled()) {
@@ -349,7 +364,12 @@ class SyncHttpClient(
                         }
                     }
                 }
-            })
+            }
+            if (admission == null) {
+                call.enqueue(callback)
+            } else if (!admission.submit { call.enqueue(callback) }) {
+                continuation.resumeWithException(SyncAuthWriteDenied())
+            }
         }
         requestGate?.afterResponse(result)
         return result

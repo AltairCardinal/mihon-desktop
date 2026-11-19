@@ -48,6 +48,17 @@ import mihon.domain.sync.transport.SyncRepository
 import okio.ByteString.Companion.toByteString
 import java.util.UUID
 
+private suspend fun AuthGitChannel.publishAuthorized(
+    lease: SourceSessionExchangeLease?,
+    repository: SyncRepository,
+    material: SyncSpaceMaterial,
+    records: List<AuthGitPublishRecord>,
+    materialStillCurrent: suspend () -> Boolean,
+): AuthGitPublishResult {
+    if (lease == null) return publish(repository, material, records)
+    return lease.withPublishAdmission(materialStillCurrent) { publish(repository, material, records) }
+}
+
 data class PlatformSessionCapture(
     val canonicalScopeKey: String,
     val host: String,
@@ -593,7 +604,9 @@ class AuthSourceSessionExchangePort(
                         AuthRemoteScopeIndex(adapterVersion = candidate.scope.adapter.version),
                     )
                 }
-                val published = AuthGitChannel(ctx.transport, aeadEngine).publish(ctx.repository, material, records)
+                val published = lease.withPublishAdmission {
+                    AuthGitChannel(ctx.transport, aeadEngine).publish(ctx.repository, material, records)
+                }
                 if (published.status == AuthGitPublishStatus.PUBLISHED) {
                     pending.forEach {
                         store.markOutboxStatus(
@@ -713,7 +726,8 @@ class AuthSourceSessionExchangePort(
         }
         val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
         val channel = AuthGitChannel(ctx.transport, aeadEngine)
-        val pubResult = channel.publish(
+        val pubResult = channel.publishAuthorized(
+            lease = lease,
             repository = ctx.repository,
             material = material,
             records = listOf(
@@ -723,7 +737,9 @@ class AuthSourceSessionExchangePort(
                     scopeIndex = updatedScope.causalState.toRemoteIndex(candidate.scope.adapter.version),
                 ),
             ),
-        )
+        ) {
+            platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)
+        }
         if (pubResult.status == AuthGitPublishStatus.PUBLISHED) {
             store.markOutboxStatus(spaceId, generation, opaqueScopeId, record.recordId, AuthOutboxStatus.PUBLISHED)
             if (record.kind == AuthRecordKind.REVOKE) {
@@ -919,7 +935,8 @@ class AuthSourceSessionExchangePort(
                     return PlatformSessionApplyOutcome.LocalNewerOrConflict
                 }
                 val channel = AuthGitChannel(transport, aeadEngine)
-                val pub = channel.publish(
+                val pub = channel.publishAuthorized(
+                    lease = lease,
                     repository = repository,
                     material = material,
                     records = listOf(
@@ -929,7 +946,9 @@ class AuthSourceSessionExchangePort(
                             scopeIndex = updatedScope.causalState.toRemoteIndex(candidate.scope.adapter.version),
                         ),
                     ),
-                )
+                ) {
+                    platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)
+                }
                 if (pub.status == AuthGitPublishStatus.PUBLISHED) {
                     store.markOutboxStatus(
                         spaceId,
