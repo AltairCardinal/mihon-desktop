@@ -78,7 +78,9 @@ H1 内置浏览器启动证据（2026-11-20）：`h1-activation-webview-named-re
 
 H1 已打开页面证据（2026-11-20）：`h1-activation-webview-late-page-red` 确认旧浏览器发出带默认账号的请求后，复现激活仍返回 `NeedsRestart`。`h1-webview-late-page-green-apks2` 的两份 APK 和定向格式通过。`h1-activation-webview-late-page-green` 两进程验证持有旧页面时新路由可提交，迟到网页 Cookie 只写默认仓，当前命名仓 HTTP 仍返回 200，旧页面实际销毁且原生释放完毕后当前观察代次未推进。`h1-activation-webview-named-lifecycle-regression`、`h1-activation-browser-owner-lifecycle-regression` 与 `h1-activation-browser-cold-lifecycle-regression` 分别复验命名仓首次加载、原生弹窗释放及旧冷导入保护。各组核对 APK 签名、安装摘要及模拟器退出。
 
-H1 后台网页证据（2026-11-20）：`h1-activation-webview-late-background-red` 在旧 HTTP 请求已到达、新路由已提交的情况下复现旧挑战 Cookie 清理失败，浏览器尚未发起登录表单。`h1-webview-late-background-green-apks` 的两份 APK 和定向格式通过。`h1-activation-webview-late-background-green` 两进程通过本地挑战页触发真实后台 WebView，带旧账号提交 HTML 表单并使用新收到的旧仓挑战 Cookie 重试 200，命名仓保持当前账号 200，旧网页未发布当前账号观察。普通后台表单和迟到响应后的鲜进程退役分别由 `h1-activation-browser-background-default-regression` 和 `h1-activation-browser-background-http-regression` 复验。三组均核对安装摘要与签名并确认模拟器退出。
+H1 后台网页证据（2026-11-20）：`h1-activation-webview-late-background-red` 在旧 HTTP 请求已到达、新路由已提交的情况下复现旧挑战 Cookie 清理失败，浏览器尚未发起登录表单。`h1-webview-late-background-green-apks` 的两份 APK 和定向格式通过。`h1-activation-webview-late-background-green` 两进程通过本地挑战页触发真实后台 WebView，带旧账号提交 HTML 表单并使用新收到的旧仓挑战 Cookie 重试 200，命名仓保持当前账号 200，旧网页未发布当前账号观察。普通后台表单和迟到响应后的新进程退役分别由 `h1-activation-browser-background-default-regression` 和 `h1-activation-browser-background-http-regression` 复验。三组均核对安装摘要与签名并确认模拟器退出。
+
+H1 运行中退役证据（2026-11-20）：`h1-activation-retire-live-red` 验证旧网页及 HTTP 均已释放后，现进程仍等不到退役确认。`h1-retire-live-green-apks` 的两份 APK 和定向格式通过。`h1-activation-retire-live-green` 两进程确认旧原生网页销毁后，未消费的旧响应仍维持旧组；最后关闭该响应后，当前进程精确清除默认仓根路径 SID 并持久确认，默认与新仓都保留各自相邻 Cookie，当前身份 HTTP 200。固定同一套 APK 的响应头、尾部 Cookie、后台网页及旧命名仓启动恢复分别通过 `h1-activation-retire-live-response-regression`、`h1-activation-retire-live-trailers-regression`、`h1-activation-retire-live-background-regression`、`h1-activation-retire-live-startup-named-regression`。五组核对签名、安装摘要与模拟器退出。
 
 ## 第三阶段 · 固定中文图源与 macOS
 

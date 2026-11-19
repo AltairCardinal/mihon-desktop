@@ -8,11 +8,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -37,10 +39,26 @@ internal class AndroidCookieImportEngine(
     private val reservationMutex = Mutex()
     private val reservedThisProcess = mutableSetOf<String>()
     private var restoredReservations = emptyMap<AndroidCookieActivationState.Profile, CookieManager>()
+    private class RuntimeRetirement(
+        val record: AndroidCookieActivationState.Retirement,
+        val previous: CookieManager,
+        var failed: Boolean = false,
+    )
+    private val runtimeRetirements = mutableListOf<RuntimeRetirement>()
+    private val retirementSignals = Channel<Unit>(Channel.CONFLATED)
 
     @Volatile private var activationRead = activationJournal == null
 
+    @Volatile private var hasRunnableRetirements = false
+
     fun initialize() {
+        if (activationJournal != null) {
+            recovery.launch {
+                for (signal in retirementSignals) {
+                    reservationMutex.withLock { retireReleasedBackends(activationJournal) }
+                }
+            }
+        }
         recovery.launch {
             try {
                 val routes = activationJournal?.let { AndroidCookieActivationState.restore(it) }
@@ -170,10 +188,15 @@ internal class AndroidCookieImportEngine(
                 if (previous?.generation == Long.MAX_VALUE) return@owned AndroidCookieImportResult.BudgetExceeded
                 val generation = previous?.generation ?: 0L
                 val activeRoute = AndroidCookieActivationState.Route(generation + 1, standby.profile)
+                val retirement = AndroidCookieActivationState.Retirement(
+                    host,
+                    generation,
+                    managed,
+                    profile = previous?.profile,
+                )
                 val next = state.copy(
                     activeRoutes = state.activeRoutes + (host to activeRoute),
-                    pendingRetirements = state.pendingRetirements +
-                        AndroidCookieActivationState.Retirement(host, generation, managed, profile = previous?.profile),
+                    pendingRetirements = state.pendingRetirements + retirement,
                     reservedProfiles = state.reservedProfiles - standby,
                 ).encode()
                 caller.ensureActive()
@@ -181,7 +204,7 @@ internal class AndroidCookieImportEngine(
                 if (!activation.compareAndSet(recorded, staged)) return@owned AndroidCookieImportResult.StorageFailure
                 if (!write(keys, desired, manager)) return@owned AndroidCookieImportResult.NativeFailure
                 if (read(keys, current)?.toSet() != old.toSet()) return@owned AndroidCookieImportResult.Conflict
-                gate.publishHot(
+                val result = gate.publishHot(
                     host,
                     AndroidCookieSessions.NamedBackend(standby.profile.name, manager),
                     revision,
@@ -191,6 +214,12 @@ internal class AndroidCookieImportEngine(
                     },
                     persist = { activation.compareAndSet(staged, next) },
                 )
+                if (result == AndroidCookieImportResult.Applied) {
+                    runtimeRetirements += RuntimeRetirement(retirement, current)
+                    hasRunnableRetirements = true
+                    checkRuntimeRetirements()
+                }
+                result
             } finally {
                 gate.endHot()
             }
@@ -201,6 +230,41 @@ internal class AndroidCookieImportEngine(
         } finally {
             reservationMutex.unlock()
         }
+    }
+
+    fun checkRuntimeRetirements() {
+        if (hasRunnableRetirements) retirementSignals.trySend(Unit)
+    }
+
+    private suspend fun retireReleasedBackends(activation: AndroidCookieJournal) {
+        val remaining = runtimeRetirements.iterator()
+        while (remaining.hasNext()) {
+            val pending = remaining.next()
+            if (pending.failed) continue
+            val active = gate.beginRetirement(pending.record) ?: continue
+            val cleared = try {
+                val raw = activation.read()
+                val state = AndroidCookieActivationState.decode(raw)
+                val confirmed = withTimeoutOrNull(5_000) {
+                    if (pending.record !in state.pendingRetirements) return@withTimeoutOrNull false
+                    pending.previous.flush()
+                    if (!retireGroup(pending.record, active, pending.previous)) return@withTimeoutOrNull false
+                    val next = state.pendingRetirements.map {
+                        if (it == pending.record) it.copy(cleared = true) else it
+                    }
+                    activation.compareAndSet(raw, state.copy(pendingRetirements = next).encode())
+                }
+                confirmed == true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            } finally {
+                gate.finishRetirement()
+            }
+            if (cleared) remaining.remove() else pending.failed = true
+        }
+        hasRunnableRetirements = runtimeRetirements.any { !it.failed }
     }
 
     private suspend fun retireGroups(

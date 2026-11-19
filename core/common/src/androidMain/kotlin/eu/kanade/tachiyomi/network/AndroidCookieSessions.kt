@@ -44,6 +44,7 @@ object AndroidCookieSessions {
     private var unsafe = false
     private var hotUnsupported = false
     private var hotApplying = false
+    private var retiring = false
     private var writes = 0
     private var writeRevision = 0L
     private var readers = 0
@@ -56,6 +57,7 @@ object AndroidCookieSessions {
     @Volatile private var defaultBrowserAuthority = Any()
 
     private val browserProfiles = mutableSetOf<BrowserProfile>()
+    private val sealedRetirements = mutableMapOf<Pair<String, String?>, Set<CookieKey>>()
     internal class CallRoutes(
         val call: Call,
         val managers: Map<String, NamedBackend?>,
@@ -139,10 +141,11 @@ object AndroidCookieSessions {
         }
 
         fun release() {
-            synchronized(lock) {
+            val removed = synchronized(lock) {
                 released = true
                 browserProfiles.remove(this)
             }
+            if (removed) engine?.checkRuntimeRetirements()
         }
     }
 
@@ -272,6 +275,31 @@ object AndroidCookieSessions {
         AndroidCookieImportResult.Applied
     }
 
+    internal fun beginRetirement(retirement: AndroidCookieActivationState.Retirement): CookieManager? =
+        synchronized(lock) {
+            if (phase != AndroidCookieSessionStatus.Ready || hotApplying || retiring ||
+                nativePending != 0 || writes != 0
+            ) {
+                return@synchronized null
+            }
+            val host = retirement.host
+            val previous = retirement.profile?.name
+            val active = activationRoutes[host]?.takeUnless { it.name == previous } ?: return@synchronized null
+            if (browserProfiles.any { it.backend?.name == previous } ||
+                calls.values.any { routes ->
+                    routes == null ||
+                        if (previous == null) host !in routes.managers else routes.managers[host]?.name == previous
+                }
+            ) {
+                return@synchronized null
+            }
+            sealedRetirements[host to previous] = retirement.keys
+            retiring = true
+            active.manager
+        }
+
+    internal fun finishRetirement() = synchronized(lock) { retiring = false }
+
     internal fun callStart(call: Call, canPin: Boolean) = synchronized(lock) {
         if (phase == AndroidCookieSessionStatus.Ready) {
             if (!canPin) hotUnsupported = true
@@ -284,10 +312,12 @@ object AndroidCookieSessions {
 
     internal fun callRoutes(call: Call): CallRoutes? = synchronized(lock) { calls[call] }
 
-    internal fun callFinished(call: Call) = synchronized(lock) {
-        calls.remove(call)
-        denied.remove(call)
-        Unit
+    internal fun callFinished(call: Call) {
+        synchronized(lock) {
+            calls.remove(call)
+            denied.remove(call)
+        }
+        engine?.checkRuntimeRetirements()
     }
     internal fun <T> bind(call: Call, action: () -> T): T {
         val previous = bound.get()
@@ -355,7 +385,8 @@ object AndroidCookieSessions {
             recovery && phase != AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.Busy
             !recovery && phase == AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.RepairRequired
             !recovery && phase != AndroidCookieSessionStatus.Ready -> AndroidCookieImportResult.Busy
-            hotApplying || calls.isNotEmpty() || readers != 0 || nativePending != 0 -> AndroidCookieImportResult.Busy
+            hotApplying || retiring || calls.isNotEmpty() || readers != 0 || nativePending != 0 ->
+                AndroidCookieImportResult.Busy
             !recovery && everCreated -> AndroidCookieImportResult.NeedsRestart
             !recovery && unsafe -> AndroidCookieImportResult.NeedsAdapter
             else -> {
@@ -377,9 +408,12 @@ object AndroidCookieSessions {
         nativePending++
         Unit
     }
-    internal fun nativeEnd() = synchronized(lock) {
-        nativePending--
-        Unit
+    internal fun nativeEnd() {
+        val settled = synchronized(lock) {
+            nativePending--
+            nativePending == 0 && !retiring
+        }
+        if (settled) engine?.checkRuntimeRetirements()
     }
     internal fun nativeSettled() = synchronized(lock) { nativePending == 0 }
     internal fun markUnsafe() = synchronized(lock) {
@@ -395,7 +429,7 @@ object AndroidCookieSessions {
         url: HttpUrl,
         cookies: List<Cookie>,
     ) = access(unknown = true) {
-        val (manager, active) = synchronized(lock) {
+        val (manager, active, accepted) = synchronized(lock) {
             val pinned = bound.get()?.routes
             if (pinned == null && url.host in activationRoutes) {
                 throw IOException("Cookie write has no profile route for this call")
@@ -405,14 +439,25 @@ object AndroidCookieSessions {
             unsafe = true
             if (cookies.isEmpty()) return@access
             val active = native === managerFor(activationRoutes, url.host, defaultManager)
+            val sealed = if (active) null else sealedRetirements[url.host to pinned?.managers?.get(url.host)?.name]
+            val accepted = if (sealed == null) {
+                cookies
+            } else {
+                cookies.filterNot { CookieKey(it.name, it.domain, it.path) in sealed }
+            }
+            if (accepted.isEmpty()) return@access
             if (writeRevision == Long.MAX_VALUE) hotUnsupported = true else writeRevision++
             writes++
-            native to active
+            Triple(native, active, accepted)
         }
         try {
-            writeResponseCookies(manager, active, jar, url, cookies)
+            writeResponseCookies(manager, active, jar, url, accepted)
         } finally {
-            synchronized(lock) { writes-- }
+            val settled = synchronized(lock) {
+                writes--
+                writes == 0 && nativePending == 0 && !retiring
+            }
+            if (settled) engine?.checkRuntimeRetirements()
         }
     }
 
