@@ -1,11 +1,14 @@
 package mihon.data.sync.session
 
 import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.LocalCookieChange
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.network.SessionCookieSameSite
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import mihon.data.sync.crypto.SyncAeadEngineFactory
@@ -13,6 +16,7 @@ import mihon.data.sync.runtime.SourceSessionExchangeCandidate
 import mihon.data.sync.runtime.SourceSessionExchangeContext
 import mihon.data.sync.runtime.SourceSessionExchangeLease
 import mihon.data.sync.runtime.SourceSessionExchangePort
+import mihon.data.sync.runtime.syncProblem
 import mihon.data.sync.transport.AuthGitChannel
 import mihon.data.sync.transport.AuthGitPublishRecord
 import mihon.data.sync.transport.AuthGitPublishResult
@@ -25,6 +29,7 @@ import mihon.data.sync.transport.GitHubSyncTransport
 import mihon.domain.sync.crypto.SyncAeadEngine
 import mihon.domain.sync.crypto.SyncCryptoException
 import mihon.domain.sync.crypto.SyncSpaceMaterial
+import mihon.domain.sync.runtime.SyncRunProblem
 import mihon.domain.sync.session.AuthExpiryPolicy
 import mihon.domain.sync.session.AuthHeadSummary
 import mihon.domain.sync.session.AuthMaterialItem
@@ -85,6 +90,10 @@ class PlatformSessionApplyPermit internal constructor(
 
 interface SourceSessionPlatformAdapter {
     val supportsHotApply: Boolean
+
+    fun localCookieChanges(authorizationVersion: () -> String): Flow<Map<String, LocalCookieChange>> = emptyFlow()
+
+    fun localCookieCatalogVersion(): String = ""
 
     fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate>
 
@@ -353,6 +362,12 @@ class AuthSourceSessionExchangePort(
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         platformAdapter.candidates(spaceId, generation)
 
+    override fun localCookieChanges(
+        authorizationVersion: () -> String,
+    ): Flow<Map<String, LocalCookieChange>> = platformAdapter.localCookieChanges(authorizationVersion)
+
+    override fun localCookieCatalogVersion(): String = platformAdapter.localCookieCatalogVersion()
+
     override suspend fun hasQueuedPublish(
         material: SyncSpaceMaterial,
         candidate: SourceSessionExchangeCandidate,
@@ -431,7 +446,10 @@ class AuthSourceSessionExchangePort(
         ensureHydratedFromStore(ctx.material, persisted)
 
         val received = cachedReceive[opaqueScopeId] ?: run {
-            val snapshot = ctx.transport.readSnapshot(ctx.repository, spaceId, generation).getOrElse {
+            val snapshot = ctx.transport.readSnapshot(ctx.repository, spaceId, generation).getOrElse { failure ->
+                if ((failure as? Exception)?.syncProblem() == SyncRunProblem.NETWORK) {
+                    ctx.reportTransientFailure(scopeKey)
+                }
                 updateProjection(
                     sourceId,
                     opaqueScopeId,

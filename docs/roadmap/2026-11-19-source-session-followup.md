@@ -104,6 +104,8 @@ H2 发件箱恢复证据（2026-11-20）：`h2-auth-resume-red` 在图源 HTTP �
 
 H2 调度恢复证据（2026-11-20）：`h2-auth-scheduled-red` 复现有授权待发记录时恢复调度误判无工作。`h2-auth-scheduled-platform-green` 通过 32 项共享运行时、协调器、Windows 调度器和 Android Worker 定向测试。`h2-auth-scheduled-apks2` 的宿主、测试 APK 及定向格式通过。`b3-e2e-h2-scheduled-windows-warm-android` 在同一密码仓库注入一次 Git 发布 500，Windows 后续由生产调度器自动执行恢复并提交原会话，Android 在真实网页和受管 HTTP 已使用的原进程中收到，同站保护请求返回 200。核对两份 APK 安装摘要、签名、模拟器及专属 ADB 退出。Android Worker 已通过定向测试，原生双端的本机变更触发和离线调度仍待验。
 
+H2 Windows 本机变更证据（2026-11-20）：`h2-dirty-windows-red` 复现签名图源通过受管 HTTP 登入后没有自动发布。`h2-dirty-windows-green2` 验证连写同一范围只发布一条会话与索引，相邻 Cookie 产生零 Git 请求，停用保留本机账号且待执行唤醒产生零 Git 请求。`h2-dirty-snapshot-red` 和 `h2-dirty-snapshot-green` 复现并修复首次 Git 快照返回 500 时本机变化丢失，按退避自动恢复同一阶段。`h2-dirty-auth-epoch-red` 在连接繁忙时切换停用并重开，复现旧事件取得新权限并多写一条会话。`h2-dirty-auth-epoch-green` 证明旧事件不再写入，同时本机更新的账号保持。`h2-dirty-windows-focused` 的 HTTP Cookie、双向交换、连接切换及 Windows 调度行为共 45 项通过，`h2-dirty-auth-epoch-format` 定向复验授权竞态和格式通过。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

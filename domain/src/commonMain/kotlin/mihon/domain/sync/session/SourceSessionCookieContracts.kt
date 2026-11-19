@@ -80,4 +80,12 @@ class SourceSessionCookieContracts(contracts: List<SourceSessionCookieContract> 
 
     fun find(source: SourceSessionSourceIdentity, origin: String): SourceSessionCookieContract? =
         contracts.filter { it.owns(source, origin) }.singleOrNull()
+
+    fun observedKeysByScope(): Map<String, Set<CookieKey>> = if (contracts.size <= 32) {
+        contracts.groupBy(SourceSessionCookieContract::canonicalScopeKey).mapNotNull { (scope, declarations) ->
+            declarations.singleOrNull()?.let { scope to it.cookieKeys }
+        }.toMap()
+    } else {
+        emptyMap()
+    }
 }

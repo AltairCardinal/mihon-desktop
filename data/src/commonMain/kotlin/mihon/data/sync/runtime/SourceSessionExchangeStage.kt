@@ -1,9 +1,12 @@
 package mihon.data.sync.runtime
 
+import eu.kanade.tachiyomi.network.LocalCookieChange
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.job
 import mihon.data.sync.transport.GitHubSyncTransport
 import mihon.domain.sync.crypto.SyncSpaceDescriptor
@@ -49,12 +52,17 @@ data class SourceSessionExchangeContext(
     val actorId: String,
     val material: SyncSpaceMaterial,
     val transport: GitHubSyncTransport,
+    val reportTransientFailure: (scope: String) -> Unit = {},
 ) {
     override fun toString(): String = "SourceSessionExchangeContext(actorId=$actorId)"
 }
 
 interface SourceSessionExchangePort {
     fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate>
+
+    fun localCookieChanges(authorizationVersion: () -> String): Flow<Map<String, LocalCookieChange>> = emptyFlow()
+
+    fun localCookieCatalogVersion(): String = ""
 
     suspend fun withExecutionContext(
         context: SourceSessionExchangeContext?,
@@ -132,6 +140,25 @@ class SourceSessionExchangeStage(
 
     /** Last evaluated metadata only. This is not a claim that any credentials were transferred. */
     val decisions: StateFlow<List<SourceSessionPolicyDecision>> = mutableDecisions
+
+    internal fun localCookieChanges(authorizationVersion: () -> String): Flow<Map<String, LocalCookieChange>> =
+        port.localCookieChanges(authorizationVersion)
+
+    internal fun localCookieCatalogVersion(): String = port.localCookieCatalogVersion()
+
+    internal suspend fun authorizedLocalChanges(
+        descriptor: SyncSpaceDescriptor,
+        scopes: Set<String>,
+    ): Map<String, SourceSessionPolicyStamp> {
+        if (scopes.isEmpty() || descriptor.protection !is SyncSpaceProtection.Password) return emptyMap()
+        val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES } ?: return emptyMap()
+        return current.mapNotNull { candidate ->
+            val scope = candidate.cookieContract?.canonicalScopeKey()?.takeIf { it in scopes }
+                ?: return@mapNotNull null
+            val decision = evaluate(candidate, descriptor, { true })
+            (scope to decision.stamp).takeIf { decision.effective }
+        }.toMap()
+    }
 
     internal suspend fun hasAuthorizedQueuedPublish(material: SyncSpaceMaterial, actorId: String): Boolean {
         val descriptor = material.descriptor

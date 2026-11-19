@@ -125,7 +125,7 @@ class DesktopExtensionManager(
         mutableInitialized.value = true
     }
 
-    private var runtimeRevision = 0L
+    @Volatile private var runtimeRevision = 0L
     private var publishedRuntimeRevision = -1L
 
     /** Returns all loaded sources. */
@@ -145,7 +145,7 @@ class DesktopExtensionManager(
         loadedExtensions.find { it.registeredSourceId == sourceId }?.jarFile?.nameWithoutExtension
     }
 
-    fun sourceSessionCatalogRevision(): String = synchronized(runtimeLock) { runtimeRevision.toString() }
+    fun sourceSessionCatalogRevision(): String = runtimeRevision.toString()
 
     fun sourceSessionTrust(source: Source): mihon.domain.sync.session.SourceSessionSourceTrust = synchronized(
         runtimeLock,

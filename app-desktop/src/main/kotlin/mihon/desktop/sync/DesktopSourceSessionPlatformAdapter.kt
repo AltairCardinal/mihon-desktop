@@ -35,8 +35,14 @@ class DesktopSourceSessionPlatformAdapter(
     private val logoutContracts: DesktopSourceLogoutContracts = DesktopSourceLogoutContracts(),
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
+    private val observedKeys = contracts.observedKeysByScope()
     override val supportsHotApply: Boolean = true
     private val logout = DesktopSourceLogoutCoordinator(cookieJar, clock)
+
+    override fun localCookieChanges(authorizationVersion: () -> String) =
+        cookieJar.localChanges.revisions(observedKeys, authorizationVersion)
+
+    override fun localCookieCatalogVersion(): String = registrationRevision()
 
     fun logoutContract(candidate: SourceSessionExchangeCandidate): DesktopSourceLogoutContract? =
         authorized(candidate)?.let(logoutContracts::find)

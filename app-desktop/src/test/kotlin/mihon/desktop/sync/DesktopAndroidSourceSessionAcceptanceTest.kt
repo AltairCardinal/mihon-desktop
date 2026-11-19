@@ -3,9 +3,12 @@ package mihon.desktop.sync
 import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.source.online.HttpSource
 import fixtures.sourcesession.signedCookieFixture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import mihon.data.sync.crypto.SyncAeadEngineFactory
@@ -55,6 +58,8 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Opt-in Windows peer. The isolated Android runner drives the other peer against these same servers. */
 @Isolated
@@ -67,6 +72,8 @@ class DesktopAndroidSourceSessionAcceptanceTest {
         val exchange = System.getProperty("mihon.b3.exchangeDir")?.let(::File)
         assumeTrue(exchange?.isDirectory == true, "Requires the isolated B3 two-peer runner")
         val exchangeDir = requireNotNull(exchange)
+        val dirtyPublish = System.getenv("MIHON_H2_DIRTY_PUBLISH") == "true"
+        val dirtySnapshotFailure = System.getenv("MIHON_H2_DIRTY_SNAPSHOT_FAILURE") == "true"
         val (jar, signer) = signedCookieFixture(tempDir)
         val contract = SourceSessionCookieContract(
             "b3-loopback-sid",
@@ -139,6 +146,8 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                         runtime.preferences,
                         resumeIfNeeded = runtime::resumeIfNeeded,
                         scheduledRecoveryDelayMillis = runtime::scheduledRecoveryDelayMillis,
+                        observeLocalSourceChanges = runtime::observeLocalSourceChanges,
+                        sourceSessionWake = runtime.sourceSessionWake,
                     )
                     try {
                         openProtectedSpace(runtime, fixture)
@@ -151,10 +160,6 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                                 delay(25)
                             }
                         }
-                        assertEquals(204, get(source, site, "/local/preferences").first)
-                        assertEquals(401 to "signed-out|dark", get(source, site, "/protected"))
-                        assertEquals(204, get(source, site, "/login/alice").first)
-                        assertEquals(200 to "alice|dark", get(source, site, "/protected"))
                         val manga = Injekt.get<MangaRepository>()
                         val initial = Manga.create().copy(
                             source = SOURCE_ID,
@@ -164,19 +169,70 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                         val book = manga.insertNetworkManga(listOf(initial)).single()
                         manga.update(MangaUpdate(book.id, favorite = true, syncContext = SyncMutationContext.User))
                         scheduler.start()
-                        fixture.git.nextCreateBlobResponse = MockResponse(code = 500)
-                        val sync = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
-                        assertEquals(SyncRunStatus.SUCCESS, sync.status, sync.toString())
-                        withTimeout(10_000) {
-                            runtime.coordinator.activity.first { activity ->
-                                activity.completedTrigger == SyncTrigger.RECOVERY &&
-                                    activity.result?.status == SyncRunStatus.SUCCESS
-                            }
-                        }
-
                         fun authPathWrites() = fixture.git.pathWrites.entries
                             .filter { it.key.startsWith(".mihon-sync/auth-v1/") }
                             .sumOf { it.value.size }
+
+                        val beforeUnmanagedWrite = fixture.gitRequests.size
+                        assertEquals(204, get(source, site, "/local/preferences").first)
+                        assertEquals(401 to "signed-out|dark", get(source, site, "/protected"))
+                        if (dirtyPublish) {
+                            delay(1_500)
+                            assertEquals(beforeUnmanagedWrite, fixture.gitRequests.size)
+                        }
+                        if (dirtySnapshotFailure) fixture.git.nextReadFailure = MockResponse(code = 500)
+                        assertEquals(204, get(source, site, "/login/alice").first)
+                        assertEquals(200 to "alice|dark", get(source, site, "/protected"))
+                        if (dirtyPublish) {
+                            repeat(3) { assertEquals(204, get(source, site, "/login/alice").first) }
+                            val published = withTimeoutOrNull(if (dirtySnapshotFailure) 25_000 else 8_000) {
+                                while (authPathWrites() == 0) delay(50)
+                                true
+                            }
+                            assertTrue(published == true, "A changed managed cookie did not schedule its own exchange")
+                            withTimeout(5_000) { runtime.coordinator.activity.first { !it.running } }
+                            delay(1_500)
+                            assertEquals(2, authPathWrites(), "One index and one session record for the whole burst")
+                            if (System.getenv("MIHON_H2_DIRTY_WINDOWS_ONLY") == "true") {
+                                if (System.getenv("MIHON_H2_DIRTY_AUTH_EPOCH") == "true") {
+                                    val entered = CountDownLatch(1)
+                                    val release = CountDownLatch(1)
+                                    fixture.git.nextRefReadBarrier = entered to release
+                                    val inFlight = async { runtime.coordinator.synchronize(SyncTrigger.MANUAL) }
+                                    try {
+                                        assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
+                                        assertEquals(204, get(source, site, "/login/bob").first)
+                                        runtime.preferences.sourceSessions.setGlobal(false)
+                                        runtime.preferences.sourceSessions.setGlobal(true)
+                                    } finally {
+                                        release.countDown()
+                                    }
+                                    assertEquals(SyncRunStatus.SUCCESS, inFlight.await().status)
+                                    delay(1_500)
+                                    assertEquals(2, authPathWrites(), "An older event must not cross a new grant")
+                                    assertEquals(200 to "bob|dark", get(source, site, "/protected"))
+                                    return@runBlocking
+                                }
+                                val beforeDisabled = fixture.gitRequests.size
+                                assertEquals(204, get(source, site, "/login/bob").first)
+                                runtime.preferences.sourceSessions.setGlobal(false)
+                                delay(1_500)
+                                assertEquals(beforeDisabled, fixture.gitRequests.size)
+                                assertEquals(200 to "bob|dark", get(source, site, "/protected"))
+                                return@runBlocking
+                            }
+                        } else {
+                            fixture.git.nextCreateBlobResponse = MockResponse(code = 500)
+                            val sync = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+                            assertEquals(SyncRunStatus.SUCCESS, sync.status, sync.toString())
+                            withTimeout(10_000) {
+                                runtime.coordinator.activity.first { activity ->
+                                    activity.completedTrigger == SyncTrigger.RECOVERY &&
+                                        activity.result?.status == SyncRunStatus.SUCCESS
+                                }
+                            }
+                        }
+
                         fun remoteSession() = fixture.git.files(fixture.repository.branch).entries
                             .single { it.key.startsWith(".mihon-sync/auth-v1/scopes/") }
                             .let { AuthSessionCryptoCodec.decodeWireEnvelope(it.value) }

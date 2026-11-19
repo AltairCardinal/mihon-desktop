@@ -57,6 +57,7 @@ class DesktopCookieJar(
 
     private val cookieStore = ConcurrentHashMap<String, MutableMap<CookieIdentity, Cookie>>()
     private val mutationLock = Any()
+    val localChanges = LocalCookieChanges()
     private val incarnation = UUID.randomUUID().toString()
 
     private val cookieAttributes = mutableMapOf<CookieIdentity, CookieAttributes>()
@@ -1108,6 +1109,18 @@ class DesktopCookieJar(
             ) {
                 return@writeAccess null
             }
+            val unchanged = if (cacheReplay) {
+                emptyMap()
+            } else {
+                frozen.mapNotNull { cookie ->
+                    val key = CookieKey(cookie.name, cookie.domain, cookie.path)
+                    if (!localChanges.watches(key)) return@mapNotNull null
+                    val identity = CookieIdentity.from(cookie)
+                    val previous = cookieStore.values.firstNotNullOfOrNull { it[identity] }
+                    if (previous == null || !previous.hasSameSessionValue(cookie)) return@mapNotNull null
+                    cookieAttributes[identity]?.let { key to it }
+                }.toMap()
+            }
             if (frozen.isNotEmpty()) {
                 mutateCookies(CookieMutationOrigin.Http) { frozen.forEach { putCookie(url.host, it) } }
             }
@@ -1116,6 +1129,8 @@ class DesktopCookieJar(
                     CookieKey(cookie.name, cookie.domain, cookie.path) to
                         checkNotNull(mutationTokens[CookieIdentity.from(cookie)])
                 },
+                unchanged,
+                cacheReplay,
             )
         }
     }
@@ -1157,6 +1172,13 @@ class DesktopCookieJar(
                             cookieAttributes[identity] = attributes
                             mutationTokens[identity] = Any()
                         }
+                    }
+                    if (!receipt.cacheReplay) {
+                        val changedKeys = changes.mapNotNullTo(mutableSetOf()) { (identity, attributes) ->
+                            val key = CookieKey(identity.name, identity.domain, identity.path)
+                            key.takeUnless { receipt.unchangedValues[key] == attributes }
+                        }
+                        localChanges.record(changedKeys)
                     }
                 }
                 changes.size
@@ -1609,9 +1631,17 @@ internal data class CookieAttributes(
     val partitionKnowledge: CookiePartitionKnowledge,
 )
 
-internal class CookieObservationReceipt internal constructor(internal val entries: Map<CookieKey, Any>) {
+internal class CookieObservationReceipt internal constructor(
+    internal val entries: Map<CookieKey, Any>,
+    internal val unchangedValues: Map<CookieKey, CookieAttributes>,
+    internal val cacheReplay: Boolean,
+) {
     override fun toString(): String = "CookieObservationReceipt(<redacted>)"
 }
+
+private fun Cookie.hasSameSessionValue(other: Cookie): Boolean = value == other.value &&
+    hostOnly == other.hostOnly && secure == other.secure && httpOnly == other.httpOnly &&
+    persistent == other.persistent && expiresAt / 1_000L == other.expiresAt / 1_000L
 
 internal data class CookieRequestCookies(val cookies: List<Cookie>, val clearStamp: String) {
     override fun toString(): String = "CookieRequestCookies(<redacted>)"

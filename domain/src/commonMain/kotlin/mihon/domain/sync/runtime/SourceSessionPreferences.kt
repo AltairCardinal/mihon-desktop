@@ -45,6 +45,9 @@ class SourceSessionPreferences(private val store: PreferenceStore) {
     /** Shares the policy lock with opt-out writes through the final native commit. */
     fun <T> withCommittedPolicy(action: () -> T): T = synchronized(authority) { action() }
 
+    /** A lock-free marker for local writes that are observed before any policy lookup can suspend. */
+    fun localChangeVersion(): Long = authority.localChangeVersion
+
     private fun read(key: String): Flag = synchronized(authority) {
         if (authority.failure != null) throw SourceSessionPolicyStorageException()
         try {
@@ -94,6 +97,8 @@ class SourceSessionPreferences(private val store: PreferenceStore) {
             // Commit failure can leave a changed in-memory value. Never grant admission from it.
             authority.failure = if (key == GLOBAL_KEY) Failure.GLOBAL_WRITE else Failure.SOURCE_WRITE
             throw SourceSessionPolicyStorageException()
+        } finally {
+            authority.localChangeVersion++
         }
     }
 
@@ -114,7 +119,9 @@ class SourceSessionPreferences(private val store: PreferenceStore) {
             SOURCE_WRITE,
         }
 
-        class Authority(var failure: Failure? = null)
+        class Authority(var failure: Failure? = null) {
+            @Volatile var localChangeVersion = 0L
+        }
         val authorities = WeakHashMap<PreferenceStore, Authority>()
         val GLOBAL_KEY = Preference.appStateKey("sync_source_sessions")
         val REVISION = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

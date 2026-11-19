@@ -9,6 +9,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -26,6 +27,8 @@ class DesktopSyncScheduler(
     private val onStopped: suspend () -> Unit = {},
     private val resumeIfNeeded: suspend () -> Boolean = { false },
     private val scheduledRecoveryDelayMillis: suspend () -> Long? = { null },
+    private val observeLocalSourceChanges: suspend () -> Unit = {},
+    private val sourceSessionWake: StateFlow<Long>? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : DesktopRuntimeService {
     private var job: Job? = null
@@ -37,6 +40,27 @@ class DesktopSyncScheduler(
         val initialCompletion = coordinator.activity.value.completion
         job = scope.launch {
             coroutineScope {
+                launch { observeLocalSourceChanges() }
+                sourceSessionWake?.let { wake ->
+                    launch {
+                        var observed = 0L
+                        wake.collect { revision ->
+                            if (revision == observed) return@collect
+                            delay(750L)
+                            val delayMillis = scheduledRecoveryDelayMillis() ?: run {
+                                observed = wake.value
+                                return@collect
+                            }
+                            if (delayMillis > 0L) delay(delayMillis)
+                            observed = wake.value
+                            try {
+                                resumeIfNeeded()
+                            } catch (_: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                            }
+                        }
+                    }
+                }
                 launch {
                     var observedCompletion = initialCompletion
                     coordinator.activity.collect { activity ->
