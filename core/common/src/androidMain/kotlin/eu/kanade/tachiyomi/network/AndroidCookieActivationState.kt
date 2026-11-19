@@ -31,17 +31,21 @@ internal data class AndroidCookieActivationState(
         val generation: Long,
         val keys: Set<CookieKey>,
         val cleared: Boolean = false,
+        val profile: Profile? = null,
     )
 
     data class Restored(
         val recorded: String,
         val state: AndroidCookieActivationState,
         val managers: Map<String, CookieManager?>,
+        val namedManagers: Map<Profile, CookieManager?>,
     )
 
     companion object {
         private const val MAX_BYTES = 32 * 1024
         private const val MAX_ROUTES = 8
+        private const val MAX_RETIRED_NAMED = 8
+        private const val MAX_RETIRED_NAMED_PER_HOST = 2
         private val profileName = Regex("mihon-auth-[0-9a-f]{32}")
 
         suspend fun restore(journal: AndroidCookieJournal): Restored? {
@@ -49,27 +53,40 @@ internal data class AndroidCookieActivationState(
             require(raw.encodeToByteArray().size <= MAX_BYTES)
             val state = Json.decodeFromString<AndroidCookieActivationState>(raw)
             require(state.version == 2 && state.activeRoutes.size <= MAX_ROUTES)
-            require(state.activeRoutes.values.map { it.profile.name }.distinct().size == state.activeRoutes.size)
             state.activeRoutes.forEach { (host, route) ->
                 require(SourceSessionMerge.canonicalCookieDomain(host) == host && ':' !in host)
-                require(route.generation > 0 && profileName.matches(route.profile.name))
-                require(route.profile.providerPackage.isNotBlank() && route.profile.providerVersionCode > 0)
+                require(route.generation > 0 && validProfile(route.profile))
             }
-            require(state.pendingRetirements.map { it.host }.distinct().size == state.pendingRetirements.size)
+            val retiredNamed = state.pendingRetirements.filter { it.profile != null }
+            require(retiredNamed.size <= MAX_RETIRED_NAMED)
+            require(retiredNamed.groupingBy { it.host }.eachCount().values.all { it <= MAX_RETIRED_NAMED_PER_HOST })
+            val allProfiles = state.activeRoutes.values.map { it.profile } + retiredNamed.mapNotNull { it.profile }
+            require(allProfiles.map { it.name }.distinct().size == allProfiles.size)
+            val retiredGenerations = state.pendingRetirements.map { it.host to it.generation }
+            require(retiredGenerations.distinct().size == retiredGenerations.size)
             state.pendingRetirements.forEach { item ->
-                require(item.host in state.activeRoutes && item.generation == 0L && item.keys.size in 1..16)
+                val active = requireNotNull(state.activeRoutes[item.host])
+                require(item.generation in 0L until active.generation && item.keys.size in 1..16)
+                require((item.profile == null) == (item.generation == 0L))
+                require(item.profile == null || validProfile(item.profile))
                 require(item.keys.all { it.canonicalDomain == item.host && it.partitionKey == null })
             }
-            val managers = when {
-                state.activeRoutes.isEmpty() -> emptyMap()
-                !WebViewUtil.storageAccessible || Build.VERSION.SDK_INT < Build.VERSION_CODES.O ->
-                    state.activeRoutes.mapValues { null }
-                else -> withContext(Dispatchers.Main.immediate) { restoreNative(state.activeRoutes) }
+            val references = state.activeRoutes.entries.associate { (host, route) -> route.profile to host } +
+                retiredNamed.filterNot { it.cleared }.associate { requireNotNull(it.profile) to it.host }
+            val named = if (references.isEmpty() ||
+                !WebViewUtil.storageAccessible || Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+            ) {
+                emptyMap()
+            } else {
+                withContext(Dispatchers.Main.immediate) { restoreNative(references) }
             }
-            return Restored(raw, state, managers)
+            return Restored(raw, state, state.activeRoutes.mapValues { (_, route) -> named[route.profile] }, named)
         }
 
-        private fun restoreNative(routes: Map<String, Route>): Map<String, CookieManager?> {
+        private fun validProfile(profile: Profile): Boolean = profileName.matches(profile.name) &&
+            profile.providerPackage.isNotBlank() && profile.providerVersionCode > 0
+
+        private fun restoreNative(references: Map<Profile, String>): Map<Profile, CookieManager?> {
             val provider = runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
             val providerVersion = provider?.let(PackageInfoCompat::getLongVersionCode)
             val store = runCatching {
@@ -77,8 +94,7 @@ internal data class AndroidCookieActivationState(
                 ProfileStore.getInstance()
             }.getOrNull()
             val names = runCatching { store?.allProfileNames?.toSet() }.getOrNull()
-            return routes.mapValues { (host, route) ->
-                val reference = route.profile
+            return references.mapValues { (reference, host) ->
                 if (provider == null || store == null || names == null || reference.name !in names ||
                     reference.providerPackage != provider.packageName ||
                     reference.providerVersionCode != providerVersion

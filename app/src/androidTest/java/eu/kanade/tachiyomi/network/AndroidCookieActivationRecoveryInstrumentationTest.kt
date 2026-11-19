@@ -16,6 +16,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -149,14 +150,43 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         persistRoute(retireDefault = true)
     }
 
-    private suspend fun seedKnownNamedProfile(authenticated: Boolean = true) = withContext(Dispatchers.Main.immediate) {
+    @Test
+    fun seedTwoKnownNamedProfilesAndPendingRetirement() = runBlocking<Unit> {
+        seedDefault()
+        seedKnownNamedProfile()
+        seedNativeProfile(
+            RETIRING_PROFILE,
+            listOf(
+                "$SID=retiring-session; Path=/; HttpOnly",
+                "$SID=retiring-neighbour; Path=/local",
+                "$THEME=old; Path=/",
+            ),
+        )
+        persistRoute(retiringProfile = RETIRING_PROFILE)
+    }
+
+    @Test
+    fun seedKnownNamedWithUnavailableRetiringProfile() = runBlocking<Unit> {
+        seedDefault()
+        seedKnownNamedProfile()
+        persistRoute(retiringProfile = RETIRING_PROFILE)
+    }
+
+    private suspend fun seedKnownNamedProfile(authenticated: Boolean = true) = seedNativeProfile(
+        PROFILE_NAME,
+        listOfNotNull("$SID=named-session; Path=/; HttpOnly".takeIf { authenticated }, "$THEME=dark; Path=/"),
+    )
+
+    private suspend fun seedNativeProfile(
+        name: String,
+        cookies: List<String>,
+    ) = withContext(Dispatchers.Main.immediate) {
         assertTrue(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
-        val manager = ProfileStore.getInstance().getOrCreateProfile(PROFILE_NAME).cookieManager
-        val cookies = listOfNotNull("$SID=named-session; HttpOnly".takeIf { authenticated }, "$THEME=dark")
+        val manager = ProfileStore.getInstance().getOrCreateProfile(name).cookieManager
         for (line in cookies) {
             val accepted = withTimeout(5_000) {
                 suspendCancellableCoroutine { continuation ->
-                    manager.setCookie("https://$HOST/", "$line; Path=/; Max-Age=3600; SameSite=Lax") {
+                    manager.setCookie("https://$HOST/", "$line; Max-Age=3600; SameSite=Lax") {
                         continuation.resume(it)
                     }
                 }
@@ -166,15 +196,28 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         manager.flush()
     }
 
-    private suspend fun persistRoute(providerVersionOffset: Long = 0, retireDefault: Boolean = false) {
+    private suspend fun persistRoute(
+        providerVersionOffset: Long = 0,
+        retireDefault: Boolean = false,
+        retiringProfile: String? = null,
+    ) {
         val provider = requireNotNull(WebView.getCurrentWebViewPackage())
-        val retirements = if (retireDefault) {
+        fun profile(name: String, versionOffset: Long = 0) = """
+            {
+              "name":"$name",
+              "providerPackage":"${provider.packageName}",
+              "providerVersionCode":${provider.longVersionCode + versionOffset}
+            }
+        """.trimIndent()
+        val previousGeneration = if (retiringProfile == null) 0 else 1
+        val previousProfile = retiringProfile?.let { ",\"profile\":${profile(it)}" }.orEmpty()
+        val retirements = if (retireDefault || retiringProfile != null) {
             """
             [{
               "host":"$HOST",
-              "generation":0,
+              "generation":$previousGeneration,
               "keys":[{"name":"$SID","canonicalDomain":"$HOST","path":"/"}],
-              "cleared":false
+              "cleared":false$previousProfile
             }]
             """.trimIndent()
         } else {
@@ -185,12 +228,8 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
               "version":2,
               "activeRoutes":{
                 "$HOST":{
-                  "generation":1,
-                  "profile":{
-                    "name":"$PROFILE_NAME",
-                    "providerPackage":"${provider.packageName}",
-                    "providerVersionCode":${provider.longVersionCode + providerVersionOffset}
-                  }
+                  "generation":${previousGeneration + 1},
+                  "profile":${profile(PROFILE_NAME, providerVersionOffset)}
                 }
               },
               "pendingRetirements":$retirements
@@ -216,6 +255,47 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         assertTrue(preceding > 0)
         assertNotEquals(preceding, Process.myPid())
         checkRetiredDefaultAndActiveNamed()
+    }
+
+    @Test
+    fun applicationRetiresOnlyManagedCookieInPreviousNamedProfile() = runBlocking<Unit> {
+        assertNamedProfilePrecondition()
+        assertTrue("$THEME=old" in namedCookieHeader(RETIRING_PROFILE))
+        awaitRestart()
+        checkRetiredNamedAndResidualRecord()
+        assertTrue(receipts.edit().putInt("namedRetirementPID", Process.myPid()).commit())
+    }
+
+    @Test
+    fun confirmedNamedRetirementRemainsKnownAfterAnotherRestart() = runBlocking<Unit> {
+        awaitRestart()
+        val preceding = receipts.getInt("namedRetirementPID", -1)
+        assertTrue(preceding > 0)
+        assertNotEquals(preceding, Process.myPid())
+        checkRetiredNamedAndResidualRecord()
+    }
+
+    @Test
+    fun unavailableRetiredProfileRemainsPendingWithoutBeingCreated() = runBlocking<Unit> {
+        awaitRestart()
+        val unavailable = withContext(Dispatchers.Main.immediate) {
+            RETIRING_PROFILE !in ProfileStore.getInstance().allProfileNames
+        }
+        assertTrue(unavailable)
+        assertFalse(retirementConfirmed())
+        assertRetiringProfileRecord()
+        assertNamedRouteHttp()
+    }
+
+    private suspend fun checkRetiredNamedAndResidualRecord() {
+        val old = namedCookieHeader(RETIRING_PROFILE, "/local/check").split(';').map(String::trim)
+        assertTrue("$THEME=old" in old)
+        assertTrue("$SID=retiring-neighbour" in old)
+        assertFalse("$SID=retiring-session" in old)
+        assertTrue("$SID=default-session" in defaultLocalCookies())
+        assertTrue(retirementConfirmed())
+        assertRetiringProfileRecord()
+        assertNamedRouteHttp()
     }
 
     @Test
@@ -245,6 +325,10 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         assertTrue("Expected to preserve the unrelated site preference", "$THEME=dark" in remaining)
         assertFalse("Expected the old managed root SID to be absent", "$SID=default-session" in remaining)
         assertTrue("Expected the exact deletion to be confirmed in durable metadata", retirementConfirmed())
+        assertNamedRouteHttp()
+    }
+
+    private suspend fun assertNamedRouteHttp() {
         server().use { server ->
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             assertEquals(200 to "named|dark", request(server, "/protected"))
@@ -255,10 +339,18 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         CookieManager.getInstance().getCookie("https://$HOST/local/check").orEmpty().split(';').map(String::trim)
     }
 
-    private suspend fun retirementConfirmed(): Boolean {
+    private suspend fun recordedRetirement(): JsonObject {
         val state = requireNotNull(Injekt.get<SyncSecureStore>().read(ACTIVATION_KEY))
         val items = requireNotNull(Json.parseToJsonElement(state).jsonObject["pendingRetirements"]).jsonArray
-        return items.single().jsonObject["cleared"]?.jsonPrimitive?.booleanOrNull ?: false
+        return items.single().jsonObject
+    }
+
+    private suspend fun retirementConfirmed(): Boolean =
+        recordedRetirement()["cleared"]?.jsonPrimitive?.booleanOrNull ?: false
+
+    private suspend fun assertRetiringProfileRecord() {
+        val name = recordedRetirement()["profile"]?.jsonObject?.get("name")?.jsonPrimitive?.content
+        assertEquals(RETIRING_PROFILE, name)
     }
 
     @Test
@@ -284,14 +376,15 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         assertTrue("The named store must contain the staged SID", "$SID=named-session" in namedCookieHeader())
     }
 
-    private suspend fun namedCookieHeader(): String = withContext(Dispatchers.Main.immediate) {
-        val store = ProfileStore.getInstance()
-        assertTrue(
-            "The named test profile must be registered across processes",
-            PROFILE_NAME in store.allProfileNames,
-        )
-        requireNotNull(store.getProfile(PROFILE_NAME)).cookieManager.getCookie("https://$HOST/").orEmpty()
-    }
+    private suspend fun namedCookieHeader(name: String = PROFILE_NAME, path: String = "/"): String =
+        withContext(Dispatchers.Main.immediate) {
+            val store = ProfileStore.getInstance()
+            assertTrue(
+                "The named test profile must be registered across processes",
+                name in store.allProfileNames,
+            )
+            requireNotNull(store.getProfile(name)).cookieManager.getCookie("https://$HOST$path").orEmpty()
+        }
 
     @Test
     fun applicationDoesNotReuseDefaultCookieForMissingNamedRoute() = runBlocking<Unit> {
@@ -425,6 +518,7 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         const val RECEIPTS = "h1-cookie-activation-instrumentation"
         const val ACTIVATION_KEY = "source-session.android.activation.v2"
         const val PROFILE_NAME = "mihon-auth-00112233445566778899aabbccddeeff"
+        const val RETIRING_PROFILE = "mihon-auth-ffeeddccbbaa99887766554433221100"
         const val HOST = "127.0.0.1"
         const val SID = "h1_activation_sid"
         const val THEME = "h1_activation_theme"
@@ -440,6 +534,8 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
             "retire-default",
             "retire-unavailable",
             "retire-missing-material",
+            "retire-named",
+            "retire-named-unavailable",
         )
     }
 }

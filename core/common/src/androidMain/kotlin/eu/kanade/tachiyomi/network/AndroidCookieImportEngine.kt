@@ -44,7 +44,7 @@ internal class AndroidCookieImportEngine(
                     activationRead = true
                 }
                 if (journal.read() == null) {
-                    if (routes != null && !retireDefaultGroups(checkNotNull(activationJournal), routes)) {
+                    if (routes != null && !retireGroups(checkNotNull(activationJournal), routes)) {
                         gate.repair()
                         return@launch
                     }
@@ -59,7 +59,7 @@ internal class AndroidCookieImportEngine(
         }
     }
 
-    private suspend fun retireDefaultGroups(
+    private suspend fun retireGroups(
         journal: AndroidCookieJournal,
         routes: AndroidCookieActivationState.Restored,
     ): Boolean {
@@ -70,7 +70,12 @@ internal class AndroidCookieImportEngine(
                 val active = routes.managers[retirement.host] ?: continue
                 if (retirement.cleared) continue
                 val cleared = try {
-                    retireDefaultGroup(retirement, active)
+                    val old = if (retirement.profile == null) {
+                        CookieManager.getInstance()
+                    } else {
+                        routes.namedManagers[retirement.profile]
+                    }
+                    old != null && old !== active && retireGroup(retirement, active, old)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -85,18 +90,19 @@ internal class AndroidCookieImportEngine(
         )
     }
 
-    private suspend fun retireDefaultGroup(
+    private suspend fun retireGroup(
         retirement: AndroidCookieActivationState.Retirement,
         active: CookieManager,
+        previous: CookieManager,
     ): Boolean {
-        val scope = CookieScope("retire-default:${retirement.host}", setOf(retirement.host))
+        val scope = CookieScope("retire:${retirement.host}", setOf(retirement.host))
         val keys = retirement.keys
         if (!supported(scope, keys, emptyList(), expired = true)) return false
         val live = read(keys, active) ?: return false
         if (live.mapTo(mutableSetOf()) { it.key } != keys || !supported(scope, keys, live)) return false
-        val old = read(keys) ?: return false
+        val old = read(keys, previous) ?: return false
         if (!supported(scope, keys, old, expired = true)) return false
-        return old.isEmpty() || write(keys, emptyList())
+        return old.isEmpty() || write(keys, emptyList(), previous)
     }
 
     suspend fun apply(
@@ -292,8 +298,13 @@ internal class AndroidCookieImportEngine(
         return found.values.toList()
     }
 
-    private suspend fun write(keys: Set<CookieKey>, target: List<SessionCookie>): Boolean {
+    private suspend fun write(
+        keys: Set<CookieKey>,
+        target: List<SessionCookie>,
+        backend: CookieManager? = null,
+    ): Boolean {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
+        val manager = backend ?: CookieManager.getInstance()
         val desired = target.filter { checkNotNull(it.expiresAt) > System.currentTimeMillis() }.associateBy { it.key }
         for (key in keys) {
             val cookie = desired[key]
@@ -307,7 +318,7 @@ internal class AndroidCookieImportEngine(
                         }
                         gate.nativeStart()
                         try {
-                            CookieManager.getInstance().setCookie(url(key).toString(), line) {
+                            manager.setCookie(url(key).toString(), line) {
                                 gate.nativeEnd()
                                 if (continuation.isActive) continuation.resume(it)
                             }
@@ -321,8 +332,8 @@ internal class AndroidCookieImportEngine(
             if (!accepted) return false
         }
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
-        CookieManager.getInstance().flush()
-        return read(keys)?.associateBy { it.key } == desired
+        manager.flush()
+        return read(keys, manager)?.associateBy { it.key } == desired
     }
 
     private fun serialize(cookie: SessionCookie): String = buildString {

@@ -64,6 +64,10 @@ H1 启动接线阶段证据（2026-11-20）：[真实 Application 冷进程测�
 
 H1 默认仓退役证据（2026-11-20）：`h1-activation-retire-default-red` 确认新进程可非创建读到原生命名仓，随后实际应用因待退役项进入 `RepairRequired`。修复后 `h1-retire-default-green-apks` 定向格式和两份 APK 构建通过。`h1-activation-retire-default-green` 三进程证实旧默认仓仅清指定根路径 SID，主题及同名 `/local` Cookie 保留，命名仓受保护 HTTP 为 200，第三进程仍读到确认和原生缺席。`h1-activation-retire-unavailable` 与 `h1-activation-retire-missing-material` 各通过两进程，分别保留后端缺失及命名仓缺少受管组时的旧 SID 和待办。`h1-activation-retire-legacy-v1` 在准备检查点收到预期的宿主中断，后续进程通过原有 v1 恢复、待办清除及实际 HTTP 验证。四次运行均核对安装摘要与签名并清理模拟器。
 
+H1 旧命名仓退役证据（2026-11-20）：`h1-activation-retire-named-red` 在两个原生命名仓均通过非创建前置检查后，复现应用因新退役记录进入 `RepairRequired`。定向格式和 APK 构建 `h1-retire-named-green-apks2` 通过。`h1-activation-retire-named-green` 三进程证实只清旧命名仓的受管根路径 SID，旧仓主题、同名 `/local` 值和默认仓保留，当前命名仓持续返回 200。第三进程仍可非创建打开旧物理仓，读取相邻 Cookie 及持久退役确认。`h1-activation-retire-named-unavailable` 两进程证实旧名缺失时保留原待办及旧身份，当前命名仓 HTTP 仍为 200。当前容量计入已确认的残余命名记录，热切换耗尽与回退留待生产写入路径验证。
+
+同一对签名 APK 在 `h1-activation-retire-default-regression` 中重新通过默认仓退役三进程。旧命名、旧名缺失、旧默认三组均核对安装摘要及设备退出。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。
