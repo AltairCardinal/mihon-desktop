@@ -179,6 +179,10 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 
 `f-windows-baseline-native`、`f-windows-candidate-resource-isolated` 各通过一项单独资源对照。候选的 `f-windows-candidate-focused` 通过定向格式和 16 项测试，覆盖原生文档/XHR/资源请求、UA、跨 origin 重定向头部隔离、HTTP 代理及 HTTPS CONNECT、有效恢复请求只重试一次、切换图源/查询及离开时保留提交结果、普通网页归还无重试，以及不打开图源网页的实际阅读会话和中性 IME 测试夹具。混合测试中的 WebView2 已受其他测试预热，因此上表只采用候选的单独资源对照。
 
+两份 preview 的实际 EXE 分别用全新隔离 profile 启动带主窗口的 Test Mode。由既有历史夹具经生产导航打开四页作品，两份均完成真实页面和图片请求，Reader 分别在 264 ms 和 251 ms 报告 Loaded，随后正常关闭。期间在本次包装器进程树的 10／11 次采样中均未看到 WebView2，也未生成 WebView2 profile，关停后核对本次进程均退出。计时只对应本地数据进入 Loaded，未测实际像素首帧。
+
+`f-windows-visible-ime` 使用本轮候选源码、实际 Compose／WebView2 窗口和只读诊断桥。窗口身份匹配，点击后可见输入焦点，系统键事件在 DOM 记录 `compositionstart=1`、`compositionupdate=2`、`compositionend=1`。本轮可见字段最终为拉丁字母，尚未观察到中文候选确认及上屏。通过本次夹具的独立回环关闭入口正常释放窗口，协调器 exit 0，本次 JVM 和监听端口均退出。
+
 | 平台 | 已验证路径 | 站点及剩余验收 |
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
