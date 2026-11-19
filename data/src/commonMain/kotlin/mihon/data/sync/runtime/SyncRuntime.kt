@@ -712,6 +712,35 @@ class SyncRuntime(
     suspend fun resumeIfNeeded(): Boolean {
         val connection = connection() ?: return false
         if (recoveryBlocked(connection)) return false
+        recoverPersistedSourceSessions(connection)
+        if (runStore.active(connection.spaceId, connection.generation) == null) {
+            completePendingSetupIfSettled()
+        }
+        val run = runStore.active(connection.spaceId, connection.generation) ?: return false
+        if (recoverLocalOrphanDecisions(connection, run)) return true
+        if (settleLocalReceipts(connection.spaceId, connection.generation)) return true
+        if (!isResumable(run)) return false
+        if (maxOf(run.nextRetryAt, scheduledAccountHttpNotBefore(connection)) > clock()) return true
+        if (!coordinator.activity.value.running && run.state in setOf(
+                SyncRunState.RUNNING,
+                SyncRunState.WAITING_NETWORK,
+                SyncRunState.WAITING_RETRY,
+            )
+        ) {
+            runStore.releaseForRecovery(run.runId)
+        }
+        coordinator.synchronize(SyncTrigger.RECOVERY)
+        return true
+    }
+
+    /** Retry only already persisted source sessions after the platform source catalog becomes ready. */
+    suspend fun recoverPersistedSourceSessions() {
+        val connection = connection() ?: return
+        if (recoveryBlocked(connection)) return
+        recoverPersistedSourceSessions(connection)
+    }
+
+    private suspend fun recoverPersistedSourceSessions(connection: SyncConnection) {
         if (connection.enabled && !connection.unsupportedFormat) {
             val stored = onboarding.storage.connection(connection.spaceId, connection.generation)
             val actor = handler.await {
@@ -735,24 +764,6 @@ class SyncRuntime(
                 }
             }
         }
-        if (runStore.active(connection.spaceId, connection.generation) == null) {
-            completePendingSetupIfSettled()
-        }
-        val run = runStore.active(connection.spaceId, connection.generation) ?: return false
-        if (recoverLocalOrphanDecisions(connection, run)) return true
-        if (settleLocalReceipts(connection.spaceId, connection.generation)) return true
-        if (!isResumable(run)) return false
-        if (maxOf(run.nextRetryAt, scheduledAccountHttpNotBefore(connection)) > clock()) return true
-        if (!coordinator.activity.value.running && run.state in setOf(
-                SyncRunState.RUNNING,
-                SyncRunState.WAITING_NETWORK,
-                SyncRunState.WAITING_RETRY,
-            )
-        ) {
-            runStore.releaseForRecovery(run.runId)
-        }
-        coordinator.synchronize(SyncTrigger.RECOVERY)
-        return true
     }
 
     /** A local choice can complete an accepted receipt without loading connection secrets or contacting the server. */

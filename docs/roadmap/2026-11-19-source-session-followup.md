@@ -23,7 +23,9 @@ A3 证据（2026-11-19）：`a3-git-final-formatfix` 通过 SQLite 8 项、HTTP 
 
 B1 证据（2026-11-19）：真实 Compose 选择关闭并注入持久写失败，`b1-create-policy-red-compilefix` 复现旧实现继续进入创建。修复后 `b1-create-policy-green` 通过 5 项 Compose、9 项持久偏好、11 项运行时定向用例与 ktlint。创建前先提交偏好，失败保留仓库和草稿并显示可重试反馈；重建运行时后依然未连接，复用原仓库只写入一次空间引导记录。首次同步及再次重建运行时后的启动同步均未进入会话 I/O，持续读回关闭。默认开启、取消草稿及普通书架同步通过。
 
-B2 阶段证据（2026-11-19）：固定再漫画 1.6.2 在 API 36 ART 经真实安装、原设置回调、HTTPS 登录和保护请求验证账号代次。未注册观察器、坏偏好阻断 HTTP、安装证明失效仍返回旧认证、401 保留旧认证均实际复现。最终 `b2-plugin-art-final` 通过，覆盖公开 200 不授认证、编辑和重进、错误凭据、成功重登、旧实例失效、正式卸载。共享冷恢复 `b2-disable-inflight-green` 复验 28 项，`b2-cold-regression2` 保留未受最后策略复核改动影响的 Store 8 项。Android 分进程的正常、停用、较新本机账号各通过两阶段，证据为 `b2-cold-art-normal`、`b2-cold-art-disabled`、`b2-cold-art-newer-final`。生产前台调度消费合成受信源的持久待应用项，实际 HTTP 观察到 Alice 恢复、选关保留 401 与待重启记录，以及本机 Bob 落盘并保留、Alice 显示冲突。APK 构建、定向 JVM 和格式检查见 `b2-final-art-apks`、`b2-final-fixture-recheck-apk` 与 `b2-plugin-lifecycle-green-apks`。扩展注册晚于首次启动调度和已验证站内退出仍在 B2 内继续。
+B2 阶段证据（2026-11-19）：固定再漫画 1.6.2 在 API 36 ART 经真实安装、原设置回调、HTTPS 登录和保护请求验证账号代次。未注册观察器、坏偏好阻断 HTTP、安装证明失效仍返回旧认证、401 保留旧认证均实际复现。最终 `b2-plugin-art-final` 通过，覆盖公开 200 不授认证、编辑和重进、错误凭据、成功重登、旧实例失效、正式卸载。共享冷恢复 `b2-disable-inflight-green` 复验 28 项，`b2-cold-regression2` 保留未受最后策略复核改动影响的 Store 8 项。Android 分进程的正常、停用、较新本机账号各通过两阶段，证据为 `b2-cold-art-normal`、`b2-cold-art-disabled`、`b2-cold-art-newer-final`。生产前台调度消费合成受信源的持久待应用项，实际 HTTP 观察到 Alice 恢复、选关保留 401 与待重启记录，以及本机 Bob 落盘并保留、Alice 显示冲突。APK 构建、定向 JVM 和格式检查见 `b2-final-art-apks`、`b2-final-fixture-recheck-apk` 与 `b2-plugin-lifecycle-green-apks`。
+
+B2 启动补验复现了首次调度看到空目录、图源随后注册却一直留存待应用记录的情况（`b2-delayed-art-red-stable`）。修复后 `b2-readiness-no-hook-apks` 的定向格式和构建通过。同一宿主和测试 APK 在两次独立隔离运行均通过准备进程与恢复进程（`b2-delayed-art-no-hook-one`、`b2-delayed-art-no-hook-two`）。首次目录就绪自动恢复原生 SID，实际 HTTP 从 401 到 Alice，普通同步完成计数保持原值。已验证站内退出仍在 B2 内继续。
 
 ## 第二阶段 · Android 日常使用
 

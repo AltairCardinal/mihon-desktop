@@ -8,19 +8,29 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.domain.sync.runtime.SyncPreferences
 import mihon.domain.sync.runtime.SyncTrigger
+import tachiyomi.domain.source.service.SourceManager
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.util.concurrent.TimeUnit
 
-class AndroidSyncScheduler(private val context: Context, private val runtime: SyncRuntime) {
+class AndroidSyncScheduler(
+    private val context: Context,
+    private val runtime: SyncRuntime,
+    private val sourceReadiness: () -> StateFlow<Boolean> = { Injekt.get<SourceManager>().isInitialized },
+) {
     private var running: Job? = null
     private var foregroundRecovery: Job? = null
 
@@ -28,6 +38,16 @@ class AndroidSyncScheduler(private val context: Context, private val runtime: Sy
     fun start(scope: CoroutineScope): Job {
         running?.takeIf { it.isActive }?.let { return it }
         return scope.launch(Dispatchers.IO) {
+            launch {
+                try {
+                    sourceReadiness().first { it }
+                    runtime.recoverPersistedSourceSessions()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Keep ordinary scheduling independent; later resume can retry the local inbox.
+                }
+            }
             launch {
                 var observedCompletion = runtime.coordinator.activity.value.completion
                 runtime.coordinator.activity
