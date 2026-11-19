@@ -139,6 +139,8 @@ S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核�
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
 - CCC 插件从 `https://www.creative-comic.tw` 读取 localStorage 的 `accessToken`，同时缓存令牌及其派生的页面解密参数。匿名访问 API 的 `/member` 返回 HTTP 401。网页用该接口的 `data.id` 识别账号，401 时会尝试使用自身 refresh 材料。验收应核对新令牌导入后的插件缓存失效、相邻键保留以及旧刷新材料是否能覆盖新账号。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/creativecomic/src/eu/kanade/tachiyomi/extension/zh/creativecomic/Creativecomic.kt) [公开网页脚本](https://www.creative-comic.tw/js/app.3733dbea.js)
 
+S3 固定产物补查（2026-11-20）：官方发布资产 ID `723272881`、同版本 `b035310-0` 至 `b035310-2` 的对应下载路径均返回 404。固定发布索引指向的提交仅包含索引、图标和元数据。公开归档索引对精确下载 URL 及资产 API URL 均未返回快照。补齐实物后需按已记录的 APK SHA-256 核验字节及签名，再进行真实账号验证。[固定发布索引](https://raw.githubusercontent.com/keiyoushi/extensions/518bda2a9f996531aa4be8c9d63b1526bebd5083/release-assets.json)
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。
@@ -146,5 +148,41 @@ S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格�
 ## 收口
 
 - [ ] **F · 用户体验与资源测量（2.5–4 h；09）**。用相同架构、JRE 与构建条件比较基线和功能候选。记录压缩/解包体积、独立 runtime 与缓存、未开网页的阅读、首开/再开时间、打开及关闭稳定期内存/句柄、10 次开关趋势。Windows 实体 IME、图源请求头/UA/代理、取消/失效请求只重试有效原请求、各平台用户链按原设计补尚缺证据。交付可追溯的 preview 与逐平台支持表，列明哪些站点由固定插件/本地站点验证、哪些实际站点已体验。
+
+### F · Windows preview 对照
+
+两份独立快照来自本路线图起点 `24ab8fc4e8795b838a2bdc6b3a52bd778230d9d7` 和功能候选 `6c671592668d548e717627738103a4cc9d583f90`。基线已包含 WebView2，此处测量本路线图增量。两份使用同机、x64、Temurin 21.0.11、固定 WebView2 SDK 1.0.3537.50 和同一 `preview` 入口。构建均因 Windows 启动命令过长跳过 CDS，均通过本轮真实打包运行时的版本及固定签名扩展安装检查。ZIP 为逐文件使用相同 Deflate 级别 6 压缩解包目录后的比较值，已检查 CRC。两份解包目录的完整树摘要均复算并匹配各自的 `preview-manifest.json`。
+
+| 字节 | 基线 `20261119T225412Z-1fe506fe` | 候选 `20261119T225509Z-55fee6e6` | 增量 |
+|---|---:|---:|---:|
+| ZIP 对照 | 198,730,350 | 199,047,202 | 316,852 |
+| 解包目录 | 278,013,465 | 278,360,221 | 346,756 |
+| 随包 JRE | 83,034,653 | 83,034,653 | 0 |
+| 随包原生桥接 DLL | 323,072 | 323,072 | 0 |
+
+WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本目录为 920,683,993 字节。解包目录 SHA-256 基线为 `ba37d4cd1db4a5a4bf9f706d8030ceb57b5e50c1c3d0aa6a1b9b45282a943524`，候选为 `632d719af604550d56da96ea1a6aa20a689307629ba4ed6de9075e17c408d8f4`。
+
+两份快照以相同的 `WindowsSourceBrowserResourceNativeTest` 单独启动测试 JVM 和空 profile。本地静态页成功导航后等 250 ms 采样 JVM 与六个 WebView2 进程，关闭后等进程退出再稳定 250 ms，并按原测试取三次 JVM 句柄中位数。工作集按进程相加，共享页可能重复计算。
+
+| 资源样本 | 基线 | 候选 |
+|---|---:|---:|
+| 首次宿主就绪／导航完成（ms） | 1,221／1,326 | 291／366 |
+| 第二次宿主就绪／导航完成（ms） | 263／293 | 246／292 |
+| 后续 10 轮导航完成中位数（ms） | 274 | 279.5 |
+| 打开时进程树 private bytes／工作集中位数 | 858,746,880／677,543,936 | 857,653,248／679,174,144 |
+| 打开时进程树句柄中位数 | 3,583.5 | 3,584 |
+| 关闭稳定后 JVM private bytes／工作集中位数 | 721,668,096／387,039,232 | 722,546,688／390,959,104 |
+| 关闭稳定后 JVM 句柄 | 785, 786, 791, 791, 791, 787, 787, 790, 790, 793 | 775, 784, 785, 785, 785, 785, 785, 788, 785, 785 |
+| 关闭后网页 profile（含缓存及引擎生成的其他文件，字节） | 14,009,500 | 14,009,523 |
+
+每轮关闭后，本次采集到的六个 WebView2 进程均退出，浏览器窗口为 0，profile 锁可重新独占打开。两份均满足已有句柄门槛。原始 XML 还保留逐轮累计 CPU 采样。计时终点是原生宿主就绪和成功导航，窗口首帧、可输入时间、GPU 活动另待采样。系统文件缓存未重置，每个候选只采一次首开，此处保留原始值。
+
+`f-windows-baseline-native`、`f-windows-candidate-resource-isolated` 各通过一项单独资源对照。候选的 `f-windows-candidate-focused` 通过定向格式和 16 项测试，覆盖原生文档/XHR/资源请求、UA、跨 origin 重定向头部隔离、HTTP 代理及 HTTPS CONNECT、有效恢复请求只重试一次、切换图源/查询及离开时保留提交结果、普通网页归还无重试，以及不打开图源网页的实际阅读会话和中性 IME 测试夹具。混合测试中的 WebView2 已受其他测试预热，因此上表只采用候选的单独资源对照。
+
+| 平台 | 已验证路径 | 站点及剩余验收 |
+|---|---|---|
+| Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
+| Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。自然联网唤醒、真实站点账号和实体设备路径待验。 |
+| macOS | 现有 SSH 入口均在 TCP 连接阶段超时 | WKWebView、原生 Cookie 存储、打包和同仓交换待验。 |
 
 原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 的替代退役方案已更新专项预算，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。

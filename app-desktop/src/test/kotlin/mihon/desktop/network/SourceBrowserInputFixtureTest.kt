@@ -42,6 +42,15 @@ class SourceBrowserInputFixtureTest {
             assertEquals("中文", snapshot.getValue("last").jsonObject.getValue("label").jsonPrimitive.content)
             assertEquals(1, snapshot.getValue("kinds").jsonObject.getValue("focusin").jsonPrimitive.int)
             assertFalse(snapshot.getValue("kinds").jsonObject.containsKey("input"))
+
+            val compositionKinds = listOf("compositionstart", "compositionupdate", "compositionend")
+            compositionKinds.forEach { kind ->
+                assertEquals(204, post(fixture.eventsUrl, """{"kind":"$kind","activeId":"words"}"""))
+            }
+            val observed = Json.parseToJsonElement(fixture.observations()).jsonObject
+            val counts = observed.getValue("kinds").jsonObject
+            compositionKinds.forEach { kind -> assertEquals(1, counts.getValue(kind).jsonPrimitive.int) }
+            assertFalse(counts.containsKey("input"))
         }
     }
 

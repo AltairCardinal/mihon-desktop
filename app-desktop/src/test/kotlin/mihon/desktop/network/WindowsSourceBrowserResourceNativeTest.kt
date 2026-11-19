@@ -1,6 +1,7 @@
 package mihon.desktop.network
 
 import com.sun.jna.Function
+import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.NativeLibrary
 import com.sun.jna.platform.win32.Kernel32
@@ -20,8 +21,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetSocketAddress
 import java.nio.channels.FileChannel
+import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.time.Duration
+import kotlin.time.TimeSource
 
 @Tag("native-window")
 class WindowsSourceBrowserResourceNativeTest {
@@ -47,18 +51,29 @@ class WindowsSourceBrowserResourceNativeTest {
         }
         server.start()
         try {
+            val jvm = ProcessHandle.current()
+            var profile: Path? = null
+            println("SB01_RESOURCE_BEFORE_OPEN ${memorySample(listOf(jvm))}")
             suspend fun cycle(index: Int): Int {
+                val started = TimeSource.Monotonic.markNow()
                 val host = assertInstanceOf(
                     WindowsSourceBrowserHost.OpenResult.Opened::class.java,
                     WindowsSourceBrowserHost.open(paths, visible = false),
                 ).host
-                val owned = mutableListOf<ProcessHandle>()
+                profile = host.profileDirectory.toPath()
+                if (index == -2) println("SB01_RESOURCE_RUNTIME version=${host.runtimeVersion}")
+                val openedMs = started.elapsedNow().inWholeMilliseconds
+                val owned: List<ProcessHandle>
+                val navigatedMs: Long
+                val openMemory: ProcessMemory
                 try {
                     host.navigate("http://127.0.0.1:${server.address.port}/cycle/$index".toHttpUrl())
                     withTimeout(10_000) { while (host.state().navigations < 1) delay(10) }
+                    navigatedMs = started.elapsedNow().inWholeMilliseconds
+                    delay(250)
                     val browser = ProcessHandle.of(host.state().browserPid).orElseThrow()
-                    owned += browser
-                    browser.descendants().use { owned += it.toList() }
+                    owned = browser.descendants().use { listOf(browser) + it.toList() }
+                    openMemory = memorySample(listOf(jvm) + owned)
                 } finally {
                     host.close()
                 }
@@ -73,8 +88,11 @@ class WindowsSourceBrowserResourceNativeTest {
                 }
                 delay(250)
                 val handles = handleMedian()
+                val closedMemory = memorySample(listOf(jvm))
                 println(
-                    "SB01_RESOURCE cycle=$index handles=$handles ownedProcesses=${owned.size} remainingProcesses=0 browserWindows=0 profileLock=released",
+                    "SB01_RESOURCE cycle=$index openedMs=$openedMs navigatedMs=$navigatedMs " +
+                        "open=[$openMemory] closed=[$closedMemory] closedMedianHandles=$handles " +
+                        "ownedProcesses=${owned.size} remainingProcesses=0 browserWindows=0 profileLock=released",
                 )
                 return handles
             }
@@ -104,10 +122,66 @@ class WindowsSourceBrowserResourceNativeTest {
             println(
                 "SB01_RESOURCE_RESULT warmups=2 cycles=10 baseline=$baseline samples=$samples peakAllowance=16 finalAllowance=8 PASS",
             )
+            val profileBytes = Files.walk(checkNotNull(profile)).use { files ->
+                files.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.sum()
+            }
+            println("SB01_RESOURCE_PROFILE bytes=$profileBytes")
         } finally {
             server.stop(0)
         }
     }
+
+    private fun memorySample(processes: List<ProcessHandle>): ProcessMemory {
+        val kernel32 = Kernel32.INSTANCE
+        val queryMemory = NativeLibrary.getInstance("psapi")
+            .getFunction("GetProcessMemoryInfo", Function.ALT_CONVENTION)
+        val queryHandles = NativeLibrary.getInstance("kernel32")
+            .getFunction("GetProcessHandleCount", Function.ALT_CONVENTION)
+        val sizeT = Native.SIZE_T_SIZE.toLong()
+        val dwordFieldsSize = 8L
+        val countersSize = dwordFieldsSize + 9 * sizeT
+        fun Memory.readSizeT(offset: Long): Long = if (sizeT == 8L) {
+            getLong(offset)
+        } else {
+            Integer.toUnsignedLong(getInt(offset))
+        }
+
+        var privateBytes = 0L
+        var workingSetBytes = 0L
+        var cpuMillis = 0L
+        var handles = 0
+        var sampled = 0
+        for (process in processes) {
+            // PROCESS_QUERY_LIMITED_INFORMATION is sufficient for both Windows queries.
+            val handle = kernel32.OpenProcess(0x1000, false, process.pid().toInt()) ?: continue
+            try {
+                Memory(countersSize).use { counters ->
+                    counters.setInt(0, countersSize.toInt())
+                    val result = queryMemory.invokeInt(arrayOf(handle, counters, countersSize.toInt()))
+                    val count = IntByReference()
+                    if (result != 0 && queryHandles.invokeInt(arrayOf(handle, count)) != 0) {
+                        // PROCESS_MEMORY_COUNTERS_EX: working set follows peak working set, PrivateUsage is last.
+                        workingSetBytes += counters.readSizeT(dwordFieldsSize + sizeT)
+                        privateBytes += counters.readSizeT(countersSize - sizeT)
+                        cpuMillis += process.info().totalCpuDuration().orElse(Duration.ZERO).toMillis()
+                        handles += count.value
+                        sampled++
+                    }
+                }
+            } finally {
+                kernel32.CloseHandle(handle)
+            }
+        }
+        return ProcessMemory(privateBytes, workingSetBytes, cpuMillis, handles, "$sampled/${processes.size}")
+    }
+
+    private data class ProcessMemory(
+        val privateBytes: Long,
+        val workingSetBytes: Long,
+        val cpuMillis: Long,
+        val handles: Int,
+        val coverage: String,
+    )
 
     private suspend fun handleMedian(): Int {
         val samples = mutableListOf<Int>()

@@ -113,6 +113,7 @@ internal class SourceBrowserInputFixture : AutoCloseable {
     private companion object {
         val KINDS = setOf(
             "ready", "focusin", "focusout", "keydown", "keyup", "beforeinput", "input",
+            "compositionstart", "compositionupdate", "compositionend",
             "window-focus", "window-blur", "record", "popup-open", "popup-close",
         )
         val PAGE = """
@@ -133,7 +134,7 @@ internal class SourceBrowserInputFixture : AutoCloseable {
               document.querySelector('#focus-trace').textContent='网页焦点：'+state.activeTag+'#'+state.activeId+'；网页已聚焦：'+state.documentFocused+'；按键：'+counts.keydown+'；输入：'+counts.input+'；事件：'+kind;
               fetch('/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(state)}).catch(()=>{});
             }
-            ['focusin','focusout','keydown','keyup','beforeinput','input'].forEach(kind=>document.addEventListener(kind,event=>observe(kind,event),true));
+            ['focusin','focusout','keydown','keyup','beforeinput','input','compositionstart','compositionupdate','compositionend'].forEach(kind=>document.addEventListener(kind,event=>observe(kind,event),true));
             window.addEventListener('focus',event=>observe('window-focus',event));
             window.addEventListener('blur',event=>observe('window-blur',event));
             document.querySelector('#record').onclick=()=>{document.querySelector('#result').textContent=document.querySelector('#words').value;observe('record')};
