@@ -181,7 +181,7 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 | 关闭稳定后 JVM 句柄 | 785, 786, 791, 791, 791, 787, 787, 790, 790, 793 | 775, 784, 785, 785, 785, 785, 785, 788, 785, 785 |
 | 关闭后网页 profile（含缓存及引擎生成的其他文件，字节） | 14,009,500 | 14,009,523 |
 
-每轮关闭后，本次采集到的六个 WebView2 进程均退出，浏览器窗口为 0，profile 锁可重新独占打开。两份均满足已有句柄门槛。原始 XML 还保留逐轮累计 CPU 采样。计时终点是原生宿主就绪和成功导航，窗口首帧、可输入时间、GPU 活动另待采样。系统文件缓存未重置，每个候选只采一次首开，此处保留原始值。
+每轮关闭后，本次采集到的六个 WebView2 进程均退出，浏览器窗口为 0，profile 锁可重新独占打开。两份均满足已有句柄门槛。原始 XML 还保留逐轮累计 CPU 采样。计时终点是原生宿主就绪和成功导航，窗口首帧和可输入时间另待采样。系统文件缓存未重置，每个候选只采一次首开，此处保留原始值。
 
 缓存补测使用相同的两份源码快照、WebView2 157.0.4341.60 和相同的十轮测试代码。退出并释放 profile 后，统计实际文件大小。HTTP 和代码缓存分别来自 `EBWebView/Default/Cache` 与 `Code Cache`，图形缓存合计 Default 下的 GPU/Dawn 缓存与 EBWebView 下的 GPU/着色器缓存。三项均已计入 profile 总量。
 
@@ -193,6 +193,18 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 | 整个 profile | 14,009,474 | 14,009,526 |
 
 `f-windows-candidate-cache` 首次复验的第 10 轮 JVM 句柄为 820，超过该次 786 基线的原阈值。该轮浏览器进程与窗口均退出，profile 锁已释放。相同快照的 `f-windows-candidate-cache-followup` 使用原阈值通过，基线 809、峰值 821、末轮 815；`f-windows-baseline-cache-final` 也通过，基线 813、峰值 820、末轮 817。首次峰值的具体归属未证实。补测在超限时额外记录延后采样，原样本仍用于判定。
+
+`f-windows-gpu-baseline` 和 `f-windows-gpu-candidate` 分别运行一项相同的可见 Compose／WebView2 原生夹具。环境为 RTX 3070 与 WebView2 157.0.4341.60。启动前确认无本次 profile 对应的浏览器进程。确认内部已渲染中性测试页后，按已绑定 JVM 及其 WebView2 树的 PID 从 Windows GPU Engine 计数器采三点，点间隔约 1.8–1.9 秒。两次采样窗口均未处于前台。
+
+| GPU Engine 计数器观察 | 基线 | 候选 |
+|---|---:|---:|
+| 打开时 WebView2 进程数 | 6 | 6 |
+| 首次采样有累计活动的 3D／Copy 实例数 | 3 | 3 |
+| 后续两个间隔累计值增长的实例数 | 0／0 | 1／0（3D） |
+| 各采样点最高单引擎利用率整数读数 | 0% | 0% |
+| 正常关闭后的本次进程／计数项 | 0／0 | 0／0 |
+
+两份夹具的原生运行和精确关停均通过。整数利用率和非前台静态页面的少量采样无法分辨性能差异。前台使用、验证码页面和其他 GPU 场景仍待验证。[Microsoft GPU Engine 计数说明](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 
 `f-windows-baseline-native`、`f-windows-candidate-resource-isolated` 各通过一项单独资源对照。候选的 `f-windows-candidate-focused` 通过定向格式和 16 项测试，覆盖原生文档/XHR/资源请求、UA、跨 origin 重定向头部隔离、HTTP 代理及 HTTPS CONNECT、有效恢复请求只重试一次、切换图源/查询及离开时保留提交结果、普通网页归还无重试，以及不打开图源网页的实际阅读会话和中性 IME 测试夹具。混合测试中的 WebView2 已受其他测试预热，因此上表只采用候选的单独资源对照。
 
