@@ -133,7 +133,7 @@ RS-03C 已完成；RS-03E 原批准上限3小时45分钟，按本批结论提前
 
 ### RS-04A — auth-v1 记录与保密存储
 
-- [ ] **结果**：Session/Revoke、因果 heads、水位和加密 outbox/inbox 可重启恢复，为真实消费者提供持久接口。
+- [x] **结果**：Session/Revoke、因果 heads、水位和加密 outbox/inbox 可重启恢复，为真实消费者提供持久接口。
 - **工作**：按设计 §10–12 固定版本、scope 标识、AAD/子密钥及容量；复用空间密码和现有 AEAD，按实际需要在唯一 SQLDelight schema 增加密文/安全引用。跨端 inbox 与 native 补偿 journal 职责分开。
 - **验证**：真实存储迁移/重启/事务失败，Password 往返、None 零秘密输出、错误 key/篡改/超限拒绝；Session/Revoke 乱序及压缩保留撤销水位的共享契约。
 - **完成边界**：codec、存储接口及必要安全审查，不接 Git、不写平台 Cookie；session-only 的生命周期规则仍按设计保留，首条持久链路不消费这类记录。
@@ -355,3 +355,9 @@ RS-03C 从现有 Android Cookie instrumentation、真实 WebView/HTTP 与清除�
 - 基线 `eaba42813f`。先在 `AndroidPluginAccountSessionsTest` 取得真实 `SourcePreferencesFragment` 行为红测 `rs03d-unit-red2`（修改 `USERNAME` 后跨越编辑的旧采集返回 `Unauthenticated` 而非 `Stale`）。
 - 最小实现：新增 `AndroidPluginAccountSessions` 显式声明式插件账号观察器（限定 `source.id` / 实例绑定、仅包裹声明的 `USERNAME`/`PASSWORD` 回调、不读取密码且不泛读 `preferences.all`、通过 `SourceSessionPortability` 校验声明的 `ACCESS_TOKEN`），在 `SourcePreferencesFragment.populateScreen()` 接入 `attachPreferenceListeners`，并通过 `AndroidCookieChanges.recordHostAccountChange` 联动 RS-03C 本机操作代次。
 - 定向验证：Robolectric `AndroidPluginAccountSessionsTest` 通过（`rs03d-format-and-apk2`）；隔离 AVD `mihon-api36-task20`（`emulator-5560`，API 36 x86_64）上，`AndroidZaimanhuaAccountInvalidationInstrumentationTest` 加载固定官方 `tachiyomi-zh.zaimanhua-v1.6.2.apk`（63311 bytes，SHA256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`，签名 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`），挂载真实 `SourcePreferencesFragment` 与本地 HTTPS 回环 `MockWebServer`，验证 A 账号 200 → 取消/重进保留 A → A 改 B 使旧插件采集和旧 Cookie 采集同步变 Stale → 错密码登录失败保持 Unauthenticated 无新 epoch → 有效凭据经原 `authIntercept` 重登并获得新 `loginEpoch` 与 B 身份 → 重进设置读回原节点，1/1 通过（9.38s，0 失败/错误/跳过）。5 个 Kotlin 文件定向 Spotless 与 `git diff --check` 通过。Debug host APK SHA256 `30b2f07125c029b6717fcf83940ff2fe69bf7b5aab64302aad2aee0ae3a9ecf2`，test APK SHA256 `9c4cb9cff3cf84166766c7898bf46d8c923c483bffedca7fdae8bea0df37e3d3`（仅仪器中间产物）。随后清理推送夹具并正常关闭 `emulator-5560`。下一项 RS-04A。
+
+### RS-04A — auth-v1 记录与保密存储（2026-11-19）
+
+- 基线 `08a18bbb0e`。先在 `JvmAuthSessionProtocolTest` 取得行为红测 `rs04a-domain-red`，随后实现 `domain` 共享协议与 `data` 加密持久存储。
+- 实现：`AuthSessionProtocol` 与 `AuthSessionCryptoCodec` 固定 `authVersion=1`、64 KiB 明文 / 256 Cookie / 128 KiB 单记录 / 8 冲突头 / 256 撤销 epoch / 5 分钟 session-only 窗口硬上限；基于空间密码密钥经 HKDF-SHA256 派生独立 `encryptionKey` 与 `namingKey`，HMAC-SHA256 生成不透明 64-hex `opaqueScopeId`，复用 `SyncAeadEngine`（AES-256-GCM）并以字节长度前缀 AAD 绑定 `spaceId/generation/authVersion/opaqueScopeId/recordId/recordKind`；None 空间一律拒绝零秘密输出。`AuthScopeCausalState` 实现 Session/Revoke 乱序到达、未知新 epoch 与 Revoke 并发待确认、压缩保留撤销水位与 tombstone 超限暂停。SQLDelight 唯一 schema 新增 `sync_auth.sq` 与幂等迁移 `47.sqm`（schema 47→48）及 `DatabaseMigration` 结构核验，`AuthSessionStore` 原子持久化加密 outbox/inbox、因果水位与应用收据，与平台原生补偿 journal 分离。
+- 定向验证：共享契约 `JvmAuthSessionProtocolTest`（5 项）+ `AndroidAuthSessionProtocolTest`（5 项）通过（`rs04a-domain-green2`）；`AuthSessionStoreTest`（4 项：47→48 文件迁移、重启恢复且原始 SQLite 零明文秘密、事务回滚/None/错密钥拒绝、ephemeral 进程重启作废与压缩后撤销防重放）+ `SyncAttemptClockMigrationTest`（2 项）+ `DatabaseMigrationCompatibilityTest`（19 项）合计 25 项全部通过（`rs04a-store-test3`）。8 个本批 Kotlin 文件定向 Spotless（`rs04a-format2`）与 `git diff --check` 通过。下一项 RS-04B。
