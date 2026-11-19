@@ -206,6 +206,42 @@ class AuthSessionBidirectionalIntegrationTest {
     }
 
     @Test
+    fun `runtime recovery resumes an auth-only queue and honours a newer opt out`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "auth-only-recovery",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                assertEquals(200, peer.login("alice"))
+                val (material, repository, _) = peer.connectionInfo()
+                val space = material.descriptor.spaceId
+                val generation = material.descriptor.generation
+                val git = requireNotNull(peer.ownerFixture).git
+                git.nextCreateBlobResponse = MockResponse(code = 500)
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                assertTrue(!peer.runtime.hasResumableRun())
+                val queued = peer.store.queuedOutbox(space, generation).single()
+
+                peer.runtime.preferences.sourceSessions.setGlobal(false)
+                val before = git.server.requestCount
+                assertTrue(!peer.runtime.resumeIfNeeded())
+                assertEquals(SyncRunStatus.SKIPPED, peer.runtime.coordinator.synchronize(SyncTrigger.RECOVERY).status)
+                assertEquals(before, git.server.requestCount)
+                assertEquals(queued.recordId, peer.store.queuedOutbox(space, generation).single().recordId)
+
+                peer.runtime.preferences.sourceSessions.setGlobal(true)
+                assertTrue(peer.runtime.resumeIfNeeded(), "There is eligible auth work without an unfinished book run")
+                assertTrue(peer.store.queuedOutbox(space, generation).isEmpty())
+                val transport = peer.transport(material)
+                val snapshot = transport.readSnapshot(repository, space, generation).getOrThrow()
+                val remote = mihon.data.sync.transport.AuthGitChannel(transport).receive(repository, material, snapshot)
+                assertEquals(listOf(queued.recordId), remote.records.map { it.recordId })
+            }
+        }
+    }
+
+    @Test
     fun `durable source logout retries identical ciphertext after Git failure without recapture`() = runBlocking {
         startAuthServer().use { server ->
             createPrimaryProfile(

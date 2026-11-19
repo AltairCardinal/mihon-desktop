@@ -358,6 +358,16 @@ class AuthSessionStore(
             sync_authQueries.listQueuedAuthOutboxForScope(space, generation, scope)
         }.map(::toOutboxEntry)
 
+    internal suspend fun hasQueuedPublishForScope(
+        space: String,
+        generation: Long,
+        scope: String,
+        actorId: String,
+        activeSessions: Set<String>,
+    ): Boolean = handler.awaitOne {
+        sync_authQueries.hasQueuedAuthPublishForScope(space, generation, scope, actorId, activeSessions)
+    }
+
     suspend fun queuedOutbox(spaceId: String, generation: Long): List<StoredAuthOutboxEntry> =
         handler.awaitList {
             sync_authQueries.listQueuedAuthOutbox(spaceId, generation)

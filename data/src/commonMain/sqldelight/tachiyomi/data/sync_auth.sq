@@ -147,6 +147,14 @@ SELECT * FROM sync_auth_outbox
 WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND status = 'QUEUED'
 ORDER BY created_at, record_id;
 
+hasQueuedAuthPublishForScope:
+SELECT EXISTS(
+    SELECT 1 FROM sync_auth_outbox
+    WHERE space_id = ? AND generation = ? AND opaque_scope_id = ? AND status = 'QUEUED'
+      AND (record_kind = 'REVOKE' OR
+           (record_kind = 'SESSION' AND ephemeral = 0 AND actor_id = ? AND record_id IN :activeSessions))
+);
+
 markAuthOutboxStatus:
 UPDATE sync_auth_outbox
 SET status = ?

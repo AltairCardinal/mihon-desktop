@@ -747,6 +747,22 @@ class SyncRuntime(
             0L
         }
 
+    /** Must be evaluated while the active connection is serialized. It performs no Git I/O. */
+    private suspend fun hasAuthorizedSourcePublish(connection: SyncConnection): Boolean {
+        if (authSourceSessionPort == null || !connection.enabled || connection.unsupportedFormat ||
+            connection.protectionMode != "password"
+        ) {
+            return false
+        }
+        val stored = onboarding.storage.connection(connection.spaceId, connection.generation) ?: return false
+        if (stored.repository() != connection.repository) return false
+        val actor = handler.await {
+            sync_journalQueries.getCurrentActor(connection.spaceId, connection.generation).executeAsOneOrNull()
+        } ?: return false
+        if (actor.actor_id != stored.actorId || actor.epoch != stored.epoch) return false
+        return sourceSessions.hasAuthorizedQueuedPublish(stored.material.material(), stored.actorId)
+    }
+
     /** Resumes only an accepted system-interrupted run; a user pause remains paused. */
     suspend fun resumeIfNeeded(): Boolean {
         val connection = connection() ?: return false
@@ -755,7 +771,16 @@ class SyncRuntime(
         if (runStore.active(connection.spaceId, connection.generation) == null) {
             completePendingSetupIfSettled()
         }
-        val run = runStore.active(connection.spaceId, connection.generation) ?: return false
+        val run = runStore.active(connection.spaceId, connection.generation)
+        if (run == null) {
+            val eligible = connectionMutex.withLock {
+                val current = rawConnection()?.takeIf { it == connection } ?: return@withLock false
+                hasAuthorizedSourcePublish(current)
+            }
+            if (!eligible) return false
+            if (scheduledAccountHttpNotBefore(connection) <= clock()) coordinator.synchronize(SyncTrigger.RECOVERY)
+            return true
+        }
         if (recoverLocalOrphanDecisions(connection, run)) return true
         if (settleLocalReceipts(connection.spaceId, connection.generation)) return true
         if (!isResumable(run)) return false
@@ -1290,7 +1315,9 @@ class SyncRuntime(
         ) {
             return@withLock diagnosticSkip(SyncJournalCode.RETRY_EXHAUSTED, active?.runId, trigger)
         }
-        if (trigger == SyncTrigger.RECOVERY && (active == null || !isResumable(active))) {
+        if (trigger == SyncTrigger.RECOVERY &&
+            (if (active == null) !hasAuthorizedSourcePublish(connection) else !isResumable(active))
+        ) {
             return@withLock diagnosticSkip(SyncJournalCode.NOT_RESUMABLE, active?.runId, trigger)
         }
         if (trigger in setOf(SyncTrigger.RECOVERY, SyncTrigger.PERIODIC) &&

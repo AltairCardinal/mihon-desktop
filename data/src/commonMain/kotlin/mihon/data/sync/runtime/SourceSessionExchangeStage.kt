@@ -73,6 +73,13 @@ interface SourceSessionExchangePort {
     /** Every capture, publish and apply boundary must check the lease, including after suspension. */
     suspend fun exchange(candidate: SourceSessionExchangeCandidate, lease: SourceSessionExchangeLease)
 
+    /** Checks durable publish metadata without opening the remote channel. */
+    suspend fun hasQueuedPublish(
+        material: SyncSpaceMaterial,
+        candidate: SourceSessionExchangeCandidate,
+        actorId: String,
+    ): Boolean = false
+
     /** Consume already persisted inbox records without contacting the remote repository. */
     suspend fun recoverLocal(
         material: SyncSpaceMaterial,
@@ -125,6 +132,18 @@ class SourceSessionExchangeStage(
 
     /** Last evaluated metadata only. This is not a claim that any credentials were transferred. */
     val decisions: StateFlow<List<SourceSessionPolicyDecision>> = mutableDecisions
+
+    internal suspend fun hasAuthorizedQueuedPublish(material: SyncSpaceMaterial, actorId: String): Boolean {
+        val descriptor = material.descriptor
+        if (descriptor.protection !is SyncSpaceProtection.Password) return false
+        val current = catalog(descriptor) ?: return false
+        if (current.size > MAX_CANDIDATES) return false
+        return current.any { candidate ->
+            val initial = evaluate(candidate, descriptor, { true })
+            initial.effective && port.hasQueuedPublish(material, candidate, actorId) &&
+                evaluate(candidate, descriptor, { true }) == initial
+        }
+    }
 
     internal suspend fun run(
         material: SyncSpaceMaterial,

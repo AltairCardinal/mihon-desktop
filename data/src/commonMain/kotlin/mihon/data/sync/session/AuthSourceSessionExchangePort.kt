@@ -353,6 +353,28 @@ class AuthSourceSessionExchangePort(
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         platformAdapter.candidates(spaceId, generation)
 
+    override suspend fun hasQueuedPublish(
+        material: SyncSpaceMaterial,
+        candidate: SourceSessionExchangeCandidate,
+        actorId: String,
+    ): Boolean {
+        if (!canUseCandidate(candidate)) return false
+        val space = material.descriptor.spaceId
+        val generation = material.descriptor.generation
+        val namingKey = AuthSessionCryptoCodec.deriveSubkeys(material).namingKey
+        val opaque = AuthSessionCryptoCodec.opaqueScopeId(namingKey, platformAdapter.canonicalScopeKey(candidate))
+        val scope = store.scope(space, generation, opaque) ?: return false
+        if (scope.status.paused) return false
+        val sessions = if (scope.status == AuthScopeCausalStatus.CONFLICT_PENDING_USER) {
+            emptySet()
+        } else {
+            scope.causalState.heads.values.filter {
+                it.kind == AuthRecordKind.SESSION && it.loginEpoch !in scope.causalState.revokedEpochs
+            }.mapTo(mutableSetOf()) { it.recordId }
+        }
+        return store.hasQueuedPublishForScope(space, generation, opaque, actorId, sessions)
+    }
+
     override suspend fun withExecutionContext(
         context: SourceSessionExchangeContext?,
         block: suspend () -> Unit,
