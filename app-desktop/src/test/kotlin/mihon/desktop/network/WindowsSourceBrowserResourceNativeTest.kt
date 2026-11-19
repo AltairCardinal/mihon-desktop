@@ -22,6 +22,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.net.InetSocketAddress
 import java.nio.channels.FileChannel
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.time.Duration
@@ -99,14 +100,35 @@ class WindowsSourceBrowserResourceNativeTest {
             repeat(2) { cycle(-2 + it) }
             val baseline = handleMedian()
             val samples = (1..10).map { cycle(it) }
+            val browserProfile = checkNotNull(profile)
+            val webViewData = browserProfile.resolve("EBWebView")
+            val defaultProfile = webViewData.resolve("Default")
+            val httpCacheBytes = directoryBytes(defaultProfile.resolve("Cache"))
+            val codeCacheBytes = directoryBytes(defaultProfile.resolve("Code Cache"))
+            val graphicsCacheBytes = listOf(
+                defaultProfile.resolve("GPUCache"),
+                defaultProfile.resolve("DawnGraphiteCache"),
+                defaultProfile.resolve("DawnWebGPUCache"),
+                webViewData.resolve("GPUPersistentCache"),
+                webViewData.resolve("GrShaderCache"),
+                webViewData.resolve("ShaderCache"),
+            ).sumOf(::directoryBytes)
+            println(
+                "SB01_RESOURCE_PROFILE bytes=${directoryBytes(browserProfile)} " +
+                    "httpCache=$httpCacheBytes codeCache=$codeCacheBytes graphicsCache=$graphicsCacheBytes",
+            )
+            val withinPeak = samples.all { it <= baseline + 16 }
+            val withinFinal = samples.last() <= baseline + 8
+            if (!withinPeak || !withinFinal) {
+                delay(1_000)
+                println("SB01_RESOURCE_HANDLE_FOLLOWUP baseline=$baseline handles=${handleMedian()}")
+            }
             assertTrue(
-                samples.all {
-                    it <= baseline + 16
-                },
+                withinPeak,
                 "Handle peak exceeds frozen +16 allowance: baseline=$baseline samples=$samples",
             )
             assertTrue(
-                samples.last() <= baseline + 8,
+                withinFinal,
                 "Final handles exceed frozen +8 allowance: baseline=$baseline samples=$samples",
             )
             val transitions = samples.zipWithNext()
@@ -122,12 +144,15 @@ class WindowsSourceBrowserResourceNativeTest {
             println(
                 "SB01_RESOURCE_RESULT warmups=2 cycles=10 baseline=$baseline samples=$samples peakAllowance=16 finalAllowance=8 PASS",
             )
-            val profileBytes = Files.walk(checkNotNull(profile)).use { files ->
-                files.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.sum()
-            }
-            println("SB01_RESOURCE_PROFILE bytes=$profileBytes")
         } finally {
             server.stop(0)
+        }
+    }
+
+    private fun directoryBytes(directory: Path): Long {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return 0
+        return Files.walk(directory).use { files ->
+            files.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }.mapToLong { Files.size(it) }.sum()
         }
     }
 

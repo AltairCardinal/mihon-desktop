@@ -145,6 +145,8 @@ S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核�
 
 S3 固定产物补查（2026-11-20）：官方发布资产 ID `723272881`、同版本 `b035310-0` 至 `b035310-2` 的对应下载路径均返回 404。固定发布索引指向的提交仅包含索引、图标和元数据。公开归档索引对精确下载 URL 及资产 API URL 均未返回快照。补齐实物后需按已记录的 APK SHA-256 核验字节及签名，再进行真实账号验证。[固定发布索引](https://raw.githubusercontent.com/keiyoushi/extensions/518bda2a9f996531aa4be8c9d63b1526bebd5083/release-assets.json)
 
+本机留存的发布元数据只列出同一条 CCC 1.6.4 APK 记录，字节数为 65,011。已知下载目录、应用扩展目录和本项目夹具的固定版本文件名查找未命中。
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。
@@ -180,6 +182,17 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 | 关闭后网页 profile（含缓存及引擎生成的其他文件，字节） | 14,009,500 | 14,009,523 |
 
 每轮关闭后，本次采集到的六个 WebView2 进程均退出，浏览器窗口为 0，profile 锁可重新独占打开。两份均满足已有句柄门槛。原始 XML 还保留逐轮累计 CPU 采样。计时终点是原生宿主就绪和成功导航，窗口首帧、可输入时间、GPU 活动另待采样。系统文件缓存未重置，每个候选只采一次首开，此处保留原始值。
+
+缓存补测使用相同的两份源码快照、WebView2 157.0.4341.60 和相同的十轮测试代码。退出并释放 profile 后，统计实际文件大小。HTTP 和代码缓存分别来自 `EBWebView/Default/Cache` 与 `Code Cache`，图形缓存合计 Default 下的 GPU/Dawn 缓存与 EBWebView 下的 GPU/着色器缓存。三项均已计入 profile 总量。
+
+| 关闭后的字节数 | 基线 | 候选 |
+|---|---:|---:|
+| HTTP 缓存 | 856,456 | 856,456 |
+| 代码缓存 | 144 | 144 |
+| 图形缓存 | 7,018,288 | 7,018,288 |
+| 整个 profile | 14,009,474 | 14,009,526 |
+
+`f-windows-candidate-cache` 首次复验的第 10 轮 JVM 句柄为 820，超过该次 786 基线的原阈值。该轮浏览器进程与窗口均退出，profile 锁已释放。相同快照的 `f-windows-candidate-cache-followup` 使用原阈值通过，基线 809、峰值 821、末轮 815；`f-windows-baseline-cache-final` 也通过，基线 813、峰值 820、末轮 817。首次峰值的具体归属未证实。补测在超限时额外记录延后采样，原样本仍用于判定。
 
 `f-windows-baseline-native`、`f-windows-candidate-resource-isolated` 各通过一项单独资源对照。候选的 `f-windows-candidate-focused` 通过定向格式和 16 项测试，覆盖原生文档/XHR/资源请求、UA、跨 origin 重定向头部隔离、HTTP 代理及 HTTPS CONNECT、有效恢复请求只重试一次、切换图源/查询及离开时保留提交结果、普通网页归还无重试，以及不打开图源网页的实际阅读会话和中性 IME 测试夹具。混合测试中的 WebView2 已受其他测试预热，因此上表只采用候选的单独资源对照。
 
