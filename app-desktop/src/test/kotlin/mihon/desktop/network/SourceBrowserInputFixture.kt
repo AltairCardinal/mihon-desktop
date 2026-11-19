@@ -29,6 +29,7 @@ internal class SourceBrowserInputFixture : AutoCloseable {
     val closeUrl: String get() = "${url}close"
     val metadataUrl: String get() = "${url}metadata"
     val eventsUrl: String get() = "${url}events"
+    val pageReady: Boolean get() = (kinds["ready"]?.get() ?: 0) > 0
     var metadataProvider: (() -> String?)?
         get() = provider.get()
         set(value) {

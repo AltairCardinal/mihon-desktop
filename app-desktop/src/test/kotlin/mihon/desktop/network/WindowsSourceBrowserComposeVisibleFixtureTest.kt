@@ -37,9 +37,11 @@ import java.awt.Component
 import java.awt.Container
 import java.awt.KeyboardFocusManager
 import java.awt.Window
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.FutureTask
+import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 
 /** Explicit manual candidate: the actual production Compose Window and Canvas adapter, never a normal test side effect. */
@@ -90,11 +92,13 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
             check(session.state.value.phase == WindowsSourceBrowserSession.Phase.Ready) {
                 "Compose browser did not reach Ready: ${session.state.value}"
             }
-            if (resources != null) {
-                val api = Native.load(
-                    resources.resolve("mihon-source-browser.dll").absolutePath,
+            val api = resources?.let { diagnostics ->
+                Native.load(
+                    diagnostics.resolve("mihon-source-browser.dll").absolutePath,
                     ComposeVisibleMetadataApi::class.java,
                 )
+            }
+            if (api != null) {
                 fixture.metadataProvider = {
                     val bytes = ByteArray(16 * 1024)
                     val size = api.sb_test_host_shape_metadata(bytes, bytes.size)
@@ -169,6 +173,7 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
                     "metadata=${fixture.metadataUrl} events=${fixture.eventsUrl} timeoutSeconds=180",
             )
             System.out.flush()
+            if (api != null) awaitInternalPreview(fixture, api)
             terminal = withTimeoutOrNull(180_000) {
                 while (!closed.isCompleted) {
                     if (fixture.closeRequested.isCompleted) session.returnToApp()
@@ -195,6 +200,31 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
         }
     }
 
+    private suspend fun awaitInternalPreview(fixture: SourceBrowserInputFixture, api: ComposeVisibleMetadataApi) {
+        withTimeout(10_000) { while (!fixture.pageReady) delay(25) }
+        val png = ByteArray(8 * 1024 * 1024)
+        val size = api.sb_test_presentation_preview(png, png.size)
+        check(size > 0) { "WebView2 internal preview failed: $size" }
+        val image = checkNotNull(ImageIO.read(ByteArrayInputStream(png, 0, size))) {
+            "WebView2 internal preview returned an invalid PNG"
+        }
+        val background = image.getRGB(image.width * 7 / 8, image.height / 16) and 0xffffff
+        val darkSamples = (0 until image.height step 12).sumOf { y ->
+            (0 until image.width step 12).count { x ->
+                val rgb = image.getRGB(x, y)
+                val red = (rgb shr 16) and 255
+                val green = (rgb shr 8) and 255
+                val blue = rgb and 255
+                red < 80 && green < 100 && blue < 130
+            }
+        }
+        println(
+            "SB01_COMPOSE_INTERNAL_PREVIEW bytes=$size width=${image.width} height=${image.height} " +
+                "background=${background.toString(16)} darkSamples=$darkSamples",
+        )
+        check(background == 0xf8fafc && darkSamples > 0) { "Internal preview did not contain the neutral fixture" }
+    }
+
     private fun descendants(component: Component): List<Component> = listOf(component) +
         if (component is Container) component.components.flatMap(::descendants) else emptyList()
 }
@@ -202,4 +232,5 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
 @Suppress("ktlint:standard:function-naming")
 private interface ComposeVisibleMetadataApi : Library {
     fun sb_test_host_shape_metadata(output: ByteArray, capacity: Int): Int
+    fun sb_test_presentation_preview(output: ByteArray, capacity: Int): Int
 }
