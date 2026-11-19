@@ -1,6 +1,6 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**历史任务与证据档案**。2026-11-16 起，剩余执行以[续作计划](2026-11-16-source-session-remaining-roadmap.md)为准。
+日期：2026-11-15。状态：**历史任务与证据档案**。当前执行见[审查后剩余 roadmap](2026-11-19-source-session-followup.md)，中期证据见[续作记录](2026-11-16-source-session-remaining-roadmap.md)。
 
 本文保留原任务定义、已完成项和实施证据，不再承担当前执行进度。
 
