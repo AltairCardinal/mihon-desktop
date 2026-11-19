@@ -2,8 +2,10 @@ package mihon.data.sync.runtime
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -23,6 +25,7 @@ import mihon.data.sync.journal.SyncBaselineStore
 import mihon.data.sync.journal.SyncLocalIdentity
 import mihon.data.sync.journal.SyncLocalJournal
 import mihon.data.sync.projection.SyncRemoteProjectionWriter
+import mihon.data.sync.session.AuthConflictChoice
 import mihon.data.sync.transport.SyncSnapshotManifestStore
 import mihon.data.sync.transport.SyncSnapshotWriteOwner
 import mihon.domain.sync.auth.GitHubAccessToken
@@ -123,6 +126,42 @@ class SyncRuntime(
             transport = transport,
         )
     }
+
+    internal suspend fun resolveSourceSessionConflict(sourceId: Long, choice: AuthConflictChoice) {
+        connectionMutex.withLock {
+            val port = authSourceSessionPort ?: return@withLock
+            val epoch = credentials.authorizationEpoch.value
+            val context = activeAuthExchangeContext() ?: return@withLock
+            val descriptor = context.material.descriptor
+            val expectedMaterial = StoredSyncMaterial.from(context.material)
+            val candidate = port.candidates(descriptor.spaceId, descriptor.generation)
+                .singleOrNull { it.scope.source.sourceId == sourceId } ?: return@withLock
+            val lease = sourceSessions.confirmedActionLease(
+                descriptor,
+                candidate,
+                stillConnected = {
+                    val current = rawConnection()
+                    val binding = onboarding.storage.connection(descriptor.spaceId, descriptor.generation)
+                    current?.enabled == true && current.spaceId == descriptor.spaceId &&
+                        current.generation == descriptor.generation && current.repository == context.repository &&
+                        credentials.authorizationEpoch.value == epoch &&
+                        binding != null && binding.material == expectedMaterial && binding.actorId == context.actorId
+                },
+                owner = currentCoroutineContext().job,
+                nativeCommitUnderConnectionLock = true,
+            ) ?: return@withLock
+            port.resolveConflict(
+                material = context.material,
+                repository = context.repository,
+                transport = context.transport,
+                actorId = context.actorId,
+                candidate = candidate,
+                choice = choice,
+                lease = lease,
+            )
+        }
+    }
+
     val credentials = PersistentGitHubCredentialStore(secureStore)
     private val authorizationGate = SyncProfileAuthorizationGate(preferenceStore, clock) {
         try {

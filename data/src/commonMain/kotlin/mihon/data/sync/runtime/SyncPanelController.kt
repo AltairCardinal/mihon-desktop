@@ -1225,22 +1225,9 @@ class SyncPanelController(
                 }
             }
             is SyncPanelAction.ResolveSourceSessionConflict -> {
-                val port = runtime.authSourceSessionPort ?: return
-                val ctx = runtime.activeAuthExchangeContext() ?: return
-                val candidate = port.candidates(
-                    ctx.material.descriptor.spaceId,
-                    ctx.material.descriptor.generation,
-                ).firstOrNull { it.scope.source.sourceId == action.sourceId } ?: return
                 mutableState.update { it.copy(sourceSessionActionBusy = true) }
                 try {
-                    port.resolveConflict(
-                        material = ctx.material,
-                        repository = ctx.repository,
-                        transport = ctx.transport,
-                        actorId = ctx.actorId,
-                        candidate = candidate,
-                        choice = action.choice,
-                    )
+                    runtime.resolveSourceSessionConflict(action.sourceId, action.choice)
                 } finally {
                     mutableState.update { it.copy(sourceSessionActionBusy = false) }
                     refresh()

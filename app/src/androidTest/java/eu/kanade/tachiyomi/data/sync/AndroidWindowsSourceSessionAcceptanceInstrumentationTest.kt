@@ -33,6 +33,7 @@ import mihon.data.sync.runtime.SyncPanelAction
 import mihon.data.sync.runtime.SyncPanelController
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.data.sync.runtime.SyncSetupStep
+import mihon.data.sync.session.AuthConflictChoice
 import mihon.data.sync.session.AuthInboxStatus
 import mihon.data.sync.session.AuthScopeDeliveryState
 import mihon.data.sync.session.AuthSessionStore
@@ -163,6 +164,47 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
             val repeated = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
             assertEquals(repeated.toString(), SyncRunStatus.SUCCESS, repeated.status)
             assertEquals(200 to "alice|dark", request(source, "/protected"))
+        } finally {
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun choosingWindowsConflictReplacesBobWithoutRestart() = runBlocking<Unit> {
+        assumeTrue(args.getString("b3HotAndroid") == "true")
+        awaitCookieRecovery()
+        val prepared = receipts.getInt("prepareHotPID", -1)
+        assertTrue(prepared > 0)
+        assertNotEquals(prepared, Process.myPid())
+        val pid = Process.myPid()
+        val source = awaitInstalledSource()
+        val runtime = runtime()
+        try {
+            runtime.preferences.startup.set(false)
+            assertEquals(204, request(source, "/local/preferences").first)
+            assertEquals(204, request(source, "/login/bob").first)
+            openAndReleaseSourceBrowser("$site/local/check")
+            assertEquals(200 to "bob|dark", request(source, "/protected"))
+            joinProtectedSpace(runtime)
+            val port = requireNotNull(runtime.authSourceSessionPort)
+            val conflict = requireNotNull(port.scopeStates.value[SOURCE_ID])
+            assertEquals(AuthScopeDeliveryState.CONFLICT, conflict.deliveryState)
+            assertEquals(200 to "bob|dark", request(source, "/protected"))
+            runtime.panel.dispatch(
+                SyncPanelAction.ResolveSourceSessionConflict(
+                    SOURCE_ID,
+                    AuthConflictChoice.UseRemote(conflict.conflictOptions.single().recordId),
+                ),
+            )
+            val selected = withTimeout(12_000) {
+                port.scopeStates.first {
+                    it[SOURCE_ID]?.deliveryState?.let { state -> state != AuthScopeDeliveryState.CONFLICT } == true
+                }.getValue(SOURCE_ID)
+            }
+            assertEquals(AuthScopeDeliveryState.APPLIED, selected.deliveryState)
+            assertEquals(200 to "alice|dark", request(source, "/protected"))
+            assertEquals(200 to "session-alice,unmanaged", request(source, "/local/check"))
+            assertEquals(pid, Process.myPid())
         } finally {
             runtime.stopPanel()
         }

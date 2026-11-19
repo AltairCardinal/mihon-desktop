@@ -752,6 +752,7 @@ class AuthSourceSessionExchangePort(
         actorId: String,
         candidate: SourceSessionExchangeCandidate,
         choice: AuthConflictChoice,
+        lease: SourceSessionExchangeLease? = null,
     ): PlatformSessionApplyOutcome {
         if (!canUseCandidate(candidate)) return PlatformSessionApplyOutcome.NeedsAdapter
         val spaceId = material.descriptor.spaceId
@@ -776,14 +777,23 @@ class AuthSourceSessionExchangePort(
                     .firstOrNull { it.recordId == choice.recordId }
                     ?: return PlatformSessionApplyOutcome.Failed("selected remote record missing")
                 val record = store.decryptInboxEntry(material, entry)
-                val preimage = platformAdapter.capture(candidate)?.rawPreimageCookies.orEmpty()
+                if (lease?.canTransfer(SourceSessionDirection.APPLY) == false) {
+                    return PlatformSessionApplyOutcome.LocalNewerOrConflict
+                }
+                val capture = platformAdapter.capture(candidate)
+                    ?: return PlatformSessionApplyOutcome.LocalNewerOrConflict
+                if (!platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)) {
+                    return PlatformSessionApplyOutcome.LocalNewerOrConflict
+                }
                 val outcome = applyDecryptedRecord(
                     material = material,
                     candidate = candidate,
                     opaqueScopeId = opaqueScopeId,
                     record = record,
-                    expectedPreimage = preimage,
+                    expectedPreimage = capture.rawPreimageCookies,
                     resolvedKeepingHeadId = choice.recordId,
+                    lease = lease,
+                    expectedLocalGeneration = capture.localOperationGeneration,
                 )
                 if (outcome is PlatformSessionApplyOutcome.Applied) {
                     // Mark competing inbox heads superseded so conflict is cleanly settled.
@@ -802,6 +812,9 @@ class AuthSourceSessionExchangePort(
                 outcome
             }
             AuthConflictChoice.KeepLocal -> {
+                if (lease?.canTransfer(SourceSessionDirection.PUBLISH) == false) {
+                    return PlatformSessionApplyOutcome.LocalNewerOrConflict
+                }
                 val capture = platformAdapter.capture(candidate)
                     ?: return PlatformSessionApplyOutcome.Failed("local session unavailable")
                 val causal = scope.causalState
@@ -826,6 +839,11 @@ class AuthSourceSessionExchangePort(
                     recordedAtMillis = clock(),
                     materials = materials,
                 )
+                if (lease?.canTransfer(SourceSessionDirection.PUBLISH) == false ||
+                    !platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)
+                ) {
+                    return PlatformSessionApplyOutcome.LocalNewerOrConflict
+                }
                 val queued = try {
                     store.enqueueOutbox(material, record)
                 } catch (paused: AuthScopePausedException) {
@@ -833,6 +851,9 @@ class AuthSourceSessionExchangePort(
                     return PlatformSessionApplyOutcome.Failed(paused.status.name)
                 }
                 val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
+                if (lease?.canTransfer(SourceSessionDirection.PUBLISH) == false) {
+                    return PlatformSessionApplyOutcome.LocalNewerOrConflict
+                }
                 val channel = AuthGitChannel(transport, aeadEngine)
                 val pub = channel.publish(
                     repository = repository,
