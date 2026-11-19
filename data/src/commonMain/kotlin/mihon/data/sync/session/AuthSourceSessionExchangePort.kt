@@ -528,9 +528,13 @@ class AuthSourceSessionExchangePort(
         val opaqueScopeId = AuthSessionCryptoCodec.opaqueScopeId(subkeys.namingKey, scopeKey)
         val sourceId = candidate.scope.source.sourceId
 
-        if (lease.canTransfer(SourceSessionDirection.PUBLISH)) {
-            val pending = store.queuedOutboxForScope(spaceId, generation, opaqueScopeId)
-                .filter { it.kind == AuthRecordKind.REVOKE }
+        val queuedForScope = if (lease.canTransfer(SourceSessionDirection.PUBLISH)) {
+            store.queuedOutboxForScope(spaceId, generation, opaqueScopeId)
+        } else {
+            emptyList()
+        }
+        if (queuedForScope.isNotEmpty()) {
+            val pending = queuedForScope.filter { it.kind == AuthRecordKind.REVOKE }
             if (pending.isNotEmpty()) {
                 val currentScope = store.scope(spaceId, generation, opaqueScopeId) ?: return
                 if (reportPausedScope(sourceId, opaqueScopeId, currentScope.status)) return
@@ -616,7 +620,31 @@ class AuthSourceSessionExchangePort(
         val parentRefs = (causal.heads.keys + causal.unacknowledgedRevokeIds).sorted()
         // Native absence/expiry/host clearing carries no cross-device sign-out authority.
         if (capture.explicitDelete) return
-        val record = run {
+        val retry = queuedForScope.firstNotNullOfOrNull { entry ->
+            if (entry.kind != AuthRecordKind.SESSION || entry.ephemeral || entry.actorId != ctx.actorId ||
+                entry.recordId !in causal.activeRecordIds || entry.loginEpoch in causal.revokedEpochs
+            ) {
+                return@firstNotNullOfOrNull null
+            }
+            val previous = runCatching {
+                AuthSessionCryptoCodec.decrypt(
+                    aeadEngine,
+                    material,
+                    AuthSessionCryptoCodec.decodeWireEnvelope(entry.wireEnvelope),
+                )
+            }.getOrNull() ?: return@firstNotNullOfOrNull null
+            if (previous.scopeId == scopeKey &&
+                previous.adapterId == candidate.scope.adapter.id &&
+                previous.adapterVersion == candidate.scope.adapter.version &&
+                previous.accountIdentity == capture.account &&
+                materialsDigestHex(previous.materials) == currentDigest
+            ) {
+                previous to entry
+            } else {
+                null
+            }
+        }
+        val record = retry?.first ?: run {
             val epoch = activeEpochs[opaqueScopeId]?.takeUnless { it in causal.revokedEpochs }
                 ?: UUID.randomUUID().toString()
             val materials = capture.cookies.map { it.toAuthMaterialItem() } + capture.extraMaterials
@@ -643,7 +671,7 @@ class AuthSourceSessionExchangePort(
         if (!lease.canTransfer(SourceSessionDirection.PUBLISH)) return
         if (!platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)) return
 
-        val queued = try {
+        val queued = retry?.second ?: try {
             store.enqueueOutbox(material, record)
         } catch (paused: AuthScopePausedException) {
             reportPausedScope(sourceId, opaqueScopeId, paused.status)

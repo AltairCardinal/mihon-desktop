@@ -86,6 +86,41 @@ class AuthSessionBidirectionalIntegrationTest {
     lateinit var tempDir: File
 
     @Test
+    fun `session publish retries the same durable wire record after repeated Git failures`() = runBlocking {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "session-queue-retry",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                assertEquals(200, peer.login("alice"))
+                assertEquals(200, peer.getProtected().first)
+                val (material, repository, _) = peer.connectionInfo()
+                val space = material.descriptor.spaceId
+                val generation = material.descriptor.generation
+                val fixture = requireNotNull(peer.ownerFixture).git
+                fixture.nextCreateBlobResponse = MockResponse(code = 500)
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                val original = peer.store.queuedOutbox(space, generation).single()
+                assertEquals(AuthRecordKind.SESSION, original.kind)
+
+                fixture.nextCreateBlobResponse = MockResponse(code = 500)
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                val retried = peer.store.queuedOutbox(space, generation)
+                assertEquals(listOf(original.recordId), retried.map { it.recordId })
+                assertTrue(retried.single().wireEnvelope.contentEquals(original.wireEnvelope))
+
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                assertTrue(peer.store.queuedOutbox(space, generation).isEmpty())
+                val transport = peer.transport(material)
+                val snapshot = transport.readSnapshot(repository, space, generation).getOrThrow()
+                val remote = mihon.data.sync.transport.AuthGitChannel(transport).receive(repository, material, snapshot)
+                assertEquals(listOf(original.recordId), remote.records.map { it.recordId })
+            }
+        }
+    }
+
+    @Test
     fun `durable source logout retries identical ciphertext after Git failure without recapture`() = runBlocking {
         startAuthServer().use { server ->
             createPrimaryProfile(
