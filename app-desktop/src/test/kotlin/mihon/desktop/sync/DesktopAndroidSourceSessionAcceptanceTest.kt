@@ -175,6 +175,29 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                                 "sourceSigner=$signer\nspace=${connection.spaceId}\n",
                         )
                         check(ready.renameTo(File(exchangeDir, "windows-ready.properties")))
+                        if (java.lang.Boolean.getBoolean("mihon.b3.hotRevoke")) {
+                            withTimeout(110_000) {
+                                while (!fixture.androidReadyForWarmRevoke.get()) {
+                                    check(!File(exchangeDir, "android-failure").isFile)
+                                    delay(100)
+                                }
+                            }
+                            val panel = runtime.panel as SyncPanelController
+                            panel.dispatch(SyncPanelAction.RevokeSourceSessionAcrossDevices(SOURCE_ID))
+                            withTimeout(10_000) {
+                                port.scopeStates.first {
+                                    it[SOURCE_ID]?.deliveryState == AuthScopeDeliveryState.REVOKED
+                                }
+                            }
+                            assertEquals(401 to "signed-out|dark", get(source, site, "/protected"))
+                            assertEquals(200 to "unmanaged", get(source, site, "/local/check"))
+                            val revokedWrites = authPathWrites()
+                            assertTrue(revokedWrites > initialAuthWrites)
+                            fixture.windowsRevokePublished.set(true)
+                            awaitPeer(exchangeDir, "android-hot-applied")
+                            assertEquals(revokedWrites, authPathWrites())
+                            return@runBlocking
+                        }
                         if (java.lang.Boolean.getBoolean("mihon.b3.hotAndroidOnly")) {
                             awaitPeer(exchangeDir, "android-hot-applied")
                             assertEquals(initialAuthWrites, authPathWrites())

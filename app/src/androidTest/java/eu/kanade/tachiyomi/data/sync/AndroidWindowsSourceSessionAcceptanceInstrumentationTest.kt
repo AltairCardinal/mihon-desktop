@@ -211,6 +211,61 @@ class AndroidWindowsSourceSessionAcceptanceInstrumentationTest {
     }
 
     @Test
+    fun applyWindowsRevocationAfterRealBrowserAndHttpWithoutRestart() = runBlocking<Unit> {
+        assumeTrue(args.getString("b3HotAndroid") == "true")
+        awaitCookieRecovery()
+        val prepared = receipts.getInt("prepareHotPID", -1)
+        assertTrue(prepared > 0)
+        assertNotEquals(prepared, Process.myPid())
+        val pid = Process.myPid()
+        val source = awaitInstalledSource()
+        val runtime = runtime()
+        try {
+            runtime.preferences.startup.set(false)
+            joinProtectedSpace(runtime)
+            val port = requireNotNull(runtime.authSourceSessionPort)
+            assertEquals(AuthScopeDeliveryState.APPLIED, port.scopeStates.value[SOURCE_ID]?.deliveryState)
+            assertEquals(204, request(source, "/local/preferences").first)
+            openAndReleaseSourceBrowser("$site/local/check")
+            assertEquals(200 to "alice|dark", request(source, "/protected"))
+            assertEquals(204, request(source, "/hot/revoke-ready").first)
+            withTimeout(20_000) {
+                while (request(source, "/hot/revoke-published").first != 204) delay(100)
+            }
+            val sync = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+            assertEquals(sync.toString(), SyncRunStatus.SUCCESS, sync.status)
+            assertEquals(AuthScopeDeliveryState.REVOKED, port.scopeStates.value[SOURCE_ID]?.deliveryState)
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            assertEquals(200 to "unmanaged", request(source, "/local/check"))
+            assertEquals(pid, Process.myPid())
+            withTimeout(8_000) {
+                while (CookieManager.getInstance().getCookie("$site/").orEmpty().contains("sid=session-alice")) {
+                    delay(25)
+                }
+            }
+            val repeated = runtime.coordinator.synchronize(SyncTrigger.MANUAL)
+            assertEquals(repeated.toString(), SyncRunStatus.SUCCESS, repeated.status)
+            assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+            assertTrue(receipts.edit().putInt("hotRevokePID", pid).commit())
+        } finally {
+            runtime.stopPanel()
+        }
+    }
+
+    @Test
+    fun warmWindowsRevocationSurvivesANewAndroidProcess() = runBlocking<Unit> {
+        assumeTrue(args.getString("b3HotAndroid") == "true")
+        awaitCookieRecovery()
+        val before = receipts.getInt("hotRevokePID", -1)
+        assertTrue(before > 0)
+        assertNotEquals(before, Process.myPid())
+        val source = awaitInstalledSource()
+        assertEquals(401 to "signed-out|dark", request(source, "/protected"))
+        assertEquals(200 to "unmanaged", request(source, "/local/check"))
+        assertTrue(!CookieManager.getInstance().getCookie("$site/").orEmpty().contains("sid=session-alice"))
+    }
+
+    @Test
     fun recoverOnColdAndroidAndLoginBobWhileDisabled() = runBlocking<Unit> {
         awaitCookieRecovery()
         val source = awaitInstalledSource()

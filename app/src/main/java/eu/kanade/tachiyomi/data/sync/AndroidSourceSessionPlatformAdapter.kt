@@ -193,8 +193,8 @@ class AndroidSourceSessionPlatformAdapter(
         val scope = CookieScope("host:${contract.host}", setOf(contract.host))
         val cold = AndroidCookieSessions.applyPatch(scope, target, deletes, expectedPreimage)
         val preserve = localPreserveKeys[contract]
-        val hot = if (!clearScope && permit != null && preserve != null && cold in HOT_FALLBACK_RESULTS) {
-            applyHot(candidate, contract, scope, target, expectedPreimage, preserve, permit)
+        val hot = if (permit != null && preserve != null && cold in HOT_FALLBACK_RESULTS) {
+            applyHot(candidate, contract, scope, target, expectedPreimage, preserve, deletes, permit)
         } else {
             null
         }
@@ -223,6 +223,7 @@ class AndroidSourceSessionPlatformAdapter(
         target: List<SessionCookie>,
         expected: List<SessionCookie>,
         preserve: Set<CookieKey>,
+        deletes: Set<CookieKey>,
         permit: PlatformSessionApplyPermit,
     ): AndroidCookieImportResult {
         if (!permit.stillAllowed()) return AndroidCookieImportResult.Conflict
@@ -234,6 +235,7 @@ class AndroidSourceSessionPlatformAdapter(
             target,
             expected,
             preserve,
+            deletes = deletes,
             authorizeCommit = { commit -> permit.commitIfCurrent(commit) ?: AndroidCookieImportResult.Conflict },
             canCommit = ::localStillCurrent,
         )

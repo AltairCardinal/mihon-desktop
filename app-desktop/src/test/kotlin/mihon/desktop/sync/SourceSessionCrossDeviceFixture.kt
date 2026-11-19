@@ -11,6 +11,7 @@ import okio.Buffer
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Shared by the two real runtime peers through loopback forwarding on an isolated emulator. */
 internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoCloseable {
@@ -22,6 +23,8 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
     val git = SyncGitHttpFixture(empty = true, repositoryOverride = repository)
     val site = MockWebServer()
     val gitRequests = ConcurrentLinkedQueue<String>()
+    val androidReadyForWarmRevoke = AtomicBoolean()
+    val windowsRevokePublished = AtomicBoolean()
 
     init {
         val gitDispatch = git.server.dispatcher
@@ -74,6 +77,11 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
                     code = 200,
                     body = cookieValues(request, "sid").sorted().joinToString(","),
                 )
+                "/hot/revoke-ready" -> {
+                    androidReadyForWarmRevoke.set(true)
+                    MockResponse(code = 204)
+                }
+                "/hot/revoke-published" -> MockResponse(code = if (windowsRevokePublished.get()) 204 else 409)
                 else -> MockResponse(code = 404)
             }
         }

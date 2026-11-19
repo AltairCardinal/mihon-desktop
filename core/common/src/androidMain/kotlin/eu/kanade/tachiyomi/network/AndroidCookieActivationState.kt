@@ -21,7 +21,11 @@ internal data class AndroidCookieActivationState(
     val reservedProfiles: List<Reservation> = emptyList(),
 ) {
     @Serializable
-    data class Route(val generation: Long, val profile: Profile)
+    data class Route(
+        val generation: Long,
+        val profile: Profile,
+        val clearedKeys: Set<CookieKey> = emptySet(),
+    )
 
     @Serializable
     data class Profile(val name: String, val providerPackage: String, val providerVersionCode: Long)
@@ -87,6 +91,7 @@ internal data class AndroidCookieActivationState(
             state.activeRoutes.forEach { (host, route) ->
                 require(validHost(host))
                 require(route.generation > 0 && validProfile(route.profile))
+                require(route.clearedKeys.size <= 16 && ownedKeys(host, route.clearedKeys))
             }
             val retained = state.retainedNamedHosts()
             require(retained.size <= MAX_RETAINED_NAMED)
@@ -102,12 +107,15 @@ internal data class AndroidCookieActivationState(
                 require(item.generation in 0L until active.generation && item.keys.size in 1..16)
                 require((item.profile == null) == (item.generation == 0L))
                 require(item.profile == null || validProfile(item.profile))
-                require(item.keys.all { it.canonicalDomain == item.host && it.partitionKey == null })
+                require(ownedKeys(item.host, item.keys))
             }
             return state
         }
 
         fun validHost(host: String): Boolean = SourceSessionMerge.canonicalCookieDomain(host) == host && ':' !in host
+
+        private fun ownedKeys(host: String, keys: Set<CookieKey>): Boolean =
+            keys.all { it.canonicalDomain == host && it.partitionKey == null }
 
         suspend fun referenceForNewProfile(name: String): Profile? = withContext(Dispatchers.Main.immediate) {
             if (!nativeProfileStorageAvailable() || currentProfileStore() == null) return@withContext null

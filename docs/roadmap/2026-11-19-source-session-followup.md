@@ -88,6 +88,8 @@ H1 正式交换热接收证据（2026-11-20）：`b3-e2e-h1-warm-red` 在同一�
 
 H1 显式冲突热应用证据（2026-11-20）：`b3-e2e-h1-conflict-red` 在受信 Android 源已使用网页及 HTTP、保留本机 Bob 并显示冲突后，复现面板选择 Windows 的 Alice 仍返回 `NEEDS_RESTART`。`h1-b3-conflict-green-apks2` 的两份 APK、定向格式及运行时与双向交换 JVM 测试通过。首次双端运行在 ADB 转发前退出，原 APK 在 `b3-e2e-h1-conflict-green-retry` 两进程复验通过，选择前 Bob 保留，选择后不重启即可访问 Alice，主题与同名 `/local` 保留，Windows 无额外授权写入。`b3-e2e-h1-conflict-cold-regression` 同版本复验 Windows 冲突选择和 Android 五阶段冷路径。成功组核对签名、安装摘要及设备退出。
 
+H1 远端热撤销证据（2026-11-20）：共享 ADB 在 `b3-e2e-h1-revoke-red` 进入应用前断开。`b3-e2e-h1-revoke-red-private` 用本任务专属 ADB 服务跑到真实用例，Windows 撤销成功后，已使用网页和 HTTP 的 Android 返回 `NEEDS_RESTART`。`h1-b3-revoke-green-apks2` 的两份 APK 及定向格式通过。`b3-e2e-h1-revoke-green` 通过同进程撤销，`b3-e2e-h1-revoke-restart-green` 使用新增测试 APK 再验证同进程清除及重启后 401，主题和 `/local` 保留，旧默认仓根路径 Cookie 已清除，Windows 未收到回传写入。`h1-activation-revoke-requires-absence-proof` 复验缺少受管组时没有对应撤销记录则保留旧仓。成功组核对签名、安装摘要、模拟器及独立 ADB 退出。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

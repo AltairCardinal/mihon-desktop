@@ -134,15 +134,17 @@ internal class AndroidCookieImportEngine(
         cookies: List<SessionCookie>,
         expected: List<SessionCookie>,
         preserve: Set<CookieKey>,
+        deletes: Set<CookieKey>,
         authorizeCommit: suspend (operation: () -> AndroidCookieImportResult) -> AndroidCookieImportResult,
         canCommit: () -> Boolean,
     ): AndroidCookieImportResult = owned { caller ->
         val host = scope.allowedHosts.singleOrNull() ?: return@owned AndroidCookieImportResult.NeedsAdapter
         val activation = activationJournal ?: return@owned AndroidCookieImportResult.NeedsAdapter
-        val managed = cookies.mapTo(linkedSetOf()) { it.key }
+        val managed = cookies.mapTo(linkedSetOf()) { it.key } + deletes
         val keys = managed + preserve
         if (keys.size > limits.maxCookies) return@owned AndroidCookieImportResult.BudgetExceeded
-        if (managed.isEmpty() || managed.size != cookies.size ||
+        if (managed.isEmpty() || managed.size != cookies.size + deletes.size ||
+            (cookies.isNotEmpty() && deletes.isNotEmpty()) ||
             expected.size != expected.map { it.key }.toSet().size ||
             expected.any { it.key !in managed } || managed.any { it in preserve } ||
             !supported(scope, keys, cookies) || !supported(scope, keys, expected)
@@ -173,7 +175,7 @@ internal class AndroidCookieImportEngine(
                 val before = snapshot(scope, keys, old)
                 val validation = SourceSessionMerge.validateImport(
                     before,
-                    before.copy(cookies = desired),
+                    before.copy(cookies = desired, explicitDeletes = deletes),
                     limits = limits,
                 )
                 if (validation != null) {
@@ -188,7 +190,7 @@ internal class AndroidCookieImportEngine(
                 val previous = state.activeRoutes[host]
                 if (previous?.generation == Long.MAX_VALUE) return@owned AndroidCookieImportResult.BudgetExceeded
                 val generation = previous?.generation ?: 0L
-                val activeRoute = AndroidCookieActivationState.Route(generation + 1, standby.profile)
+                val activeRoute = AndroidCookieActivationState.Route(generation + 1, standby.profile, deletes)
                 val retirement = AndroidCookieActivationState.Retirement(
                     host,
                     generation,
@@ -250,8 +252,11 @@ internal class AndroidCookieImportEngine(
                 val state = AndroidCookieActivationState.decode(raw)
                 val confirmed = withTimeoutOrNull(5_000) {
                     if (pending.record !in state.pendingRetirements) return@withTimeoutOrNull false
+                    val route = state.activeRoutes.getValue(pending.record.host)
                     pending.previous.flush()
-                    if (!retireGroup(pending.record, active, pending.previous)) return@withTimeoutOrNull false
+                    if (!retireGroup(pending.record, active, pending.previous, route.clearedKeys)) {
+                        return@withTimeoutOrNull false
+                    }
                     val next = state.pendingRetirements.map {
                         if (it == pending.record) it.copy(cleared = true) else it
                     }
@@ -286,7 +291,8 @@ internal class AndroidCookieImportEngine(
                     } else {
                         routes.namedManagers[retirement.profile]
                     }
-                    old != null && old !== active && retireGroup(retirement, active, old)
+                    val route = routes.state.activeRoutes.getValue(retirement.host)
+                    old != null && old !== active && retireGroup(retirement, active, old, route.clearedKeys)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -305,12 +311,15 @@ internal class AndroidCookieImportEngine(
         retirement: AndroidCookieActivationState.Retirement,
         active: CookieManager,
         previous: CookieManager,
+        clearedKeys: Set<CookieKey>,
     ): Boolean {
         val scope = CookieScope("retire:${retirement.host}", setOf(retirement.host))
         val keys = retirement.keys
         if (!supported(scope, keys, emptyList(), expired = true)) return false
         val live = read(keys, active) ?: return false
-        if (live.mapTo(mutableSetOf()) { it.key } != keys || !supported(scope, keys, live)) return false
+        val liveKeys = live.mapTo(mutableSetOf()) { it.key }
+        val verifiedClear = liveKeys.isEmpty() && keys == clearedKeys
+        if ((liveKeys != keys && !verifiedClear) || !supported(scope, keys, live)) return false
         val old = read(keys, previous) ?: return false
         if (!supported(scope, keys, old, expired = true)) return false
         return old.isEmpty() || write(keys, emptyList(), previous)
