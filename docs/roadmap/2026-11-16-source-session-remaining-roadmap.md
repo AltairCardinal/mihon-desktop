@@ -140,7 +140,7 @@ RS-03C 已完成；RS-03E 原批准上限3小时45分钟，按本批结论提前
 
 ### RS-04B — 独立 auth Git 通道
 
-- [ ] **结果**：复用真实 transport 发布/接收 RS-04A 密文，书架及旧客户端读写保留 auth 文件。
+- [x] **结果**：复用真实 transport 发布/接收 RS-04A 密文，书架及旧客户端读写保留 auth 文件。
 - **工作**：实现 `.mihon-sync/auth-v1/` 的有界 index/current heads 和恢复上传；统一在实际最新 tree 上协调普通/auth 发布，复用现有 ref 竞争处理。
 - **验证**：MockWebServer Git 协议测试覆盖上传重试、竞争、旧协议真实解码/回写、未知文件保留、坏 auth 隔离且书架继续；共享网络/授权故障仍正确报告。
 - **完成边界**：可被 RS-05 调用的 transport，不表示接收设备已登录；不扩展普通阅读事件类别或建立永久逐 Cookie 日志。
@@ -361,3 +361,9 @@ RS-03C 从现有 Android Cookie instrumentation、真实 WebView/HTTP 与清除�
 - 基线 `08a18bbb0e`。先在 `JvmAuthSessionProtocolTest` 取得行为红测 `rs04a-domain-red`，随后实现 `domain` 共享协议与 `data` 加密持久存储。
 - 实现：`AuthSessionProtocol` 与 `AuthSessionCryptoCodec` 固定 `authVersion=1`、64 KiB 明文 / 256 Cookie / 128 KiB 单记录 / 8 冲突头 / 256 撤销 epoch / 5 分钟 session-only 窗口硬上限；基于空间密码密钥经 HKDF-SHA256 派生独立 `encryptionKey` 与 `namingKey`，HMAC-SHA256 生成不透明 64-hex `opaqueScopeId`，复用 `SyncAeadEngine`（AES-256-GCM）并以字节长度前缀 AAD 绑定 `spaceId/generation/authVersion/opaqueScopeId/recordId/recordKind`；None 空间一律拒绝零秘密输出。`AuthScopeCausalState` 实现 Session/Revoke 乱序到达、未知新 epoch 与 Revoke 并发待确认、压缩保留撤销水位与 tombstone 超限暂停。SQLDelight 唯一 schema 新增 `sync_auth.sq` 与幂等迁移 `47.sqm`（schema 47→48）及 `DatabaseMigration` 结构核验，`AuthSessionStore` 原子持久化加密 outbox/inbox、因果水位与应用收据，与平台原生补偿 journal 分离。
 - 定向验证：共享契约 `JvmAuthSessionProtocolTest`（5 项）+ `AndroidAuthSessionProtocolTest`（5 项）通过（`rs04a-domain-green2`）；`AuthSessionStoreTest`（4 项：47→48 文件迁移、重启恢复且原始 SQLite 零明文秘密、事务回滚/None/错密钥拒绝、ephemeral 进程重启作废与压缩后撤销防重放）+ `SyncAttemptClockMigrationTest`（2 项）+ `DatabaseMigrationCompatibilityTest`（19 项）合计 25 项全部通过（`rs04a-store-test3`）。8 个本批 Kotlin 文件定向 Spotless（`rs04a-format2`）与 `git diff --check` 通过。下一项 RS-04B。
+
+### RS-04B — 独立 auth Git 通道（2026-11-19）
+
+- 基线 `d276768c95`。先在 `AuthGitChannelTest` 取得行为红测 `rs04b-red3`，再完成生产实现。
+- 实现：在 `GitHubSyncTransport` 增加窄内部入口（`readAuthBlob`、`verifyPrivateRepositoryForAuth`、`commitOnBaseTree`），新增 `AuthGitChannel` 在 `.mihon-sync/auth-v1/index.enc` 与 `.mihon-sync/auth-v1/scopes/<opaqueScopeId>/heads/<recordId>.enc` 发布/接收 RS-04A 密文；强制 Password 空间与私有仓库、2000 auth 文件 / 20000 总树预算与单轮 32 scope / 1 MiB 预算；基于实际最新 `base_tree` 提交并复用非强推 ref 竞争重试与精确 blob 幂等恢复；坏 auth 文件逐条隔离、共享 401/网络故障照常上抛，不修改旧书架 `SyncCategory`/`SyncObjectType`。
+- 定向验证：`AuthGitChannelTest`（3 项 MockWebServer 真实 Git Data API 协议测试：auth 发布/接收与旧 `SyncBatchSyncService` 书架读写共存且保留 `README.md` 与 auth 文件、409/422 竞争重试与零重复提交幂等恢复且零强推、坏 auth blob 隔离且书架继续同步与 401 授权错误传播）及 3 个 Kotlin 文件定向 Spotless（`rs04b-green5`）与 `git diff --check` 全部通过。下一项 RS-05A。

@@ -859,6 +859,44 @@ class GitHubSyncTransport(
         Result.failure(error)
     }
 
+    internal suspend fun readAuthBlob(repository: SyncRepository, sha: String): ByteArray =
+        getBlob(repository, sha, cache = true, bodyWorkKey = "auth:blob:$sha").content
+
+    internal suspend fun verifyPrivateRepositoryForAuth(repository: SyncRepository): Boolean =
+        getRepositoryInfo(repository).private
+
+    internal suspend fun commitOnBaseTree(
+        repository: SyncRepository,
+        baseSnapshot: SyncSnapshot,
+        payloads: List<Pair<String, ByteArray>>,
+        operationKey: String,
+    ): String {
+        val entries = SyncTreeEntryPayloadPlanner.plan(
+            payloads,
+            baseTreeSha = baseSnapshot.tree.sha,
+        ).map { planned ->
+            val sha = planned.inlineContent?.let { "" }
+                ?: createBlob(repository, planned.bytes, "$operationKey:blob:${planned.path}").sha
+            SyncGitTreeEntry(
+                planned.path,
+                "100644",
+                "blob",
+                sha,
+                planned.bytes.size.toLong(),
+                planned.inlineContent,
+            )
+        }
+        val tree = createTree(repository, baseSnapshot.tree.sha, entries, "$operationKey:tree:${baseSnapshot.tree.sha}")
+        val commit = createCommit(
+            repository,
+            tree.sha,
+            baseSnapshot.head,
+            "$operationKey:commit:${tree.sha}:${baseSnapshot.head}",
+        )
+        updateRef(repository, commit.sha, "$operationKey:ref:${commit.sha}")
+        return commit.sha
+    }
+
     override suspend fun initialize(
         repository: SyncRepository,
         spaceId: String,
