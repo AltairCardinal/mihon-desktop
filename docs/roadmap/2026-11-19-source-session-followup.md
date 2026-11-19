@@ -74,6 +74,8 @@ H1 内部激活与 HTTP 证据（2026-11-20）：`h1-activation-activate-late-re
 
 `h1-activate-extended-test-apk` 的定向格式和测试 APK 通过，使用相同宿主补验三组。`h1-activation-activate-late-trailers-green` 两进程验证旧读完和关闭响应时的尾部 Cookie 仅写旧仓，活跃仓观察没有产生旧写入事件，当前 HTTP 仍返回 200。`h1-activation-activate-revoked-before-commit-green` 三进程验证原生写完后调用方失效，日志保持原路由，已写的预留跨进程隔离，下一次准备选择另一原生名。`h1-activation-activate-after-restart-green` 三进程验证真实激活产出的日志驱动启动退役，仅清旧根路径 SID，主题及同名 `/local` 保留。各组核对 APK 签名与安装摘要，模拟器均退出。网页绑定、运行中退役及交换入口仍待验。
 
+H1 内置浏览器启动证据（2026-11-20）：`h1-activation-webview-named-red` 先确认命名仓存在且有账号，随后实际 `WebViewActivity` 未发出受保护页请求。`h1-webview-named-green-apks2` 的两份 APK 和定向格式通过。`h1-activation-webview-named-green` 两进程验证同一入口的网页请求带命名仓账号，网页响应回写到命名仓，正式导出同步读到新值，默认仓原账号保留。`h1-activation-browser-cold-guard-green` 复验实际默认仓 Activity 关闭后冷导入仍须重启。签名、安装摘要及退出均已核对。持续打开的页面、后台 WebView 和真正交换阶段仍待验。
+
 ## 第三阶段 · 固定中文图源与 macOS
 
 S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行包含独立预研和有条件的实施/验证预算，预研先用原计划固定版本确定实际材料及一个可推翻方案的受保护请求。出现新增平台能力时按证据重估该行。单向通过、公开站点不可用、材料仅本机分别记录。

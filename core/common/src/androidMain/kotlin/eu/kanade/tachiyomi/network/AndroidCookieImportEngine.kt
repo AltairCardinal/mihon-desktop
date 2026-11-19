@@ -50,7 +50,7 @@ internal class AndroidCookieImportEngine(
                             routes.namedManagers[reservation.profile]?.let { reservation.profile to it }
                         }.toMap()
                     }
-                    gate.restoreActivationRoutes(routes?.managers.orEmpty())
+                    gate.restoreActivationRoutes(routes)
                     activationRead = true
                 }
                 if (journal.read() == null) {
@@ -183,7 +183,7 @@ internal class AndroidCookieImportEngine(
                 if (read(keys, current)?.toSet() != old.toSet()) return@owned AndroidCookieImportResult.Conflict
                 gate.publishHot(
                     host,
-                    manager,
+                    AndroidCookieSessions.NamedBackend(standby.profile.name, manager),
                     revision,
                     canCommit = {
                         caller.ensureActive()

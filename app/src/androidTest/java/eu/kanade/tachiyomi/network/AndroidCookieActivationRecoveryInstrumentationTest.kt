@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.network
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Process
 import android.webkit.CookieManager
@@ -9,6 +10,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import eu.kanade.presentation.more.settings.screen.clearWebsiteCookiesForSettings
+import eu.kanade.tachiyomi.ui.webview.WebViewActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -631,6 +633,47 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
         assertEquals(original, oldStore)
     }
 
+    @Test
+    fun internalBrowserUsesTheActiveNamedNativeProfile() = runBlocking<Unit> {
+        awaitRestart()
+        assertNamedProfilePrecondition()
+        val requested = CountDownLatch(1)
+        server { request ->
+            if (request.url.encodedPath != "/named-browser") return@server null
+            val loggedIn = request.headers["Cookie"].orEmpty().split(';')
+                .map(String::trim).any { it == "$SID=named-session" }
+            requested.countDown()
+            if (loggedIn) {
+                MockResponse.Builder().body("<html><body>Named account</body></html>")
+                    .addHeader("Content-Type", "text/html")
+                    .addHeader("Set-Cookie", "$SID=browser-renewed; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600")
+                    .build()
+            } else {
+                MockResponse(code = 401)
+            }
+        }.use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val url = "http://$HOST:${server.port}/named-browser"
+            val activity = instrumentation.startActivitySync(
+                WebViewActivity.newIntent(context, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            try {
+                assertTrue(
+                    "The real WebViewActivity must open the protected page",
+                    withContext(Dispatchers.IO) { requested.await(8, TimeUnit.SECONDS) },
+                )
+                withTimeout(8_000) {
+                    while ("$SID=browser-renewed" !in namedCookieHeader()) delay(50)
+                }
+                assertTrue("$SID=default-session" in defaultLocalCookies())
+                assertEquals("browser-renewed", productionSnapshot().cookies.single { it.key == MANAGED }.value)
+            } finally {
+                instrumentation.runOnMainSync { activity.finish() }
+                instrumentation.waitForIdleSync()
+            }
+        }
+    }
+
     private suspend fun assertNamedProfilePrecondition() {
         assertTrue("The named store must contain the staged SID", "$SID=named-session" in namedCookieHeader())
     }
@@ -795,6 +838,7 @@ class AndroidCookieActivationRecoveryInstrumentationTest {
             "missing-named",
             "clear-while-missing",
             "known-named",
+            "webview-named",
             "provider-mismatch",
             "retire-default",
             "retire-unavailable",

@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.util.view.setComposeContent
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
@@ -64,7 +65,7 @@ class WebViewActivity : BaseActivity() {
         }
 
         val url = intent.extras?.getString(URL_KEY) ?: return
-        if (!network.sessions.allowWebView()) {
+        if (!network.sessions.canOpenBrowser(url.toHttpUrlOrNull()?.host)) {
             toast(MR.strings.source_session_recovery_pending, Toast.LENGTH_LONG)
             finish()
             return

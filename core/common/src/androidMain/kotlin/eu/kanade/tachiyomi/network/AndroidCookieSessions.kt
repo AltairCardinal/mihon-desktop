@@ -3,6 +3,9 @@ package eu.kanade.tachiyomi.network
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.WebView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
 import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.HttpUrl
@@ -44,10 +47,11 @@ object AndroidCookieSessions {
     private var writeRevision = 0L
     private var readers = 0
     private var nativePending = 0
-    private var activationRoutes = emptyMap<String, CookieManager?>()
+    internal data class NamedBackend(val name: String, val manager: CookieManager)
+    private var activationRoutes = emptyMap<String, NamedBackend?>()
     internal class CallRoutes(
         val call: Call,
-        val managers: Map<String, CookieManager?>,
+        val managers: Map<String, NamedBackend?>,
     )
     private val calls = mutableMapOf<Call, CallRoutes?>()
     private val denied = mutableSetOf<Call>()
@@ -89,9 +93,43 @@ object AndroidCookieSessions {
         }
     }
 
-    internal fun restoreActivationRoutes(routes: Map<String, CookieManager?>) = synchronized(lock) {
+    class BrowserProfile internal constructor(
+        internal val backend: NamedBackend?,
+    ) {
+        fun bind(view: WebView): Boolean {
+            val named = backend ?: return true
+            return runCatching {
+                val store = ProfileStore.getInstance()
+                if (named.name !in store.allProfileNames) return@runCatching false
+                val existing = store.getProfile(named.name) ?: return@runCatching false
+                if (existing.name != named.name || existing.cookieManager !== named.manager) return@runCatching false
+                WebViewCompat.setProfile(view, named.name)
+                val bound = WebViewCompat.getProfile(view)
+                bound.name == named.name && bound.cookieManager === named.manager
+            }.getOrDefault(false)
+        }
+    }
+
+    fun canOpenBrowser(host: String?): Boolean = synchronized(lock) { browserProfileAvailable(host) }
+
+    fun browserProfile(host: String?): BrowserProfile? = synchronized(lock) {
+        if (!browserProfileAvailable(host)) return@synchronized null
+        everCreated = true
+        BrowserProfile(host?.let(activationRoutes::get))
+    }
+
+    private fun browserProfileAvailable(host: String?): Boolean =
+        phase == AndroidCookieSessionStatus.Ready &&
+            eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible &&
+            (activationRoutes.isEmpty() || host?.let(activationRoutes::get) != null)
+
+    internal fun restoreActivationRoutes(routes: AndroidCookieActivationState.Restored?) = synchronized(lock) {
         check(phase == AndroidCookieSessionStatus.Initializing)
-        activationRoutes = routes.toMap()
+        activationRoutes = routes?.let { restored ->
+            restored.state.activeRoutes.mapValues { (host, route) ->
+                restored.managers[host]?.let { NamedBackend(route.profile.name, it) }
+            }
+        }.orEmpty()
     }
 
     internal fun allowsDefaultHost(host: String): Boolean = synchronized(lock) { host !in activationRoutes }
@@ -105,12 +143,12 @@ object AndroidCookieSessions {
     }
 
     private fun managerFor(
-        routes: Map<String, CookieManager?>,
+        routes: Map<String, NamedBackend?>,
         host: String,
         default: CookieManager?,
     ): CookieManager? {
         if (host !in routes) return default
-        return routes[host] ?: throw IOException("Cookie profile recovery is pending for this host")
+        return routes[host]?.manager ?: throw IOException("Cookie profile recovery is pending for this host")
     }
 
     internal fun requireDefaultHost(host: String) {
@@ -165,7 +203,7 @@ object AndroidCookieSessions {
 
     internal fun publishHot(
         host: String,
-        manager: CookieManager,
+        backend: NamedBackend,
         revision: Long,
         canCommit: () -> Boolean,
         persist: () -> Boolean,
@@ -173,7 +211,7 @@ object AndroidCookieSessions {
         if (hotWriteRevision() != revision || !canCommit()) return@synchronized AndroidCookieImportResult.Conflict
         if (!persist()) return@synchronized AndroidCookieImportResult.StorageFailure
         AndroidCookieChanges.authorityBoundary()
-        activationRoutes = activationRoutes + (host to manager)
+        activationRoutes = activationRoutes + (host to backend)
         AndroidCookieImportResult.Applied
     }
 

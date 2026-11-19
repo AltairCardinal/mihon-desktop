@@ -49,6 +49,7 @@ import eu.kanade.presentation.components.WarningBanner
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.network.AndroidCookieChanges
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases
 import eu.kanade.tachiyomi.util.system.getHtml
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
@@ -82,7 +83,8 @@ fun WebViewScreenContent(
     onUrlChange: (String) -> Unit = {},
     nativeWebViewFactory: (Context) -> WebView = { WebView(it) },
 ) {
-    if (!eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) {
+    val profile = remember(url) { AndroidCookieSessions.browserProfile(url.toHttpUrlOrNull()?.host) }
+    if (profile == null) {
         WarningBanner(textRes = MR.strings.source_session_recovery_pending)
         return
     }
@@ -115,6 +117,7 @@ fun WebViewScreenContent(
 
     var currentUrl by remember { mutableStateOf(url) }
     var showCloudflareHelp by remember { mutableStateOf(false) }
+    var profileUnavailable by remember { mutableStateOf(false) }
 
     val webClient = remember {
         object : AccompanistWebViewClient() {
@@ -271,7 +274,9 @@ fun WebViewScreenContent(
                         },
                     )
 
-                    if (showCloudflareHelp) {
+                    if (profileUnavailable) {
+                        WarningBanner(textRes = MR.strings.source_session_recovery_pending)
+                    } else if (showCloudflareHelp) {
                         Surface(
                             modifier = Modifier.padding(8.dp),
                         ) {
@@ -350,8 +355,14 @@ fun WebViewScreenContent(
                         currentWindow.webView
                             ?: nativeWebViewFactory(context).also { webView ->
                                 currentWindow.webView = webView
-                                currentWindow.popupMessage?.let {
-                                    initializePopup(webView, it)
+                                if (profile.bind(webView)) {
+                                    currentWindow.popupMessage?.let {
+                                        initializePopup(webView, it)
+                                    }
+                                } else {
+                                    webView.settings.blockNetworkLoads = true
+                                    currentWindow.state.content = WebContent.NavigatorOnly
+                                    profileUnavailable = true
                                 }
                             }
                         ).also { pageOwner.register(currentWindow, it) }
