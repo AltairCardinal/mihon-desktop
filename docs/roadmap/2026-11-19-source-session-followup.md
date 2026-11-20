@@ -176,6 +176,8 @@ M 包内键盘后退（2026-11-20）。在 macOS 14.8.4 x86_64 的预览 `0.11.2
 
 最终预览 `20261120T100317Z-19859` 基于 `3ac32598ab` 与两处产品文件差异，清单记录 `dirty=true` 及产品输入摘要。两份新配置经统一入口执行相同的网页焦点和键盘场景。第一次按键回到原表单并保留两窗口，目录各一次 401、零次 200。等表单与窗口稳定后第二次按键，一次归还、一次目录 200，观察到一部作品，两个 UA 均匹配。两轮实例、包装器和辅助进程均正常退出，相关端口全部释放。Kotlin 定向格式和独立审查通过。证据见 `.gradle-coordinator/mac-source-wk-probe/` 的 `source-keyboard-back.json`、`source-keyboard-back-verified.sample.txt`、`source-keyboard-back-verified.threads.txt`、`source-keyboard-back-final.json`、`source-keyboard-back-repeat.json` 及预览清单。测试使用进程定向原生事件和回环夹具。连续快速按键、跨源历史与代理一致性另验。
 
+M 包内连续键盘后退（2026-11-20）。Mac 恢复连接后复用 `20261120T100317Z-19859`，重新核对应用包树摘要，用新配置经统一入口进入本地图源登录。原生表单提交后，逐事件核对目标窗口并连续发送两次 Option+←，两次按下间隔 321.362 ms，期间未等待网页稳定。第二次按下后已回到主窗口，输入保护因网页失焦停止发送最后一次抬键。目录只有初始一次 401 和归还后一次 200，恢复一项作品，两个 UA 均匹配。应用、包装器和辅助进程已退出，两个测试端口均释放。报告见 `.gradle-coordinator/mac-source-wk-probe/source-keyboard-back-pair.json` 及同名 `.controls.json`。这组只覆盖该间隔及同源历史，更短间隔、跨源历史及代理出口一致性仍待验。
+
 M 包内网络模式边界（2026-11-20）：同一预览用两份全新配置分别验证默认“跟随系统”与显式“直连”，读回隔离偏好分别为 `SYSTEM`、`DIRECT`。两组受管 HTTP 都以预期 UA 向回环目录发出一次请求并收到 401。原生点击登录后，界面均显示当前网络设置不可用于网页。两组站点页请求、登录及目录重试计数均为零，应用、包装器、辅助进程及端口正常退出。此 Mac 的系统配置同时有 HTTP、HTTPS、SOCKS 和绕过项，不能用单个无绕过的 CONNECT 端点表达。此轮未修改系统设置。证据见 `.gradle-coordinator/mac-source-wk-probe/source-system-preview.json`、`source-direct-preview.json` 及各自的控件报告。显式 CONNECT 的通过范围见上述 HTTPS 定向测试。
 
 M 包内代理拒绝对照（2026-11-20）：在 macOS 14.8.4 x86_64 使用 `0.11.24.10.5f070be` 的隔离配置，受管目录经显式代理到达回环源站并收到 401。随后代理对夹具登录 URL 返回 503，控制请求核实该状态。原生点击登录并聚焦网页区后仍出现夹具表单，源站收到一次带预期 UA 的网页请求，代理没有收到本次网页请求。取消后目录仍仅一次 401，零登录提交。首轮未聚焦网页区，无法观察表单，已保留该轮结果。第二轮补齐表单观测，两轮应用、包装器和端口均已退出或释放。报告位于 `.gradle-coordinator/mac-source-wk-probe/` 的 `source-proxy-denied.json` 和 `source-proxy-denied-focused.json` 及对应控件记录。显式代理配置下的出口一致性还缺这条回环 HTTP 路径。
@@ -244,6 +246,10 @@ S3 Windows 产品清除及冷恢复（2026-11-20）。已将 CCC 浏览器确认
 S3 大邻键补验（2026-11-20）。`s3-ccc-large-neighbor-red-confirm` 复现同源大值使原生清除返回失败。现在以固定四键的布尔校验替代同源枚举，仍绑定受保护顶层文档的唯一隔离上下文。WebView2 重开后验证四个声明键均消失，同源 106,496 字符的邻值完整保留。沿用拒绝代理及禁用网页脚本的隔离设置。`s3-ccc-large-neighbor-formatted` 的格式和 12 项原生定向用例通过，独立审查通过。
 
 S3 清除确认接线补验（2026-11-20）。在生产 DI 中注册固定签名 CCC 扩展，给真实控制器提供仅由本机拒绝转发代理回应的 HTTP 页面。隐藏原生宿主运行 WebView2，离屏 Compose 挂载生产清除控件并执行其点击动作。打开弹层显示 CCC 本机清除范围。取消后 Cookie、版本、代次、安全存储令牌和扩展实例均保留。再次打开并确认后，WebView2 专用清除宿主按生产 HTTPS origin 运行，活动会话关闭，受管 Cookie 和应用安全存储令牌清空，扩展实例替换，原代理仍只有首次页面请求。`s3-ccc-confirm-ui-focused` 的格式及 8 项控件、普通清除与 CCC 定向用例通过。这次使用合成页面并从真实控制器打开，公开 HTTPS 登录入口及前台物理鼠标另验。
+
+S3 Android 原插件站点存储（2026-11-20）。在全新 x86_64 API 36 模拟器和 WebView `133.0.6943.137` 上，沿用生产的签名信任、私有扩展安装、SourceManager 及卸载入口。固定 `02402ef` 的 CCC 1.6.4 APK 原字节与签名已核验。在准确的 HTTPS origin 上用原生 WebView 写入合成 `accessToken`，再让原 APK 自己读取。现场回环 TLS 收到目录及读图请求，四次请求均用令牌 A。网页已改用 B 时，旧实例仍用 A，原插件仍解出 A 的读图密钥。由扩展管理器卸载再安装后，新实例的两次请求均用 B，解出 B 的读图密钥。六次请求均带 Android CookieJar 中的合成 Cookie。新实例读到过期令牌时明确要求重新登录，回环 API 无新增请求。
+
+首轮探针只删除扩展文件，等待 SourceManager 注销超时。改用生产管理器后，下一轮观察到一次 WebView 请求被本机的拒绝代理拦下，该代理不转发。最终轮 `s3-ccc-android-storage-apks-final` 的定向格式、Debug 主 APK 和测试 APK 构建及一项 ART 测试通过。两份 APK 的签名及安装摘要一致，模拟器已退出，专用 ADB 端口已释放。证据见 `.gradle-coordinator/s3-ccc-art-run-v3/`。这轮覆盖原 APK 在 Android 的实际读取、缓存和过期行为。公开站点的配套 Cookie 与刷新约定、Android 整组应用接线和同仓双向交换仍待验。
 
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
@@ -372,7 +378,7 @@ Mac 内存分类补测（2026-11-20）。复用 macOS 14.8.4 x86_64 及预览 `0
 | 平台 | 已验证路径 | 站点及剩余验收 |
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。本地生产窗口已验实体中文 IME。真实站点账号和人工验证码待验。 |
-| Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。真实站点账号和实体设备路径待验。 |
+| Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 在本地夹具用固定签名再漫画、Komiic 和 CCC 原 APK 验证对应请求。真实站点账号、站点材料双向交换和实体设备路径待验。 |
 | macOS 14.8.4 x86_64 | 回环 HTTPS 定向测试覆盖经 CONNECT 登录、取消、清除重开、到期精度和同页旧代次零重试。预览包内通过实际图源页登录归还、详情普通返回、工具栏后退、取消、清除重开和离开图源零重试。受管 HTTP 和离屏 WKWebView 归还均与 Android 通过同仓双向交换、冲突与撤销。 | 当前入口只接受显式 HTTP CONNECT 配置。包内已验证同页替换代次后零重试。包内网页归还与 Android 同仓双向交换、冲突选择及撤销均已通过合成夹具。实际代理出口一致性和真实站点待验。 |
 
 原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 的替代退役方案已更新专项预算，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。
