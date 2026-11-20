@@ -4,6 +4,7 @@ import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.tree.ClassNode
+import org.objectweb.asm.tree.InsnList
 import org.objectweb.asm.tree.InsnNode
 import org.objectweb.asm.tree.LdcInsnNode
 import org.objectweb.asm.tree.MethodInsnNode
@@ -25,6 +26,9 @@ internal object CreativeComicJvmCompatibility {
         "(Ljava/lang/String;Ljava/lang/String;Leu/kanade/tachiyomi/a/a/a/w;)Ljava/lang/Object;"
     private const val BRIDGE_DESCRIPTOR =
         "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+    private const val REQUEST_METHOD_DESCRIPTOR =
+        "(Leu/kanade/tachiyomi/a/a/a/m;Lokhttp3/Interceptor\$Chain;)Lokhttp3/Response;"
+    private const val STORAGE_BRIDGE = "mihon/desktop/extension/CreativeComicBrowserStorage"
     private const val ORIGINAL_JAR_SHA256 = "076e6e8ad393ca675baa7b8a797e3dfcedb15e11db21fa3f20f87b889f2f1976"
     private const val ORIGINAL_LOGICAL_SHA256 = "cca3def9e5151be9f4b5e65d12a7fc5707bef3df49ec20e4fc6306896a194dc5"
     private const val PAGE_ADAPTED_LOGICAL_SHA256 = "f38bfe25dd6768e60240d0fe19dc04cf5f02bdf4e3904143bada2b23d469412f"
@@ -72,7 +76,7 @@ internal object CreativeComicJvmCompatibility {
                 }
                 val hash = digest.digest().joinToString("") { "%02x".format(it) }
                 val expected = if (original) ORIGINAL_LOGICAL_SHA256 else PAGE_ADAPTED_LOGICAL_SHA256
-                if (hash == expected) entries[CLASS_ENTRY]?.let(::adaptTokenRead) else null
+                if (hash == expected) entries[CLASS_ENTRY]?.let(::adaptMaterialAccess) else null
             }
         }
     } catch (_: IOException) {
@@ -86,10 +90,35 @@ internal object CreativeComicJvmCompatibility {
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(it) }
 
-    private fun adaptTokenRead(bytes: ByteArray): ByteArray {
+    private fun adaptMaterialAccess(bytes: ByteArray): ByteArray {
         val source = ClassNode(Opcodes.ASM9)
         ClassReader(bytes).accept(source, 0)
         require(source.name == CLASS_NAME.replace('.', '/'))
+        adaptTokenRead(source)
+        val request = source.methods.single { it.name == "a" && it.desc == REQUEST_METHOD_DESCRIPTOR }
+        require(request.access and Opcodes.ACC_STATIC != 0)
+        require(
+            request.instructions.filterIsInstance<MethodInsnNode>().count {
+                it.opcode == Opcodes.INVOKEINTERFACE && it.owner == "okhttp3/Interceptor\$Chain" && it.name == "proceed"
+            } == 1,
+        )
+        request.instructions.insert(
+            InsnList().apply {
+                add(VarInsnNode(Opcodes.ALOAD, 0))
+                add(
+                    MethodInsnNode(
+                        Opcodes.INVOKESTATIC,
+                        STORAGE_BRIDGE,
+                        "requireRequestAccess",
+                        "(Ljava/lang/Object;)V",
+                    ),
+                )
+            },
+        )
+        return ClassWriter(0).also(source::accept).toByteArray()
+    }
+
+    private fun adaptTokenRead(source: ClassNode) {
         val target = source.methods.single { it.name == "a" && it.desc == TOKEN_METHOD_DESCRIPTOR }
         require(target.access and (Opcodes.ACC_PRIVATE or Opcodes.ACC_STATIC) == Opcodes.ACC_PRIVATE)
         require(
@@ -110,7 +139,7 @@ internal object CreativeComicJvmCompatibility {
         target.instructions.add(
             MethodInsnNode(
                 Opcodes.INVOKESTATIC,
-                "mihon/desktop/extension/CreativeComicBrowserStorage",
+                STORAGE_BRIDGE,
                 "read",
                 BRIDGE_DESCRIPTOR,
                 false,
@@ -119,7 +148,6 @@ internal object CreativeComicJvmCompatibility {
         target.instructions.add(InsnNode(Opcodes.ARETURN))
         target.maxLocals = 2
         target.maxStack = 4
-        return ClassWriter(0).also(source::accept).toByteArray()
     }
 
     private fun signatureMetadata(name: String): Boolean {

@@ -416,9 +416,9 @@ internal class ExtensionClassLoader(
         return super.findClass(name)
     }
 
-    internal suspend fun readCreativeComicToken(permit: Any): String? {
-        check(CreativeComicBrowserStorage.permitsRead(permit)) { "CCC source identity unavailable" }
-        return checkNotNull(creativeComicStorage) { "CCC source registration is unavailable" }.read()
+    internal fun creativeComicRegistration(permit: Any): CreativeComicBrowserStorage.Registration {
+        check(CreativeComicBrowserStorage.permitsAccess(permit)) { "CCC source identity unavailable" }
+        return checkNotNull(creativeComicStorage) { "CCC source registration is unavailable" }
     }
 
     override fun close() {

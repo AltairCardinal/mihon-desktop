@@ -3,6 +3,7 @@ package mihon.desktop.extension
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.runBlocking
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.CredentialBackend
@@ -30,6 +31,7 @@ import tachiyomi.core.common.preference.DesktopPreferenceStore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.jar.Attributes
@@ -186,6 +188,15 @@ class Sb07RealExtensionLoadingTest {
                         val imageUrl = "https://storage.googleapis.com/ccc-www/fs/chapter_content/encrypt/" +
                             "fixture-page/2#fixture-page-key"
                         assertEquals(imageUrl, resolveSourceImageUrl(refreshed as CatalogueSource, page))
+                        val staleClient = (refreshed as HttpSource).client
+                        val staleRequest = Request.Builder()
+                            .url(
+                                "https://api.creative-comic.tw/book?page=1&rows_per_page=24&sort_by=like_count&class=2",
+                            )
+                            .header("Authorization", "Bearer $token")
+                            .build()
+                        staleClient.newCall(staleRequest).execute().use { assertEquals(200, it.code) }
+                        assertEquals("Bearer $token", transport.requests.last().headers["Authorization"])
 
                         val updated = "updated.$claims.synthetic"
                         assertTrue(secure.compareAndSet(CreativeComicBrowserStorage.RECORD_KEY, token, updated))
@@ -198,6 +209,13 @@ class Sb07RealExtensionLoadingTest {
                         assertInstanceOf(
                             IllegalStateException::class.java,
                             runCatching { refreshed.getPopularManga(1) }.exceptionOrNull(),
+                        )
+                        val stalePage = runCatching { resolveSourceImageUrl(refreshed, page) }
+                        val staleHttp = runCatching { staleClient.newCall(staleRequest).execute().close() }
+                        assertAll(
+                            { assertInstanceOf(IllegalStateException::class.java, stalePage.exceptionOrNull()) },
+                            { assertInstanceOf(IOException::class.java, staleHttp.exceptionOrNull()) },
+                            { assertEquals(received, transport.requests.size) },
                         )
                         assertInstanceOf(
                             IllegalStateException::class.java,

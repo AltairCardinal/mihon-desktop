@@ -3,6 +3,7 @@ package mihon.desktop.extension
 import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
 /** Fixed app entry point for the authenticated CCC bytecode. */
@@ -18,19 +19,31 @@ internal object CreativeComicBrowserStorage {
     private val callers = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
     private val bridgePermit = Any()
 
-    internal fun permitsRead(candidate: Any): Boolean = candidate === bridgePermit
+    internal fun permitsAccess(candidate: Any): Boolean = candidate === bridgePermit
 
     @JvmStatic
     suspend fun read(origin: String, key: String, instance: Any): String? {
+        check(origin == ORIGIN && key == TOKEN_KEY) { "CCC storage key unavailable" }
+        return registration(instance, callers.callerClass).read()
+    }
+
+    /** The original source owns the interceptor even when a caller cached its HTTP client. */
+    @JvmStatic
+    fun requireRequestAccess(instance: Any) {
+        if (!registration(instance, callers.callerClass).isOpen()) {
+            throw IOException("CCC source registration is closed")
+        }
+    }
+
+    private fun registration(instance: Any, caller: Class<*>): Registration {
         val source = instance as? Source ?: error("CCC source identity unavailable")
         val loader = source.javaClass.classLoader as? ExtensionClassLoader ?: error("CCC source identity unavailable")
-        val caller = callers.callerClass
         check(
-            origin == ORIGIN && key == TOKEN_KEY && source.javaClass.name == PROVIDER_CLASS &&
+            source.javaClass.name == PROVIDER_CLASS &&
                 caller.name == CreativeComicJvmCompatibility.CLASS_NAME && caller.classLoader === loader &&
                 source.id == SOURCE_ID,
         ) { "CCC source identity unavailable" }
-        return loader.readCreativeComicToken(bridgePermit)
+        return loader.creativeComicRegistration(bridgePermit)
     }
 
     /** One snapshot for both the original HTTP and page-key algorithms until this loader is retired. */
@@ -43,6 +56,8 @@ internal object CreativeComicBrowserStorage {
 
         private val mutex = Mutex()
         private val state = AtomicReference<State>(State.Unread)
+
+        fun isOpen(): Boolean = state.get() !== State.Closed
 
         suspend fun read(): String? = mutex.withLock {
             when (val current = state.get()) {
