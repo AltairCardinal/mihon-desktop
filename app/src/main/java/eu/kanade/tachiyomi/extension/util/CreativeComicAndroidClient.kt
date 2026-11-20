@@ -5,16 +5,44 @@ import eu.kanade.tachiyomi.network.SourceSessionRequestGate
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.lang.Hash
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import mihon.domain.sync.security.SyncSecureStore
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.DataInputStream
 import java.io.File
 import java.lang.reflect.Modifier
+import java.util.concurrent.atomic.AtomicReference
 
 /** The pinned Android CCC APK bypasses HttpSource's default client by constructing its own lazy client. */
 internal object CreativeComicAndroidClient {
-    internal val requestGate = SourceSessionRequestGate()
+    internal enum class ClearAdmissionStatus { AwaitingRead, Reading, Ready, Pending, Unavailable }
+
+    private const val CLEAR_PENDING_KEY = "source-session.android.ccc-clear.v1"
+    private val clearStartup = AtomicReference(ClearAdmissionStatus.AwaitingRead)
+
+    internal val clearAdmissionStatus: ClearAdmissionStatus get() = clearStartup.get()
+
+    internal val requestGate = SourceSessionRequestGate { clearAdmissionStatus != ClearAdmissionStatus.Ready }
+
+    /** Presence is sufficient to block; this admission check does not execute or settle a clear operation. */
+    internal suspend fun initializeClearAdmission(store: SyncSecureStore) {
+        if (!clearStartup.compareAndSet(ClearAdmissionStatus.AwaitingRead, ClearAdmissionStatus.Reading)) return
+        val next = try {
+            val pending = store.read(CLEAR_PENDING_KEY)
+            currentCoroutineContext().ensureActive()
+            if (pending == null) ClearAdmissionStatus.Ready else ClearAdmissionStatus.Pending
+        } catch (cancelled: CancellationException) {
+            clearStartup.compareAndSet(ClearAdmissionStatus.Reading, ClearAdmissionStatus.Unavailable)
+            throw cancelled
+        } catch (_: Exception) {
+            ClearAdmissionStatus.Unavailable
+        }
+        clearStartup.compareAndSet(ClearAdmissionStatus.Reading, next)
+    }
 
     private const val PACKAGE = "eu.kanade.tachiyomi.extension.zh.creativecomic"
     private const val VERSION = 106004L

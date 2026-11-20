@@ -154,6 +154,15 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         )
 
         val scope = ProcessLifecycleOwner.get().lifecycleScope
+        scope.launch(Dispatchers.IO) {
+            try {
+                eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient.initializeClearAdmission(Injekt.get())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A secure-store construction failure leaves CCC's default unknown admission closed.
+            }
+        }
         eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases.install(scope)
         tachiyomi.core.common.feedback.DiagnosticEvents.install(
             Injekt.get<tachiyomi.core.common.feedback.DiagnosticStore>(),

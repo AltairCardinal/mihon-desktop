@@ -18,6 +18,7 @@ import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
+import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient.ClearAdmissionStatus
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
 import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -32,6 +33,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import mihon.data.sync.session.CreativeComicAccountProof
+import mihon.domain.sync.security.SyncSecureStore
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -65,6 +67,39 @@ import kotlin.coroutines.resume
 class AndroidCreativeComicStorageContractInstrumentationTest {
     @Test
     fun pinnedCccReadsNativeWebStorageAndCachesTokenPerSourceInstance() = runBlocking<Unit> {
+        awaitClearAdmission(ClearAdmissionStatus.Ready)
+        exerciseSignedFixture(pendingClear = false)
+    }
+
+    @Test
+    fun persistInterruptedLocalClearForTheNextProcess() = runBlocking<Unit> {
+        val secureStore = Injekt.get<SyncSecureStore>()
+        assertTrue(secureStore.compareAndSet(CLEAR_RECORD_KEY, null, CLEAR_RECORD))
+        assertEquals(CLEAR_RECORD, secureStore.read(CLEAR_RECORD_KEY))
+        Log.i("CccStorageContract", "clear-preparation-pid=${android.os.Process.myPid()}")
+    }
+
+    @Test
+    fun coldStartBlocksThePinnedSourceDuringInterruptedLocalClear() = runBlocking<Unit> {
+        assertEquals(CLEAR_RECORD, Injekt.get<SyncSecureStore>().read(CLEAR_RECORD_KEY))
+        Log.i("CccStorageContract", "clear-recovery-pid=${android.os.Process.myPid()}")
+        awaitClearAdmission(ClearAdmissionStatus.Pending)
+        exerciseSignedFixture(pendingClear = true)
+    }
+
+    private suspend fun awaitClearAdmission(expected: ClearAdmissionStatus) {
+        withTimeout(10_000) {
+            while (true) {
+                when (CreativeComicAndroidClient.clearAdmissionStatus) {
+                    ClearAdmissionStatus.AwaitingRead, ClearAdmissionStatus.Reading -> delay(10)
+                    else -> break
+                }
+            }
+        }
+        assertEquals(expected, CreativeComicAndroidClient.clearAdmissionStatus)
+    }
+
+    private suspend fun exerciseSignedFixture(pendingClear: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val network = Injekt.get<NetworkHelper>()
         withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
@@ -179,6 +214,16 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     seedToken(context, tokenB, alternateProfile)
                     evaluateStorage(context, ORIGIN, alternateProfile, hasValue("accessToken", tokenB))
                     val original = install()
+                    if (pendingClear) {
+                        val failure = runCatching { original.getPopularManga(1) }.exceptionOrNull()
+                        assertEquals("A durable clear must block CCC before its directory request", 0, requests.size)
+                        assertTrue(failure is IOException)
+                        val request = Request.Builder().url(checkNotNull(api.resolve("/fixture-drain"))).build()
+                        network.nonCloudflareClient.newCall(request).execute().use { assertEquals(200, it.code) }
+                        assertEquals(1, drainRequests.size)
+                        assertEquals(CLEAR_RECORD, Injekt.get<SyncSecureStore>().read(CLEAR_RECORD_KEY))
+                        return
+                    }
                     assertTrue(original.getPopularManga(1).mangas.isEmpty())
                     assertEquals("alpha-key", original.getImageUrl(Page(0, "fixture-page")).substringAfter('#'))
                     seedToken(context, tokenB)
@@ -441,6 +486,8 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         const val SOURCE_ID = 8_346_821_279_138_091_413L
         const val APK_SHA256 = "5e37b7e20b846e561de47dc9e0aaefd49949b3a4aefb9e84d4d589e88ced636e"
         const val SIGNER = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2"
+        const val CLEAR_RECORD_KEY = "source-session.android.ccc-clear.v1"
+        const val CLEAR_RECORD = "prepared-test-clear"
         const val ORIGIN = "https://www.creative-comic.tw/"
         const val ADJACENT_ORIGIN = "https://www.creative-comic.tw:4443/"
     }
