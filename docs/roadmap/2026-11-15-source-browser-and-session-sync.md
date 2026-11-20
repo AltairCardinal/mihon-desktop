@@ -1,6 +1,8 @@
 # 图源内置浏览器与登录态同步 roadmap
 
-日期：2026-11-15。状态：**历史任务与证据档案**。当前执行见[审查后剩余 roadmap](2026-11-19-source-session-followup.md)，中期证据见[续作记录](2026-11-16-source-session-remaining-roadmap.md)。
+2026-11-20 接续。当前执行入口为[图源登录与会话同步交付路线图](2026-11-20-source-session-delivery.md)。下文保留本期任务、当时的顺序及验证证据。
+
+日期：2026-11-15。状态：**历史任务与证据档案**。下一期历史记录见[审查后剩余 roadmap](2026-11-19-source-session-followup.md)，中期证据见[续作记录](2026-11-16-source-session-remaining-roadmap.md)。
 
 本文保留原任务定义、已完成项和实施证据，不再承担当前执行进度。
 

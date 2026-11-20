@@ -1,6 +1,8 @@
 # 图源内置浏览器、会话桥与双向登录态同步：实现设计
 
-2026-11-19 更新。本文保留完整产品契约和历次实现记录。当前实现边界与修订见[审查后续设计](source-session-audit-followup.md)，新会话按[剩余执行 roadmap](../roadmap/2026-11-19-source-session-followup.md)继续。
+2026-11-20 接续。当前范围见[交付设计](source-session-delivery.md)，执行顺序见[交付路线图](../roadmap/2026-11-20-source-session-delivery.md)。下文保留原契约和历史证据。
+
+2026-11-19 更新。本文保留完整产品契约和历次实现记录。该期设计与实施证据见[审查后续设计](source-session-audit-followup.md)和[11 月 19 日路线图](../roadmap/2026-11-19-source-session-followup.md)。
 
 本文是 [ADR-0002](adr/0002-platform-interface-boundaries.md) 的后续设计补充，定义拟增加的 Web/Auth adapter，不将规划写成已经生效的架构事实。任务完成与用户验收分别记录。
 
@@ -342,7 +344,7 @@ macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
 
 `DesktopSourceBrowserSession` 负责窗口生命周期、回退与归还状态、关闭重试及焦点准入。它通过平台工厂在 Compose 的 Canvas 就绪后取得宿主。Windows adapter 负责将 AWT peer 转为 HWND，并保留 WebView2 的原生焦点令牌和关闭失败后的资源所有权。WKWebView adapter 可以绑定同一个 Canvas，再在 AppKit 主线程依据窗口层和组件几何定位原生视图。
 
-macOS 14 及以上的首次接线在同一 Canvas 中创建 AppKit 主线程宿主。每次打开使用独立非持久 `WKWebsiteDataStore`。当前网络入口只接受显式 HTTP CONNECT 和等价 UA，关闭代理直连回退，其余请求头、Direct、System、SOCKS、DoH 走不可用反馈。Cookie 投影按域和路径进行，逐条在原生写入前复验 lease，并以读回结果确认。当前网页归还接受可确认的非 Secure Strict/Lax Cookie，以及与已知未分区种子完全相同的 Secure Cookie。新增或变更的 Secure Cookie、无法区分的 SameSite 和分区状态保留为未确认。
+macOS 14 及以上的首次接线在同一 Canvas 中创建 AppKit 主线程宿主。每次打开使用独立非持久 `WKWebsiteDataStore`。原生入口接受 HTTP CONNECT 和等价 UA，关闭代理直连回退。共用层也可把受支持的固定 System 配置解析为同一 HTTP 路由；具体前提与实机边界见[当前交付设计](source-session-delivery.md)。其余请求头、Direct、无法表达的 System、SOCKS、DoH 走不可用反馈。Cookie 投影按域和路径进行，逐条在原生写入前复验 lease，并以读回结果确认。当前网页归还接受可确认的非 Secure Strict/Lax Cookie，以及与已知未分区种子完全相同的 Secure Cookie。新增或变更的 Secure Cookie、无法区分的 SameSite 和分区状态保留为未确认。
 
 Mac 预览已核对默认跟随系统及显式直连的失败路径。在两种模式下，受管 HTTP 图源仍能请求回环目录。内置登录显示网络模式提示，停止在首个网页请求之前。扩大支持范围需要证明受管 HTTP 和 WebKit 对主文档、重定向与子资源使用等价路由，且打开后的系统代理变化不会让旧会话继续发出不符合策略的请求。WebKit 的代理配置属于整个数据存储，在创建视图前绑定。[Apple WebKit 数据存储](https://developer.apple.com/documentation/webkit/wkwebsitedatastore)
 

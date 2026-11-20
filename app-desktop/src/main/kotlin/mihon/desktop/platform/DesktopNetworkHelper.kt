@@ -235,7 +235,7 @@ class DesktopNetworkHelper(
         val revoked = java.util.concurrent.atomic.AtomicBoolean()
         val policy = browserPolicy(sourceId)
         val systemSnapshot = if (policy.mode == GlobalNetworkMode.SYSTEM) {
-            (systemProxySelector as? WindowsSystemProxySelector)?.browserSnapshot()
+            (systemProxySelector as? SystemBrowserProxySelector)?.browserSnapshot(target.toUri())
                 ?: return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SystemProxyUnsupported)
         } else {
             null
@@ -624,10 +624,10 @@ internal fun desktopSystemProxySelector(): ProxySelector {
         override fun select(uri: URI): List<Proxy> = listOf(Proxy.NO_PROXY)
         override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) = Unit
     }
-    return if (OperatingSystem.detect() == OperatingSystem.WINDOWS) {
-        WindowsSystemProxySelector(fallback)
-    } else {
-        fallback
+    return when (OperatingSystem.detect()) {
+        OperatingSystem.WINDOWS -> WindowsSystemProxySelector(fallback)
+        OperatingSystem.MACOS -> MacSystemProxySelector(fallback)
+        else -> fallback
     }
 }
 

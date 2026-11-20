@@ -19,10 +19,10 @@ internal data class WindowsBrowserProxySettings(
 }
 
 internal class WindowsBrowserProxySnapshot(
-    val proxy: Proxy,
+    override val proxy: Proxy,
     private val current: () -> Boolean,
-) {
-    fun isCurrent(): Boolean = runCatching(current).getOrDefault(false)
+) : SystemBrowserProxySnapshot {
+    override fun isCurrent(): Boolean = runCatching(current).getOrDefault(false)
     override fun toString(): String = "WindowsBrowserProxySnapshot(<redacted>)"
 }
 

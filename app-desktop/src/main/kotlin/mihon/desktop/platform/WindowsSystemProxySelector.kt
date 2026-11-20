@@ -22,10 +22,10 @@ internal class WindowsSystemProxySelector(
     private val settingsProvider: () -> WindowsUserProxySettings? = ::readWindowsUserProxySettings,
     private val socks5CapabilityProbe: (InetSocketAddress) -> Boolean = ::probeSocks5Capability,
     private val browserSettingsProvider: () -> WindowsBrowserProxySettings? = ::readWindowsBrowserProxySettings,
-) : ProxySelector() {
+) : ProxySelector(), SystemBrowserProxySelector {
     private val socks5Capabilities = ConcurrentHashMap<InetSocketAddress, Boolean>()
 
-    internal fun browserSnapshot(): WindowsBrowserProxySnapshot? = captureWindowsBrowserProxySnapshot(
+    override fun browserSnapshot(target: URI?): WindowsBrowserProxySnapshot? = captureWindowsBrowserProxySnapshot(
         fallback,
         settingsProvider,
         browserSettingsProvider,

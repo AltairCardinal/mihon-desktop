@@ -1,6 +1,8 @@
 # 图源登录态同步 · 审查后续设计
 
-执行入口见[剩余 roadmap](../roadmap/2026-11-19-source-session-followup.md)。截至实现提交 `02d6cbab7e`，Windows 本机网页登录与返回可复用。下一项可交付结果是：在受保护同步空间，一端通过受支持图源登录，另一端同步后用自己的图源客户端请求同一个账号；两端站内的无关 Cookie 均保留。Android 首先在已有冷启动条件下接收。日常热应用、特殊站点材料与 macOS 各有独立验收。
+2026-11-20 接续。当前范围见[交付设计](source-session-delivery.md)，执行顺序见[交付路线图](../roadmap/2026-11-20-source-session-delivery.md)。下文保留原契约和历史证据。
+
+该期执行与证据见[11 月 19 日 roadmap](../roadmap/2026-11-19-source-session-followup.md)。截至实现提交 `02d6cbab7e`，Windows 本机网页登录与返回可复用。下一项可交付结果是：在受保护同步空间，一端通过受支持图源登录，另一端同步后用自己的图源客户端请求同一个账号；两端站内的无关 Cookie 均保留。Android 首先在已有冷启动条件下接收。日常热应用、特殊站点材料与 macOS 各有独立验收。
 
 ## 从现有实现继续
 

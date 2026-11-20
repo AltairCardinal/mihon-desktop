@@ -1,6 +1,8 @@
 # 图源登录态同步 · 剩余执行 roadmap
 
-实施目录 `D:/Codex/worktrees/mihon-source-session-20261115`，分支 `codex/source-browser-session-sync-20261115`，实现基线 `02d6cbab7e`。[后续设计](../architecture/source-session-audit-followup.md)定义契约，[原计划](2026-11-16-source-session-remaining-roadmap.md)保存测试类、固定 APK、原生证据及旧编号。下列第一个未勾选项是默认接续点，第一个用户验收点是 **B3**。
+2026-11-20 接续。当前执行入口为[图源登录与会话同步交付路线图](2026-11-20-source-session-delivery.md)。下文保留本期任务、当时的顺序及验证证据。
+
+实施目录 `D:/Codex/worktrees/mihon-source-session-20261115`，分支 `codex/source-browser-session-sync-20261115`，实现基线 `02d6cbab7e`。[后续设计](../architecture/source-session-audit-followup.md)定义契约，[原计划](2026-11-16-source-session-remaining-roadmap.md)保存测试类、固定 APK、原生证据及旧编号。本期第一个用户验收点为 **B3**，当前接续顺序见页首。
 
 基线有三处已跟踪的未提交修改（两端 PreparedBrowserCommitTest、SourceSessionPortability）及未跟踪 AndroidHotProfileRecoveryGateTest。先读实际 diff，保留归属；H0 可接续探针。统计沿用旧任务口径 7/20 已验收，另 6 项需要补齐。这里的勾选只跟踪剩余批次，不与旧分母相加。
 
