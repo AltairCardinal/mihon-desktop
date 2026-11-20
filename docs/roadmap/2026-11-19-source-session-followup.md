@@ -255,6 +255,10 @@ S3 两端共享账户证明（2026-11-20）。`s3-shared-member-proof-red` 用�
 
 `s3-shared-member-desktop-final` 的定向格式、8 项账户证明及 3 项签名 JAR 归还／恢复测试通过。`s3-shared-member-proof-green` 的 7 项同步格式回归和两份 Android Debug APK 构建通过。新 API 36 模拟器中的 ART 定向测试让同一验证器通过生产网络客户端对两个合成令牌实际发出两次 TLS `/member` 请求。响应分别证明两个账户，浏览器 Cookie 未发送，过期令牌未新增请求。原签名 APK 的目录、读图及缓存断言同时通过。已复核安装摘要、模拟器退出和专用 ADB 端口释放。结果见 `.gradle-coordinator/s3-ccc-art-run-proof/`。独立审查通过。Android 生产接线仍需确认写入的 WebView 与原插件读到的是同一个 profile，并在应用新组期间处理旧插件实例。
 
+S3 Android 声明键清除与插件引用（2026-11-20）。同一个准确 HTTPS origin 在默认和命名 WebView profile 分别放入不同合成令牌。原签名 APK 只发出了默认 profile 的令牌。生产网页 Cookie 清除删除了夹具 Cookie，默认 WebView 的 `accessToken` 仍在。隔离探针用新建隐藏 WebView 载入固定文档，核对来源和文档标记后，仅删除 `accessToken`、`refreshToken`、`userId`、`isTaskSign`。新建 WebView 读回四键均不存在，同源 106,496 字符的邻键、同主机相邻端口的键和命名 profile 的令牌均保留。
+
+删除后，旧插件继续向回环 API 发送旧令牌，并解出旧读图密钥。经生产扩展管理器卸载并重新加载，新实例目录请求没有 Authorization。保留的旧引用此时仍能另外发出带旧令牌的目录请求。Android 清除事务须在原插件实际读取的 profile 中操作，并阻断旧实例请求。新建隐藏 WebView 只验证普通存储场景，无 Service Worker 或跨应用进程持久性结论。首轮直接通过 CookieJar 写入测试 Cookie，因该写入缺少受管请求归属，正式清除拒绝继续。最终改用原生 CookieManager 回调种入夹具，`s3-android-native-storage-clear-final` 的定向格式、两份 Debug APK 构建及一项 API 36 ART 测试通过。证据见 `.gradle-coordinator/s3-ccc-art-run-clear-v2/`，安装签名和摘要已核验，模拟器与专用 ADB 已退出。
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。

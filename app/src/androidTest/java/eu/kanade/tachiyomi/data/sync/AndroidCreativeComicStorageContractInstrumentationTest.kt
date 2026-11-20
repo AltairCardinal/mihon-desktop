@@ -3,13 +3,16 @@ package eu.kanade.tachiyomi.data.sync
 import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
+import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.ProfileStore
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.domain.source.service.SourcePreferences
@@ -19,6 +22,7 @@ import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.ui.webview.clearSourceBrowserCookies
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -45,6 +49,7 @@ import java.io.File
 import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -110,6 +115,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         val sources = Injekt.get<SourceManager>()
         val extensions = Injekt.get<ExtensionManager>()
         fun installedExtension() = extensions.installedExtensionsFlow.value.singleOrNull { it.pkgName == PACKAGE }
+        val alternateProfile = "ccc-storage-fixture-${UUID.randomUUID()}"
         var installedByTest = false
         suspend fun install(): HttpSource {
             Injekt.get<TrustExtension>().trust(PACKAGE, VERSION, SIGNER)
@@ -157,8 +163,10 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     setWebProxy(context, webProxy.port)
                     loopback.installRoutes()
                     val cookie = checkNotNull(Cookie.parse(api, "sid=fixture; Max-Age=3600; Secure; HttpOnly; Path=/"))
-                    network.cookieJar.saveFromResponse(api, listOf(cookie))
+                    seedCookie(api.toString(), cookie)
                     seedToken(context, tokenA)
+                    seedToken(context, tokenB, alternateProfile)
+                    evaluateStorage(context, ORIGIN, alternateProfile, hasValue("accessToken", tokenB))
                     val original = install()
                     assertTrue(original.getPopularManga(1).mangas.isEmpty())
                     assertEquals("alpha-key", original.getImageUrl(Page(0, "fixture-page")).substringAfter('#'))
@@ -186,7 +194,64 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                         accountRequests.map { it.headers["Authorization"] },
                     )
                     assertEquals(listOf(null, null), accountRequests.map { it.headers["Cookie"] })
+
+                    val site = ORIGIN.toHttpUrl()
+                    val siteCookie = checkNotNull(Cookie.parse(site, "site=fixture; Max-Age=3600; Secure; Path=/"))
+                    seedCookie(site.toString(), siteCookie)
+                    assertTrue(network.cookieJar.loadForRequest(site).any { it.name == siteCookie.name })
+                    clearSourceBrowserCookies(network, site)
+                    assertTrue(network.cookieJar.loadForRequest(site).none { it.name == siteCookie.name })
+                    evaluateStorage(context, ORIGIN, expression = hasValue("accessToken", tokenB))
+
+                    // Exercise the native deletion primitive in the exact origin used by the original APK.
+                    val extraKeys = listOf("refreshToken", "userId", "isTaskSign")
+                    val keys = listOf("accessToken") + extraKeys
+                    val quotedKeys = keys.joinToString(",", "[", "]", transform = JSONObject::quote)
+                    val seedKeys = extraKeys.joinToString("") {
+                        "localStorage.setItem(${JSONObject.quote(it)}, 'default-fixture');"
+                    }
+                    evaluateStorage(
+                        context,
+                        ORIGIN,
+                        expression = "(() => { $seedKeys" +
+                            "localStorage.setItem('neighbor', 'x'.repeat(106496));" +
+                            "return ${hasValue("accessToken", tokenB)}; })()",
+                    )
+                    evaluateStorage(
+                        context,
+                        ADJACENT_ORIGIN,
+                        expression = "(() => {" +
+                            "localStorage.setItem('accessToken', 'adjacent-fixture');" +
+                            "return ${hasValue("accessToken", "adjacent-fixture")}; })()",
+                    )
+                    val allAbsent = "$quotedKeys.every(key => localStorage.getItem(key) === null)"
+                    evaluateStorage(
+                        context,
+                        ORIGIN,
+                        expression = "(() => { $quotedKeys.forEach(key => localStorage.removeItem(key));" +
+                            "return $allAbsent; })()",
+                    )
+                    evaluateStorage(
+                        context,
+                        ORIGIN,
+                        expression = "$allAbsent && localStorage.getItem('neighbor') === 'x'.repeat(106496)",
+                    )
+                    evaluateStorage(context, ADJACENT_ORIGIN, expression = hasValue("accessToken", "adjacent-fixture"))
+                    evaluateStorage(context, ORIGIN, alternateProfile, hasValue("accessToken", tokenB))
+
+                    // The old instance remains capable of using the cached bearer and derived image key.
+                    changed.getPopularManga(1)
+                    assertEquals("beta-key", changed.getImageUrl(Page(0, "fixture-page")).substringAfter('#'))
+                    assertEquals(List(4) { "Bearer $tokenB" }, requests.drop(4).map { it.headers["Authorization"] })
                     uninstall(changed)
+                    val anonymous = install()
+                    anonymous.getPopularManga(1)
+                    assertEquals(9, requests.size)
+                    assertEquals(null, requests.last().headers["Authorization"])
+                    changed.getPopularManga(1)
+                    assertEquals(10, requests.size)
+                    assertEquals("Bearer $tokenB", requests.last().headers["Authorization"])
+                    uninstall(anonymous)
 
                     val expiredToken = token("expired", -60)
                     seedToken(context, expiredToken)
@@ -198,7 +263,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     val expired = install()
                     val failure = runCatching { expired.getPopularManga(1) }.exceptionOrNull()
                     assertEquals("token过期，请到WebView重新登录", failure?.message)
-                    assertEquals(6, requests.size)
+                    assertEquals(10, requests.size)
                     assertTrue(loopback.deniedRoutes.none { it.startsWith("socket:") || it == "dns:${api.host}" })
                 } finally {
                     if (installedByTest) {
@@ -216,27 +281,67 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         }
     }
 
-    private suspend fun seedToken(context: Context, value: String) = withContext(Dispatchers.Main) {
-        val view = WebView(context).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.blockNetworkLoads = true
+    private suspend fun seedCookie(url: String, cookie: Cookie) = withContext(Dispatchers.Main) {
+        val accepted = withTimeout(10_000) {
+            suspendCancellableCoroutine { completion ->
+                CookieManager.getInstance().setCookie(url, cookie.toString()) {
+                    if (completion.isActive) completion.resume(it)
+                }
+            }
         }
+        assertTrue(accepted)
+    }
+
+    private suspend fun seedToken(context: Context, value: String, profile: String? = null) =
+        evaluateStorage(
+            context,
+            ORIGIN,
+            profile,
+            "(() => { localStorage.setItem('accessToken', ${JSONObject.quote(value)});" +
+                "return ${hasValue("accessToken", value)}; })()",
+        )
+
+    private fun hasValue(key: String, value: String): String =
+        "localStorage.getItem(${JSONObject.quote(key)}) === ${JSONObject.quote(value)}"
+
+    private suspend fun evaluateStorage(
+        context: Context,
+        origin: String,
+        profile: String? = null,
+        expression: String,
+    ) = withContext(Dispatchers.Main) {
+        val view = WebView(context)
         try {
+            if (profile != null) {
+                assertTrue(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+                val expected = ProfileStore.getInstance().getOrCreateProfile(profile)
+                WebViewCompat.setProfile(view, expected.name)
+                assertEquals(expected.name, WebViewCompat.getProfile(view).name)
+            }
+            view.settings.javaScriptEnabled = true
+            view.settings.domStorageEnabled = true
+            view.settings.blockNetworkLoads = true
+            val marker = UUID.randomUUID().toString()
             withTimeout(10_000) {
                 suspendCancellableCoroutine { done ->
                     view.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView, url: String) {
-                            if (url == ORIGIN && done.isActive) done.resume(Unit)
+                            if (url == origin && done.isActive) done.resume(Unit)
                         }
                     }
-                    view.loadDataWithBaseURL(ORIGIN, "<p>Offline fixture</p>", "text/html", "UTF-8", null)
+                    view.loadDataWithBaseURL(
+                        origin,
+                        "<meta id='fixture' content='$marker'>",
+                        "text/html",
+                        "UTF-8",
+                        null,
+                    )
                 }
                 val result = suspendCancellableCoroutine { done ->
-                    val token = JSONObject.quote(value)
+                    val expectedOrigin = JSONObject.quote(origin.trimEnd('/'))
                     view.evaluateJavascript(
-                        "(()=>{localStorage.setItem('accessToken',$token);" +
-                            "return localStorage.getItem('accessToken')===$token})()",
+                        "(location.origin === $expectedOrigin && " +
+                            "document.getElementById('fixture')?.content === '$marker' && ($expression))",
                     ) { if (done.isActive) done.resume(it) }
                 }
                 assertEquals("true", result)
@@ -287,5 +392,6 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         const val APK_SHA256 = "5e37b7e20b846e561de47dc9e0aaefd49949b3a4aefb9e84d4d589e88ced636e"
         const val SIGNER = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2"
         const val ORIGIN = "https://www.creative-comic.tw/"
+        const val ADJACENT_ORIGIN = "https://www.creative-comic.tw:4443/"
     }
 }
