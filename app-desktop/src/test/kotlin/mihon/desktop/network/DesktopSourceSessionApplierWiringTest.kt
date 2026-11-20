@@ -38,6 +38,56 @@ import java.util.concurrent.atomic.AtomicInteger
 @Isolated
 class DesktopSourceSessionApplierWiringTest {
     @Test
+    fun `clear material lease coexists with the profile import participant`(@TempDir root: File) =
+        runBlocking<Unit> {
+            val context = initDesktopDIForTest(root, inMemoryDesktopPreferenceStore())
+            try {
+                val helper = Injekt.get<DesktopNetworkHelper>()
+                val applier = helper.sourceSessionApplier
+                val url = "https://fixture.invalid/".toHttpUrl()
+                val scope = CookieScope("material-clear", setOf(url.host))
+                val participantId = "clear-material.v1"
+                helper.cookieJar.receiveSetCookie(url, listOf("sid=old; Max-Age=3600; SameSite=Lax; Path=/"))
+                val base = helper.cookieJar.snapshot(scope)
+                val phases = mutableListOf<String>()
+                applier.bindProjection(testProjection(root)).use {
+                    val previous = applier.bindMaterialParticipant(participantId) { _, _ -> error("Retired clear") }
+                    previous.close()
+                    applier.bindMaterialParticipant(participantId) { id, committed ->
+                        assertEquals("clear-op", id)
+                        assertTrue(committed)
+                        phases += "settle"
+                        true
+                    }.use {
+                        previous.close()
+                        assertInstanceOf(
+                            CookieApplyResult.Applied::class.java,
+                            applier.clearWithMaterial(
+                                "clear-op",
+                                scope,
+                                base.revision,
+                                base.epoch,
+                                emptySet(),
+                                participantId,
+                                stage = {
+                                    assertTrue(applier.isMaterialRecoveryPending(participantId))
+                                    phases += "stage"
+                                    true
+                                },
+                                tryClaim = { true },
+                            ),
+                        )
+                    }
+                }
+                assertEquals(listOf("stage", "settle"), phases)
+                assertEquals(CookieApplyStatus.Ready, helper.cookieJar.status.value)
+                assertTrue(helper.cookieJar.get(url).isEmpty())
+            } finally {
+                context.closeAndJoin()
+            }
+        }
+
+    @Test
     fun `pending material settlement keeps real HTTP gated after reopening the profile`(@TempDir root: File) =
         runBlocking<Unit> {
             val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

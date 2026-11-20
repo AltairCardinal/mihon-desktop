@@ -16,6 +16,7 @@ class DesktopSourceBrowserClearConfirmation internal constructor(
     internal val epoch: String,
     internal val phase: DesktopSourceBrowserSession.Phase,
     internal val actionToken: Any? = null,
+    internal val includesCreativeComicAccount: Boolean = false,
 ) {
     internal val consumed = AtomicBoolean()
     override fun toString(): String = "DesktopSourceBrowserClearConfirmation(<redacted>)"

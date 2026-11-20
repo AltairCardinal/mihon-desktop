@@ -279,7 +279,12 @@ internal fun SourceBrowserWindowBody(
                 title = { Text(MR.strings.desktop_source_browser_clear_cookies.localized()) },
                 text = {
                     Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                        Text(MR.strings.desktop_source_browser_clear_cookies_warning.localized())
+                        val warning = if (fixed.includesCreativeComicAccount) {
+                            MR.strings.desktop_source_browser_clear_ccc_warning
+                        } else {
+                            MR.strings.desktop_source_browser_clear_cookies_warning
+                        }
+                        Text(warning.localized())
                         Text(fixed.displayHost)
                         Text(fixed.domains.sorted().joinToString("\n"))
                         fixed.relatedSources.forEach { Text("${it.name} (${it.id})") }

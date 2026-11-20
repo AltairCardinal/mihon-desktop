@@ -9,6 +9,18 @@ import java.security.MessageDigest
 
 /** One encrypted slot, owned by the operation whose Cookie Prepared marker already holds the HTTP gate. */
 internal class CreativeComicMaterialSettlement(private val store: SyncSecureStore) : CookieApplyMaterialParticipant {
+    suspend fun canContinueClear(operationId: String): Boolean = guarded {
+        val record = store.read(STAGING_KEY)?.let(::decode) ?: return@guarded false
+        if (record.operationId != operationId) return@guarded false
+        val active = store.read(ACTIVE_KEY)
+        when (record.kind) {
+            Kind.Pending ->
+                record.after == null && record.committed != false &&
+                    (active == record.before || active == null)
+            Kind.Receipt -> record.committed == true && active == null && record.activeFingerprint == fingerprint(null)
+        }
+    }
+
     /** The caller must hold a durable Cookie Prepared gate before replacing a prior completed receipt. */
     suspend fun stage(operationId: String, expectedActive: String?, target: String?): Boolean = guarded {
         require(validOperation(operationId) && validToken(expectedActive) && validToken(target))

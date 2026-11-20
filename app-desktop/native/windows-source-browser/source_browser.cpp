@@ -1,5 +1,7 @@
 #define NOMINMAX
+#include <winsock2.h>
 #include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
 #include <wrl.h>
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
@@ -31,6 +33,61 @@ struct BrowserNetworkContext {
     std::vector<std::wstring> origins;
     std::vector<std::pair<std::wstring, std::wstring>> headers;
 };
+// A private, non-forwarding proxy. It exists before Chromium starts and outlives its browser process.
+class StorageDenyProxy {
+    SOCKET listener = INVALID_SOCKET;
+    bool initialized = false;
+    std::atomic<bool> running{false};
+    std::thread worker;
+    unsigned boundPort = 0;
+public:
+    StorageDenyProxy() {
+        WSADATA data{};
+        if (WSAStartup(MAKEWORD(2, 2), &data)) throw std::runtime_error("Storage proxy initialization");
+        initialized = true;
+        try {
+            listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (listener == INVALID_SOCKET) throw std::runtime_error("Storage proxy socket");
+            const BOOL exclusive = TRUE;
+            if (setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR)
+                throw std::runtime_error("Storage proxy ownership");
+            sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR ||
+                listen(listener, SOMAXCONN) == SOCKET_ERROR) throw std::runtime_error("Storage proxy bind");
+            int size = sizeof(address);
+            if (getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == SOCKET_ERROR)
+                throw std::runtime_error("Storage proxy address");
+            boundPort = ntohs(address.sin_port);
+            u_long nonblocking = 1;
+            if (ioctlsocket(listener, FIONBIO, &nonblocking) == SOCKET_ERROR) throw std::runtime_error("Storage proxy mode");
+            running = true;
+            worker = std::thread([this] {
+                while (running) {
+                    WSAPOLLFD poll{listener, POLLRDNORM, 0};
+                    if (WSAPoll(&poll, 1, 100) <= 0) continue;
+                    const SOCKET client = accept(listener, nullptr, nullptr);
+                    if (client == INVALID_SOCKET) continue;
+                    u_long nonblocking = 1; ioctlsocket(client, FIONBIO, &nonblocking);
+                    // Never interpret a target, create an upstream socket, or expose any profile values.
+                    constexpr char denied[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    send(client, denied, sizeof(denied) - 1, 0);
+                    closesocket(client);
+                }
+            });
+        } catch (...) {
+            if (listener != INVALID_SOCKET) closesocket(listener);
+            listener = INVALID_SOCKET; WSACleanup(); initialized = false; throw;
+        }
+    }
+    ~StorageDenyProxy() {
+        running = false;
+        if (worker.joinable()) worker.join();
+        if (listener != INVALID_SOCKET) closesocket(listener);
+        if (initialized) WSACleanup();
+    }
+    unsigned port() const { return boundPort; }
+};
 struct Host {
     std::atomic<DWORD> threadId{0};
     HWND window = nullptr;
@@ -44,6 +101,12 @@ struct Host {
     ComPtr<ICoreWebView2> web;
     ComPtr<ICoreWebView2CookieManager> cookies;
     std::shared_ptr<const BrowserNetworkContext> network;
+    std::shared_ptr<StorageDenyProxy> storageDenyProxy;
+    std::wstring storageClearOrigin = L"https://www.creative-comic.tw";
+    bool storageClearConfigured = false;
+#ifdef MIHON_SOURCE_BROWSER_TEST
+    int storageClearFailBefore = -1;
+#endif
     ComPtr<ICoreWebView2EnvironmentOptions> environmentOptions;
     ComPtr<ICoreWebView2WebResourceRequestedEventHandler> networkHandler;
     ComPtr<ICoreWebView2MoveFocusRequestedEventHandler> focusExitHandler;
@@ -245,6 +308,18 @@ public:
     explicit StorageJson(const std::wstring& value) : text(value) { if (text.empty() || text.size() > 65536) throw std::runtime_error("Storage JSON limit"); }
     std::map<std::wstring, std::wstring> object() { auto result = fields(0); end(); return result; }
     std::wstring stringValue() { auto result = string(); end(); return result; }
+    std::vector<std::wstring> array() {
+        std::vector<std::wstring> result; expect(L'[');
+        if (!consume(L']')) {
+            do {
+                space(); const auto begin = position; value(0);
+                result.push_back(text.substr(begin, position - begin));
+                if (result.size() > 4096) throw std::runtime_error("Storage array limit");
+            } while (consume(L','));
+            expect(L']');
+        }
+        end(); return result;
+    }
 };
 static std::wstring storageInteger(const std::wstring& value) {
     if (value.empty() || value.size() > 10 || value.front() == L'0' ||
@@ -543,6 +618,36 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
     if (host && message == WM_CLOSE) { host->returnRequested = true; return 0; }
     return DefWindowProcW(hwnd, message, w, l);
 }
+static void configureStorageClear(const std::shared_ptr<Host>& host) {
+    if (!host->storageDenyProxy) return;
+    ComPtr<ICoreWebView2Settings> settings;
+    ComPtr<ICoreWebView2_22> filtered;
+    checked(host->web->get_Settings(&settings));
+    checked(settings->put_IsScriptEnabled(FALSE));
+    checked(host->web.As(&filtered));
+    checked(filtered->AddWebResourceRequestedFilterWithRequestSourceKinds(
+        L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL));
+    // The earlier generic network observer may set only headers; this final observer supplies every response.
+    EventRegistrationToken token{};
+    checked(host->web->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+        [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+            auto host = weak.lock(); if (!host || host->stopping) return E_ABORT;
+            ComPtr<ICoreWebView2WebResourceRequest> request; LPWSTR uri = nullptr;
+            HRESULT status = args->get_Request(&request);
+            if (SUCCEEDED(status)) status = request->get_Uri(&uri);
+            const bool document = SUCCEEDED(status) && uri && host->storageClearConfigured &&
+                host->storageClearOrigin + L"/__mihon_storage_document" == uri;
+            CoTaskMemFree(uri);
+            ComPtr<ICoreWebView2WebResourceResponse> response;
+            status = host->environment->CreateWebResourceResponse(nullptr, document ? 200 : 403,
+                document ? L"OK" : L"Forbidden",
+                L"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
+                L"Content-Security-Policy: default-src 'none'; sandbox allow-same-origin", &response);
+            if (SUCCEEDED(status)) status = args->put_Response(response.Get());
+            if (FAILED(status)) { host->networkPolicyFailed = true; host->error = E_ACCESSDENIED; }
+            return status;
+        }).Get(), &token));
+}
 static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner, bool visible,
                     std::shared_ptr<std::promise<void>> started) {
     GetSystemTimeAsFileTime(&host->startedAt);
@@ -570,6 +675,8 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                 checked(options.As(&host->environmentOptions));
                 checked(host->environmentOptions->put_AdditionalBrowserArguments(host->network->arguments.c_str()));
             }
+            // Until a process handle proves exit, an uncertain startup must keep this proxy/profile owner.
+            if (host->storageDenyProxy) host->shutdownVerified = false;
             auto hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), host->environmentOptions.Get(),
                 Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [host, profile](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
@@ -611,11 +718,20 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                 host->error = host->web.As(&web2);
                                 if (web2) host->error = web2->get_CookieManager(&host->cookies);
                                 configureNetwork(host);
+                                configureStorageClear(host);
                                 RECT bounds; GetClientRect(host->window, &bounds); controller->put_Bounds(bounds);
                                 try {
                                 checked(host->web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
                                     [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
                                         auto host = weak.lock(); if (!host) return S_OK;
+                                        if (host->storageDenyProxy) {
+                                            LPWSTR uri = nullptr;
+                                            const auto status = args->get_Uri(&uri);
+                                            const bool allowed = SUCCEEDED(status) && uri && host->storageClearConfigured &&
+                                                host->storageClearOrigin + L"/__mihon_storage_document" == uri;
+                                            CoTaskMemFree(uri);
+                                            if (!allowed) { args->put_Cancel(TRUE); return S_OK; }
+                                        }
                                         ++host->storageGeneration; host->storageCommitted = false;
                                         host->storageSource.clear();
                                         if (FAILED(args->get_NavigationId(&host->storageNavigationId))) host->storageNavigationId = 0;
@@ -783,7 +899,10 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
     if (host->browserProcess && WaitForSingleObject(host->browserProcess, INFINITE) == WAIT_OBJECT_0) {
         host->shutdownVerified = true; CloseHandle(host->browserProcess); host->browserProcess = nullptr;
     }
-    if (host->shutdownVerified) { CloseHandle(host->profileLock); host->profileLock = INVALID_HANDLE_VALUE; }
+    if (host->shutdownVerified) {
+        host->storageDenyProxy.reset();
+        CloseHandle(host->profileLock); host->profileLock = INVALID_HANDLE_VALUE;
+    }
     host->exited.set_value();
 }
 static std::shared_ptr<Host> findHost(unsigned long long id) {
@@ -802,6 +921,7 @@ extern "C" __declspec(dllexport) int sb_storage_abi() noexcept { return 1; }
 extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* target) noexcept {
     try {
         auto host = findHost(id); if (!host) return -1;
+        if (host->storageDenyProxy) return -1;
         auto parent = static_cast<HWND>(target);
         auto reply = std::make_shared<std::promise<int>>(); auto result = reply->get_future();
         if (!post(host, [host, parent, reply] {
@@ -889,11 +1009,13 @@ extern "C" __declspec(dllexport) int sb_runtime(wchar_t* buffer, int capacity) n
     CoTaskMemFree(version); return capacity >= length ? length : -2;
 }
 static unsigned long long openHost(const wchar_t* profile, void* owner, int visible,
-    std::shared_ptr<const BrowserNetworkContext> network = nullptr) noexcept {
+    std::shared_ptr<const BrowserNetworkContext> network = nullptr,
+    std::shared_ptr<StorageDenyProxy> storageProxy = nullptr) noexcept {
     try {
         if (!profile || !*profile) return 0;
         auto host = std::make_shared<Host>();
         host->network = std::move(network);
+        host->storageDenyProxy = std::move(storageProxy);
         host->profileLock = CreateFileW((std::wstring(profile) + L"\\.mihon-browser.lock").c_str(),
             GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (host->profileLock == INVALID_HANDLE_VALUE) return 0;
@@ -918,6 +1040,105 @@ extern "C" __declspec(dllexport) unsigned long long sb_open_context(const wchar_
     try { return openHost(profile, owner, visible, parseNetworkContext(userAgent, origins, headers, route)); }
     catch (...) { return 0; }
 }
+extern "C" __declspec(dllexport) int sb_storage_clear_abi() noexcept { return 1; }
+extern "C" __declspec(dllexport) unsigned long long sb_open_creativecomic_clear(const wchar_t* profile) noexcept {
+    try {
+        auto proxy = std::make_shared<StorageDenyProxy>();
+        auto network = std::make_shared<BrowserNetworkContext>();
+        network->userAgent = L"Mihon fixed session cleanup";
+        network->arguments = L"--proxy-server=http://127.0.0.1:" + std::to_wstring(proxy->port()) +
+            L" --proxy-bypass-list=<-loopback> --disable-quic --disable-background-networking"
+            L" --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
+        return openHost(profile, nullptr, 0, network, proxy);
+    } catch (...) { return 0; }
+}
+
+class StorageClearRun : public std::enable_shared_from_this<StorageClearRun> {
+    std::shared_ptr<Host> host;
+    Reply reply;
+    unsigned long long generation;
+    UINT32 pid = 0;
+    std::wstring source, frame;
+    unsigned step = 0;
+    bool done = false;
+    static constexpr const wchar_t* keys[] = {L"accessToken", L"refreshToken", L"userId", L"isTaskSign"};
+    bool current() const {
+        return host->storageDenyProxy && host->storageClearConfigured &&
+            source == host->storageClearOrigin + L"/__mihon_storage_document" &&
+            storageCurrent(host, generation, pid, source);
+    }
+    void fail() { if (!done) { done = true; reply->set_value("!storage-clear"); } }
+    void call(const wchar_t* method, const std::wstring& parameters,
+        std::function<void(const std::wstring&)> next) {
+        if (!current()) { fail(); return; }
+        auto self = shared_from_this(); ++host->pending;
+        const auto hr = host->web->CallDevToolsProtocolMethod(method, parameters.c_str(),
+            Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                [self, next](HRESULT status, LPCWSTR value) -> HRESULT {
+                    try {
+                        checked(status);
+                        if (!self->current() || !value || wcsnlen_s(value, 65537) > 65536)
+                            throw std::runtime_error("Storage cleanup document changed");
+                        next(std::wstring(value));
+                    } catch (...) { self->fail(); }
+                    self->host->finishPending(); return S_OK;
+                }).Get());
+        if (FAILED(hr)) { host->finishPending(); fail(); }
+    }
+    void verify(std::function<void()> next) {
+        auto self = shared_from_this();
+        call(L"Page.getFrameTree", L"{}", [self, next](const std::wstring& value) {
+            const auto root = StorageJson(value).object();
+            const auto tree = StorageJson(root.at(L"frameTree")).object();
+            const auto top = StorageJson(tree.at(L"frame")).object();
+            const auto id = StorageJson(top.at(L"id")).stringValue();
+            if (id.size() != 32 || id.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos ||
+                StorageJson(top.at(L"securityOrigin")).stringValue() != self->host->storageClearOrigin ||
+                StorageJson(top.at(L"url")).stringValue() != self->source ||
+                (!self->frame.empty() && self->frame != id)) throw std::runtime_error("Storage cleanup frame");
+            self->frame = id; next();
+        });
+    }
+    std::wstring storage() const {
+        return L"{\"storageId\":{\"securityOrigin\":\"" + host->storageClearOrigin + L"\",\"isLocalStorage\":true}";
+    }
+public:
+    StorageClearRun(std::shared_ptr<Host> owner, Reply result) : host(std::move(owner)), reply(std::move(result)),
+        generation(host->storageGeneration), source(host->storageSource) {
+        checked(host->web->get_BrowserProcessId(&pid));
+    }
+    void advance() {
+        auto self = shared_from_this();
+        verify([self] {
+            if (self->step == 4) {
+                self->call(L"DOMStorage.getDOMStorageItems", self->storage() + L"}", [self](const std::wstring& value) {
+                    const auto root = StorageJson(value).object();
+                    const auto rows = StorageJson(root.at(L"entries")).array();
+                    for (const auto& row : rows) {
+                        const auto pair = StorageJson(row).array();
+                        if (pair.size() != 2) throw std::runtime_error("Storage cleanup entries");
+                        const auto name = StorageJson(pair[0]).stringValue();
+                        for (const auto key : keys) if (name == key) throw std::runtime_error("Storage cleanup incomplete");
+                    }
+                    self->verify([self] {
+                        if (!self->done) { self->done = true; self->reply->set_value("{\"cleared\":true}"); }
+                    });
+                });
+                return;
+            }
+            if (self->step > 4) throw std::runtime_error("Storage cleanup key");
+#ifdef MIHON_SOURCE_BROWSER_TEST
+            if (self->host->storageClearFailBefore == static_cast<int>(self->step))
+                throw std::runtime_error("Synthetic storage cleanup interruption");
+#endif
+            self->call(L"DOMStorage.removeDOMStorageItem", self->storage() + L",\"key\":\"" + keys[self->step] + L"\"}",
+                [self](const std::wstring& value) {
+                    if (!StorageJson(value).object().empty()) throw std::runtime_error("Storage cleanup response");
+                    self->verify([self] { ++self->step; self->advance(); });
+                });
+        });
+    }
+};
 extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operation, const wchar_t* input,
                                             char* output, int capacity) noexcept {
     try {
@@ -940,6 +1161,26 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                         ",\"browserPid\":" + std::to_string(pid) + "}"); return;
                 }
                 if (!host->cookies) { reply->set_value("!unavailable"); return; }
+                if (operation == 11) {
+                    if (!text.empty() || !host->storageDenyProxy || host->storageClearConfigured ||
+                        host->networkPolicyFailed || !host->storageLifecycleReady) throw std::runtime_error("Storage cleanup owner");
+                    host->storageClearConfigured = true;
+                    const auto target = host->storageClearOrigin + L"/__mihon_storage_document";
+                    ++host->pending;
+                    const auto hr = host->web->CallDevToolsProtocolMethod(L"Network.setBypassServiceWorker", LR"({"bypass":true})",
+                        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                            [host, reply, target](HRESULT status, LPCWSTR) -> HRESULT {
+                                try { checked(status); checked(host->web->Navigate(target.c_str())); reply->set_value("{}"); }
+                                catch (...) { reply->set_value("!storage-clear-document"); }
+                                host->finishPending(); return S_OK;
+                            }).Get());
+                    if (FAILED(hr)) { host->finishPending(); reply->set_value("!storage-clear-document"); }
+                    return;
+                }
+                if (operation == 12) {
+                    if (!text.empty() || !host->storageDenyProxy) throw std::runtime_error("Storage cleanup command");
+                    std::make_shared<StorageClearRun>(host, reply)->advance(); return;
+                }
                 if (operation == 9 || operation == 10) {
                     const auto generation = host->storageGeneration;
                     const auto source = host->storageSource;
@@ -1017,8 +1258,12 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                     if (FAILED(hr)) { host->finishPending(); reply->set_value("!storage-context"); }
                     return;
                 }
-                if (operation == 1) { checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return; }
+                if (operation == 1) {
+                    if (host->storageDenyProxy) throw std::runtime_error("Storage cleanup navigation forbidden");
+                    checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return;
+                }
                 if (operation == 8) {
+                    if (host->storageDenyProxy) throw std::runtime_error("Storage cleanup history forbidden");
                     if (!text.empty() || host->dialogActive) throw std::runtime_error("History navigation unavailable");
                     BOOL canGoBack = FALSE; checked(host->web->get_CanGoBack(&canGoBack));
                     const auto historyBefore = host->historyChangedSerial;

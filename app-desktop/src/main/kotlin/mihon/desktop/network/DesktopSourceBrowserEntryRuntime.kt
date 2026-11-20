@@ -58,6 +58,7 @@ class DesktopSourceBrowserEntryRuntime(
         if (sourceManager.get(sourceId) !== source || source !is HttpSource) {
             throw SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource)
         }
+        controller.resumePendingCreativeComicClear(source) { sourceManager.get(sourceId) === source }.getOrThrow()
         val target = url.toHttpUrlOrNull() ?: throw SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource)
         val network = try {
             networkContext(sourceId, source, target)

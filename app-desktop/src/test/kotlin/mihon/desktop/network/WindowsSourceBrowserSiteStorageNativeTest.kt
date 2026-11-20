@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -32,13 +33,145 @@ import org.junit.jupiter.api.parallel.Isolated
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
+import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @Tag("native-window")
 @Isolated
 class WindowsSourceBrowserSiteStorageNativeTest {
+    @Test
+    fun `production clear owner removes only four fixed account keys idempotently`(@TempDir root: File) =
+        runBlocking<Unit> {
+            val resources = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")), "browser")
+            val probe = Native.load(
+                resources.resolve("mihon-source-browser.dll").absolutePath,
+                StorageProbe::class.java,
+            )
+            val paths = DesktopPlatformPaths.resolve(
+                "Windows",
+                root.path,
+                mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
+            )
+            TlsAttemptSink().use { tls ->
+                Site(
+                    "fixed-clear",
+                    listOf("https://127.0.0.1:${tls.port}/worker-tls", "https://localhost:${tls.port}/worker-tls"),
+                ).use { site ->
+                    val seed = open(paths, resources)
+                    try {
+                        seed.load(site.path("seed-account"))
+                        seed.load(site.path("register-worker"))
+                        withTimeout(10_000) { while (site.workerReady.get() == 0) delay(20) }
+                        assertFalse(seed.clearCreativeComicAccountStorage { true })
+                    } finally {
+                        seed.close()
+                    }
+                    val cleaning = assertInstanceOf(
+                        WindowsSourceBrowserHost.OpenResult.Opened::class.java,
+                        WindowsSourceBrowserHost.openCreativeComicClear(paths, resources),
+                    ).host
+                    try {
+                        assertEquals(0, cleaning.state().navigations, "Opening must not perform the claimed deletion")
+                        assertEquals(0, probe.sb_test_site_storage_clear_origin(site.url.port))
+                        assertFalse(cleaning.clearCreativeComicAccountStorage { false })
+                        assertEquals(0, cleaning.state().navigations)
+                        assertEquals(0, probe.sb_test_site_storage_clear_failure(1))
+                        assertFalse(cleaning.clearCreativeComicAccountStorage { true })
+                        val partial = probe.items(site.url)
+                        assertFalse("accessToken" in partial)
+                        assertEquals("refresh-fixed-clear", partial["refreshToken"])
+                        assertEquals("preserve-fixed-clear", partial["keep"])
+                        assertEquals(0, probe.sb_test_site_storage_clear_failure(-1))
+                        assertTrue(cleaning.clearCreativeComicAccountStorage { true })
+                        assertEquals(mapOf("keep" to "preserve-fixed-clear"), probe.items(site.url))
+                        assertTrue(cleaning.clearCreativeComicAccountStorage { true })
+                        assertEquals(mapOf("keep" to "preserve-fixed-clear"), probe.items(site.url))
+                        assertEquals(0, site.probeRequests.get())
+                        assertEquals(0, site.workerNetworkAttempts.get())
+                        assertEquals(0, tls.clientHellos.get())
+                    } finally {
+                        cleaning.close()
+                    }
+                }
+            }
+        }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `inert worker HTTPS and localhost exits respect explicit refusal`(
+        refuseWorkerNetwork: Boolean,
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        val resources = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")), "browser")
+        val probe = Native.load(resources.resolve("mihon-source-browser.dll").absolutePath, StorageProbe::class.java)
+        val paths = DesktopPlatformPaths.resolve(
+            "Windows",
+            root.path,
+            mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
+        )
+        TlsAttemptSink().use { tls ->
+            Site(
+                "worker-https",
+                listOf("https://127.0.0.1:${tls.port}/worker-tls", "https://localhost:${tls.port}/worker-tls"),
+            ).use { site ->
+                val seed = open(paths, resources)
+                try {
+                    seed.load(site.path("seed-account"))
+                    seed.load(site.path("register-worker"))
+                    withTimeout(10_000) { while (site.workerReady.get() == 0) delay(20) }
+                } finally {
+                    seed.close()
+                }
+                DenialProxy().use { proxy ->
+                    val context = if (refuseWorkerNetwork) {
+                        SourceBrowserNetworkContext(
+                            "Mihon native worker TLS test",
+                            Headers.headersOf(),
+                            setOf(site.url),
+                            SourceBrowserRoute.HttpProxy("127.0.0.1", proxy.port),
+                        )
+                    } else {
+                        null
+                    }
+                    val cleaning = open(paths, resources, context)
+                    try {
+                        val before = cleaning.state().navigations
+                        assertEquals(0, probe.sb_test_site_storage_inert_document(site.url.port))
+                        cleaning.awaitNavigationAfter(before)
+                        withTimeout(10_000) {
+                            while (if (refuseWorkerNetwork) {
+                                    proxy.connectTargets.size < 2
+                                } else {
+                                    tls.clientHellos.get() <
+                                        2
+                                }
+                            ) {
+                                delay(20)
+                            }
+                        }
+                        assertEquals("synthetic-worker-https", probe.items(site.url)["accessToken"])
+                    } finally {
+                        cleaning.close()
+                    }
+                    if (refuseWorkerNetwork) {
+                        assertTrue("127.0.0.1:${tls.port}" in proxy.connectTargets)
+                        assertTrue("localhost:${tls.port}" in proxy.connectTargets)
+                        assertEquals(0, tls.clientHellos.get())
+                        assertEquals(0, site.workerNetworkAttempts.get())
+                    } else {
+                        assertTrue(tls.clientHellos.get() >= 2)
+                        assertTrue(proxy.connectTargets.isEmpty())
+                    }
+                    assertEquals(0, site.probeRequests.get())
+                }
+            }
+        }
+    }
+
     @Test
     fun `production capture reads a fixed key and rejects replaced document proof`(@TempDir root: File) =
         runBlocking<Unit> {
@@ -389,7 +522,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
         }
     }
 
-    private class Site(label: String) : AutoCloseable {
+    private class Site(label: String, workerTlsTargets: List<String> = emptyList()) : AutoCloseable {
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val probeRequests = AtomicInteger()
         val workerNetworkAttempts = AtomicInteger()
@@ -434,7 +567,12 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                         self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
                         self.addEventListener('fetch', event => {
                             if (new URL(event.request.url).pathname === '/__mihon_storage_document') {
-                                event.waitUntil(fetch('/worker-network-attempt').catch(() => {}));
+                                event.waitUntil(Promise.all([
+                                    fetch('/worker-network-attempt').catch(() => {}),
+                                    ${workerTlsTargets.joinToString(",") {
+                        "fetch(${JsonPrimitive(it)},{mode:'no-cors'}).catch(() => {})"
+                    }}
+                                ]));
                                 event.respondWith(new Response(
                                     "<script>localStorage.setItem('accessToken','worker-substitute');</script>",
                                     {headers: {'Content-Type': 'text/html'}}));
@@ -460,22 +598,67 @@ class WindowsSourceBrowserSiteStorageNativeTest {
     }
 
     private class DenialProxy : AutoCloseable {
-        private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val port get() = server.address.port
+        private val server = ServerSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
+        val port get() = server.localPort
         val workerTarget = AtomicReference<String?>()
-
-        init {
-            server.createContext("/") { exchange ->
-                if (exchange.requestURI.path == "/worker-network-attempt") {
-                    workerTarget.set(exchange.requestURI.toString())
+        val connectTargets = CopyOnWriteArrayList<String>()
+        private val thread = Thread({
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val line = socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
+                        val pieces = line.split(' ')
+                        if (pieces.size >= 2) {
+                            if (pieces[0] == "CONNECT") connectTargets += pieces[1]
+                            if (pieces[1].contains("/worker-network-attempt")) workerTarget.set(pieces[1])
+                        }
+                        socket.getOutputStream().write(
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(
+                                Charsets.US_ASCII,
+                            ),
+                        )
+                    }
+                } catch (_: IOException) {
+                    if (server.isClosed) break
                 }
-                exchange.sendResponseHeaders(503, -1)
-                exchange.close()
             }
-            server.start()
+        }, "storage-refusal-proxy").apply {
+            isDaemon = true
+            start()
         }
 
-        override fun close() = server.stop(0)
+        override fun close() {
+            server.close()
+            thread.join(3_000)
+        }
+    }
+
+    /** No trust override: record real TLS ClientHello before rejecting the synthetic endpoint. */
+    private class TlsAttemptSink : AutoCloseable {
+        private val server = ServerSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
+        val port get() = server.localPort
+        val clientHellos = AtomicInteger()
+        private val thread = Thread({
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        if (socket.getInputStream().read() == 22) clientHellos.incrementAndGet()
+                    }
+                } catch (_: IOException) {
+                    if (server.isClosed) break
+                }
+            }
+        }, "storage-worker-tls-sink").apply {
+            isDaemon = true
+            start()
+        }
+
+        override fun close() {
+            server.close()
+            thread.join(3_000)
+        }
     }
 
     @Suppress("ktlint:standard:function-naming") // Fixed test-only C export spelling.
@@ -492,6 +675,8 @@ class WindowsSourceBrowserSiteStorageNativeTest {
         fun sb_test_site_storage(port: Int, operation: Int, output: Pointer, capacity: Int): Int
         fun sb_test_site_storage_document(port: Int): Int
         fun sb_test_site_storage_inert_document(port: Int): Int
+        fun sb_test_site_storage_clear_origin(port: Int): Int
+        fun sb_test_site_storage_clear_failure(before: Int): Int
         fun sb_test_site_storage_world(frame: WString, output: Pointer, capacity: Int): Int
         fun sb_test_site_storage_key(port: Int, context: Int, output: Pointer, capacity: Int): Int
     }

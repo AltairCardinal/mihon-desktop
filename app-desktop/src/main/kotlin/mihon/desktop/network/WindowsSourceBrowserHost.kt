@@ -72,7 +72,43 @@ class WindowsSourceBrowserHost private constructor(
     val profileDirectory: File,
     val runtimeVersion: String,
     private val supportsCreativeComicStorage: Boolean,
+    private val creativeComicClearOwner: Boolean = false,
 ) : DesktopSourceBrowserCookies {
+    private var creativeComicClearPrepared = false
+
+    /** Only the dedicated hidden owner can delete this fixed group; false leaves its caller's gate pending. */
+    internal suspend fun clearCreativeComicAccountStorage(
+        isCurrent: () -> Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            fun current() = handle != 0L && runCatching(isCurrent).getOrDefault(false)
+            context.ensureActive()
+            if (!creativeComicClearOwner || !current()) return@synchronized false
+            try {
+                if (!creativeComicClearPrepared) {
+                    require(Json.parseToJsonElement(call(11)).jsonObject.isEmpty())
+                    creativeComicClearPrepared = true
+                }
+                val deadline = System.nanoTime() + 10_000_000_000L
+                while (true) {
+                    if (!current()) return@synchronized false
+                    if (runCatching { call(9, outputCapacity = MAX_STORAGE_REPLY_BYTES) }.isSuccess) break
+                    if (System.nanoTime() >= deadline) return@synchronized false
+                    Thread.sleep(20)
+                }
+                if (!current()) return@synchronized false
+                val result = Json.parseToJsonElement(call(12, outputCapacity = 1024)).jsonObject
+                context.ensureActive()
+                result.size == 1 && result["cleared"] == JsonPrimitive(true) && current()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     override fun projectionPort(): DesktopCookieProjectionPort = WindowsCookieProjectionPort(this)
 
     override suspend fun captureForReturn(base: CookieSnapshot): CookieSnapshot? =
@@ -784,6 +820,19 @@ class WindowsSourceBrowserHost private constructor(
         private const val MAX_STORAGE_REPLY_BYTES = 64 * 1024
         private const val MAX_ACCESS_TOKEN_BYTES = 8 * 1024
 
+        internal suspend fun openCreativeComicClear(
+            paths: DesktopPlatformPaths,
+            resourceDirectory: File? = (
+                System.getProperty("mihon.sourceBrowser.resources.dir")
+                    ?: System.getProperty("compose.application.resources.dir")
+                )?.let(::File),
+        ): OpenResult = openConfigured(
+            paths,
+            visible = false,
+            resourceDirectory = resourceDirectory,
+            creativeComicClear = true,
+        )
+
         /** Caller supplies the actual instance paths. No daily browser profile or global DLL search is used. */
         suspend fun open(
             paths: DesktopPlatformPaths,
@@ -794,6 +843,15 @@ class WindowsSourceBrowserHost private constructor(
                     ?: System.getProperty("compose.application.resources.dir")
                 )?.let(::File),
             networkContext: SourceBrowserNetworkContext? = null,
+        ): OpenResult = openConfigured(paths, ownerWindow, visible, resourceDirectory, networkContext)
+
+        private suspend fun openConfigured(
+            paths: DesktopPlatformPaths,
+            ownerWindow: Pointer? = null,
+            visible: Boolean = true,
+            resourceDirectory: File?,
+            networkContext: SourceBrowserNetworkContext? = null,
+            creativeComicClear: Boolean = false,
         ): OpenResult {
             var acquired: WindowsSourceBrowserHost? = null
             return try {
@@ -850,9 +908,17 @@ class WindowsSourceBrowserHost private constructor(
                         return@withContext OpenResult.Unavailable(Reason.AbiMismatch)
                     }
                     val api = try {
+                        if (creativeComicClear) {
+                            native.getFunction("sb_open_creativecomic_clear")
+                            if (native.getFunction("sb_storage_clear_abi").invokeInt(emptyArray()) != 1) {
+                                return@withContext OpenResult.Unavailable(Reason.AbiMismatch)
+                            }
+                        }
                         Native.load(library.absolutePath, SourceBrowserNativeApi::class.java)
                     } catch (_: LinkageError) {
-                        return@withContext OpenResult.Unavailable(Reason.NativeMissing)
+                        return@withContext OpenResult.Unavailable(
+                            if (creativeComicClear) Reason.AbiMismatch else Reason.NativeMissing,
+                        )
                     }
                     val runtime = Memory(512L * Native.WCHAR_SIZE).use { buffer ->
                         if (api.sb_runtime(buffer, 512) < 0) null else buffer.getWideString(0)
@@ -867,7 +933,9 @@ class WindowsSourceBrowserHost private constructor(
                     if (networkContext?.isCurrent?.invoke() == false) {
                         return@withContext OpenResult.Unavailable(Reason.NetworkContextUnsupported)
                     }
-                    val handle = if (configuration == null) {
+                    val handle = if (creativeComicClear) {
+                        api.sb_open_creativecomic_clear(WString(profile.path))
+                    } else if (configuration == null) {
                         api.sb_open(WString(profile.path), ownerWindow, if (visible) 1 else 0)
                     } else {
                         api.sb_open_context(
@@ -881,7 +949,8 @@ class WindowsSourceBrowserHost private constructor(
                         )
                     }
                     if (handle == 0L) return@withContext OpenResult.Unavailable(Reason.ProfileBusy)
-                    val host = WindowsSourceBrowserHost(api, handle, profile, runtime, supportsStorage)
+                    val host =
+                        WindowsSourceBrowserHost(api, handle, profile, runtime, supportsStorage, creativeComicClear)
                     acquired = host
                     try {
                         withTimeout(20_000) {
@@ -981,6 +1050,7 @@ private interface SourceBrowserNativeApi : Library {
         route: WString,
     ): Long
     fun sb_call(handle: Long, operation: Int, input: WString, output: ByteArray, capacity: Int): Int
+    fun sb_open_creativecomic_clear(profile: WString): Long
     fun sb_cookie(
         handle: Long,
         name: WString,

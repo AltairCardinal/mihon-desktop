@@ -25,11 +25,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mihon.desktop.extension.CreativeComicAccountProof
 import mihon.desktop.extension.CreativeComicBrowserStorage
 import mihon.desktop.extension.CreativeComicMaterialSettlement
+import mihon.desktop.extension.CreativeComicSessionRuntime
 import mihon.desktop.network.BrowserAccessTokenCapture
 import mihon.desktop.network.BrowserUserAgentProjectionPort
 import mihon.desktop.network.DesktopBrowserLoginTicket
@@ -77,6 +80,7 @@ class DesktopSourceBrowserController(
     private val registeredSourceId: (Source) -> Long? = { null },
     private val creativeComicRegistration: (Source) -> String? = { null },
     private val creativeComicSecureStore: () -> SyncSecureStore? = { null },
+    private val creativeComicClearRuntime: () -> CreativeComicSessionRuntime? = { null },
 ) {
     private val sessionState = MutableStateFlow<DesktopSourceBrowserSession?>(null)
     val activeSession: StateFlow<DesktopSourceBrowserSession?> = sessionState.asStateFlow()
@@ -89,6 +93,10 @@ class DesktopSourceBrowserController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val current = AtomicReference<Active?>()
     private val stopped = AtomicBoolean()
+    private val openAdmission = Any()
+    private val recoveryAdmission = Mutex()
+
+    @Volatile private var clearRecovery: DesktopSourceCookieClearer? = null
     private val creativeComicAccountProof = CreativeComicAccountProof()
 
     private class Active(
@@ -153,7 +161,13 @@ class DesktopSourceBrowserController(
     ) {
         val owned = current.get()?.takeIf { it.session === session }
             ?: return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource))
-        if (creativeComicRegistration(owned.source) != null) {
+        val clearAccount = owned.sourceId == CreativeComicBrowserStorage.SOURCE_ID
+        if (clearAccount &&
+            (
+                !Platform.isWindows() || creativeComicRegistration(owned.source) == null ||
+                    owned.cookieScope != CreativeComicSessionRuntime.CLEAR_SCOPE || creativeComicClearRuntime() == null
+                )
+        ) {
             return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.Unavailable))
         }
         if (!sourceCurrent(owned) || owned.cancelled.get() || owned.clearAttempt != null || owned.returning ||
@@ -203,6 +217,7 @@ class DesktopSourceBrowserController(
                 snapshot.epoch,
                 session.state.value.phase,
                 actionToken,
+                includesCreativeComicAccount = clearAccount,
             ),
         )
     }
@@ -229,7 +244,12 @@ class DesktopSourceBrowserController(
             ) {
                 null
             } else {
-                ClearAttempt(confirmation, DesktopSourceCookieClearer(paths, helper)).also {
+                val runtime = if (confirmation.includesCreativeComicAccount) {
+                    creativeComicClearRuntime() ?: return@synchronized null
+                } else {
+                    null
+                }
+                ClearAttempt(confirmation, DesktopSourceCookieClearer(paths, helper, runtime)).also {
                     owned.clearAttempt = it
                     clearingState.value = true
                     clearCanDismissState.value = false
@@ -249,7 +269,12 @@ class DesktopSourceBrowserController(
             owned.lease?.close()
             owned.lease = null
             val result = attempt.service.execute(attempt.confirmation, retry) {
-                sourceCurrent(owned) && !owned.cancelled.get() && owned.clearAttempt === attempt
+                !owned.cancelled.get() && owned.clearAttempt === attempt &&
+                    if (retry && attempt.confirmation.includesCreativeComicAccount) {
+                        !stopped.get() && current.get() === owned
+                    } else {
+                        sourceCurrent(owned)
+                    }
             }
             attempt.result = result
             owned.result = result
@@ -355,7 +380,11 @@ class DesktopSourceBrowserController(
             url,
             helper.cookieJar.observeBrowserChanges(),
         )
-        if (!current.compareAndSet(null, owned)) return failure(DesktopSourceBrowserFailure.Busy)
+        val admitted = synchronized(openAdmission) {
+            !stopped.get() && !recoveryAdmission.isLocked && clearRecovery == null &&
+                current.compareAndSet(null, owned)
+        }
+        if (!admitted) return failure(DesktopSourceBrowserFailure.Busy)
         feedbackState.value = null
         sessionState.value = session
         owned.observer = ticket?.observeTerminal {
@@ -400,6 +429,52 @@ class DesktopSourceBrowserController(
         } catch (cancelled: CancellationException) {
             cancelOwned(owned)
             throw cancelled
+        }
+    }
+
+    internal suspend fun resumePendingCreativeComicClear(source: Source, isCurrentSource: () -> Boolean): Result<Unit> =
+        recoverConfirmedCreativeComicClear(source, isCurrentSource)?.let(::failure) ?: Result.success(Unit)
+
+    private suspend fun recoverConfirmedCreativeComicClear(
+        source: Source,
+        isCurrentSource: () -> Boolean,
+    ): DesktopSourceBrowserFailure? {
+        val record = (helper.cookieJar.status.value as? CookieApplyStatus.Blocked)?.record
+            ?.takeIf { it.materialParticipantId == CreativeComicSessionRuntime.CLEAR_PARTICIPANT_ID }
+        if (record == null && clearRecovery == null) return null
+        val admitted = synchronized(openAdmission) {
+            current.get() == null && !stopped.get() &&
+                recoveryAdmission.tryLock()
+        }
+        if (!admitted) return DesktopSourceBrowserFailure.Busy
+        try {
+            val previous = clearRecovery
+            if (previous != null && previous.cleanupPending) {
+                withContext(NonCancellable + Dispatchers.IO) { previous.close() }
+                clearRecovery = null
+            }
+            if (record == null) return null
+            val runtime = creativeComicClearRuntime()
+            if (runtime == null || record.scope != CreativeComicSessionRuntime.CLEAR_SCOPE ||
+                creativeComicRegistration(source) == null || !isCurrentSource()
+            ) {
+                return DesktopSourceBrowserFailure.NativeApplyPending
+            }
+            val service = DesktopSourceCookieClearer(paths, helper, runtime, record.operationId)
+            clearRecovery = service
+            val result = withContext(NonCancellable + Dispatchers.IO) {
+                service.resumeCreativeComic { !stopped.get() && isCurrentSource() }
+            }
+            return if (result is CookieApplyResult.Applied) {
+                if (result.committed) DesktopSourceBrowserFailure.InvalidSource else null
+            } else {
+                reason(result)
+            }
+        } catch (_: Exception) {
+            return DesktopSourceBrowserFailure.CleanupPending
+        } finally {
+            if (clearRecovery?.cleanupPending != true) clearRecovery = null
+            recoveryAdmission.unlock()
         }
     }
 
@@ -680,6 +755,10 @@ class DesktopSourceBrowserController(
 
     suspend fun closeAndJoin() = withContext(NonCancellable) {
         stopped.set(true)
+        recoveryAdmission.withLock {
+            clearRecovery?.close()
+            clearRecovery = null
+        }
         current.get()?.let { owned ->
             val clearing = owned.clearAttempt
             if (clearing != null) {

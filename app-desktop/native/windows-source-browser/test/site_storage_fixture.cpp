@@ -3,6 +3,37 @@ static std::wstring siteStorageOrigin(unsigned port) {
     return L"http://127.0.0.1:" + std::to_wstring(port);
 }
 
+// This export is compiled only into the synthetic native-test DLL, never the production DLL.
+extern "C" __declspec(dllexport) int sb_test_site_storage_clear_origin(unsigned port) noexcept {
+    try {
+        const auto host = onlyTestHost();
+        if (!host || port == 0 || port > 65535) return -1;
+        auto reply = std::make_shared<std::promise<int>>(); auto result = reply->get_future();
+        if (!post(host, [host, port, reply] {
+            if (!host->storageDenyProxy || host->storageClearConfigured || host->navigations != 0) {
+                reply->set_value(-1); return;
+            }
+            host->storageClearOrigin = siteStorageOrigin(port); reply->set_value(0);
+        })) return -2;
+        if (result.wait_for(5s) != std::future_status::ready) return -3;
+        return result.get();
+    } catch (...) { return -4; }
+}
+
+extern "C" __declspec(dllexport) int sb_test_site_storage_clear_failure(int before) noexcept {
+    try {
+        const auto host = onlyTestHost();
+        if (!host || before < -1 || before > 3) return -1;
+        auto reply = std::make_shared<std::promise<int>>(); auto result = reply->get_future();
+        if (!post(host, [host, before, reply] {
+            if (!host->storageDenyProxy) { reply->set_value(-1); return; }
+            host->storageClearFailBefore = before; reply->set_value(0);
+        })) return -2;
+        if (result.wait_for(5s) != std::future_status::ready) return -3;
+        return result.get();
+    } catch (...) { return -4; }
+}
+
 extern "C" __declspec(dllexport) int sb_test_site_storage_capture(unsigned port, int operation,
     const wchar_t* frame, unsigned long long generation, char* output, unsigned capacity) noexcept {
     try {

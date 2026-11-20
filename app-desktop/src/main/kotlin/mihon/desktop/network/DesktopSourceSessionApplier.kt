@@ -15,6 +15,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 /** One workflow owner per managed profile. Registering an already opened projection never starts an engine. */
@@ -28,9 +29,7 @@ class DesktopSourceSessionApplier(
         windowsCookieProjectionId(File(configDirectory, "source-browser/webview2"))
     }
     private val projection = AtomicReference<CookieProjectionPort?>()
-    private class MaterialBinding(val id: String, val participant: CookieApplyMaterialParticipant)
-
-    private val materialBinding = AtomicReference<MaterialBinding?>()
+    private val materialBindings = ConcurrentHashMap<String, CookieApplyMaterialParticipant>()
     private val bindingLock = Any()
 
     @Volatile private var active = true
@@ -38,7 +37,7 @@ class DesktopSourceSessionApplier(
         store = cookieJar,
         projectionResolver = { id -> projection.get()?.takeIf { it.id == id } },
         isOwnerActive = { active },
-        materialParticipantResolver = { id -> materialBinding.get()?.takeIf { it.id == id }?.participant },
+        materialParticipantResolver = materialBindings::get,
     )
 
     fun bindProjection(port: DesktopCookieProjectionPort): AutoCloseable = synchronized(bindingLock) {
@@ -58,17 +57,14 @@ class DesktopSourceSessionApplier(
         synchronized(bindingLock) {
             check(active) { "Cookie profile owner is closed" }
             require(MATERIAL_PARTICIPANT_ID.matches(id)) { "Invalid session material participant" }
-            lateinit var binding: MaterialBinding
-            binding = MaterialBinding(
-                id,
-                CookieApplyMaterialParticipant { operationId, committed ->
-                    active && materialBinding.get() === binding && port.settle(operationId, committed)
-                },
-            )
-            check(materialBinding.compareAndSet(null, binding)) {
+            lateinit var binding: CookieApplyMaterialParticipant
+            binding = CookieApplyMaterialParticipant { operationId, committed ->
+                active && materialBindings[id] === binding && port.settle(operationId, committed)
+            }
+            check(materialBindings.putIfAbsent(id, binding) == null) {
                 "A session material participant is already registered"
             }
-            AutoCloseable { materialBinding.compareAndSet(binding, null) }
+            AutoCloseable { materialBindings.remove(id, binding) }
         }
 
     internal fun isMaterialRecoveryPending(id: String): Boolean {
@@ -88,22 +84,27 @@ class DesktopSourceSessionApplier(
         participantId: String,
         stage: suspend () -> Boolean,
         tryClaim: () -> Boolean = { true },
+    ): CookieApplyResult = withMaterialParticipant(participantId, stage, tryClaim) { port, guardedStage, guardedClaim ->
+        transaction.applyWithMaterial(operationId, port, base, web, participantId, guardedStage, guardedClaim)
+    }
+
+    private suspend fun withMaterialParticipant(
+        participantId: String,
+        stage: suspend () -> Boolean,
+        tryClaim: () -> Boolean,
+        begin: suspend (String, suspend () -> Boolean, () -> Boolean) -> CookieApplyResult,
     ): CookieApplyResult {
         if (!active) return CookieApplyResult.OwnerClosed
-        val binding = materialBinding.get()?.takeIf { it.id == participantId }
+        val binding = materialBindings[participantId]
             ?: return CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
         val port = projection.get() ?: return CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
-        fun bindingCurrent(): Boolean = active && materialBinding.get() === binding && projection.get() === port
-        return transaction.applyWithMaterial(
-            operationId,
+        fun bindingCurrent(): Boolean =
+            active && materialBindings[participantId] === binding && projection.get() === port
+        return begin(
             port.id,
-            base,
-            web,
-            participantId,
-            stage = { bindingCurrent() && stage() && bindingCurrent() },
-        ) {
-            bindingCurrent() && tryClaim()
-        }
+            { bindingCurrent() && stage() && bindingCurrent() },
+            { bindingCurrent() && tryClaim() },
+        )
     }
 
     suspend fun apply(
@@ -134,11 +135,34 @@ class DesktopSourceSessionApplier(
     }
     suspend fun recover(): CookieApplyResult = transaction.recover()
 
+    internal suspend fun clearWithMaterial(
+        operationId: String,
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain>,
+        participantId: String,
+        stage: suspend () -> Boolean,
+        tryClaim: () -> Boolean,
+    ): CookieApplyResult = withMaterialParticipant(participantId, stage, tryClaim) { port, guardedStage, guardedClaim ->
+        transaction.clearWithMaterial(
+            operationId,
+            port,
+            scope,
+            expectedRevision,
+            expectedEpoch,
+            nativeDomains,
+            participantId,
+            guardedStage,
+            guardedClaim,
+        )
+    }
+
     override fun close() {
         synchronized(bindingLock) {
             active = false
             projection.set(null)
-            materialBinding.set(null)
+            materialBindings.clear()
         }
     }
 

@@ -42,6 +42,7 @@ import mihon.desktop.download.DesktopDownloadPreferences
 import mihon.desktop.extension.CreativeComicBrowserStorage
 import mihon.desktop.extension.CreativeComicMaterialSettlement
 import mihon.desktop.extension.CreativeComicRequestGate
+import mihon.desktop.extension.CreativeComicSessionRuntime
 import mihon.desktop.extension.DefaultDesktopArtifactAuthenticator
 import mihon.desktop.extension.DesktopArtifactAuthenticator
 import mihon.desktop.extension.DesktopExtensionApi
@@ -755,7 +756,9 @@ private fun registerDesktopExtension(
     )
     val profileInjekt = Injekt
     val creativeComicGate = CreativeComicRequestGate {
-        networkHelper.sourceSessionApplier.isMaterialRecoveryPending(CreativeComicMaterialSettlement.PARTICIPANT_ID)
+        val applier = networkHelper.sourceSessionApplier
+        applier.isMaterialRecoveryPending(CreativeComicMaterialSettlement.PARTICIPANT_ID) ||
+            applier.isMaterialRecoveryPending(CreativeComicSessionRuntime.CLEAR_PARTICIPANT_ID)
     }
     val extensionManager = DesktopExtensionManager(
         loader = DesktopExtensionLoader(paths.extensionsDir, networkHelper.extensionNetworkContext, creativeComicGate) {
@@ -1174,6 +1177,7 @@ internal suspend fun initUILayer(
         registeredSourceId = { Injekt.get<SourceManager>().getRegisteredSourceId(it) },
         creativeComicRegistration = extensionRuntime::creativeComicSessionRevision,
         creativeComicSecureStore = { profileInjekt.get<mihon.domain.sync.security.SyncSecureStore>() },
+        creativeComicClearRuntime = { profileInjekt.get<CreativeComicSessionRuntime>() },
     )
     val feedbackRuntime = mihon.desktop.feedback.DesktopFeedbackRuntime(
         mihon.desktop.feedback.createDesktopDiagnosticStore(paths, preferenceStore, applicationScope),
@@ -1560,26 +1564,14 @@ internal suspend fun initUILayer(
             credentialBackendFactory(CredentialNamespace.SYNC_V1),
         )
         Injekt.addSingleton<mihon.domain.sync.security.SyncSecureStore>(syncSecureStore)
-        val creativeComicSettlement = CreativeComicMaterialSettlement(syncSecureStore)
         val creativeComicGate = Injekt.get<CreativeComicRequestGate>()
         val extensionManager = Injekt.get<DesktopExtensionManager>()
+        val creativeComicRuntime = CreativeComicSessionRuntime(syncSecureStore, creativeComicGate, extensionManager)
+        Injekt.addSingleton(creativeComicRuntime)
         networkHelper.sourceSessionApplier.bindMaterialParticipant(
             CreativeComicMaterialSettlement.PARTICIPANT_ID,
-        ) { operationId, committed ->
-            if (!creativeComicGate.closeAndAwait()) return@bindMaterialParticipant false
-            try {
-                if (committed) {
-                    extensionManager.replaceCreativeComicSession {
-                        creativeComicSettlement.settle(operationId, committed = true)
-                    }
-                } else {
-                    creativeComicSettlement.settle(operationId, committed = false)
-                }
-            } finally {
-                // The durable Cookie status still protects the profile through transaction finish.
-                creativeComicGate.reopen()
-            }
-        }
+            creativeComicRuntime::finishReturn,
+        )
         val syncDiagnosticEnvironment = mihon.data.sync.runtime.SyncDiagnosticEnvironment(
             platform = "DESKTOP",
             appVersion = mihon.desktop.APP_VERSION,

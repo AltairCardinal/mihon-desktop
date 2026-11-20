@@ -14,14 +14,20 @@ import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.network.DesktopCookieProjectionPort
 import mihon.desktop.network.DesktopSourceBrowserEntryRuntime
 import mihon.desktop.network.SourceBrowserContextResult
+import mihon.desktop.network.SourceBrowserOpenException
+import mihon.desktop.network.SourceBrowserOpenFailure
 import mihon.desktop.network.SourceBrowserRoute
 import mihon.desktop.network.webkitCookieProjectionId
 import mihon.desktop.network.windowsCookieProjectionId
 import mihon.desktop.platform.CredentialBackend
 import mihon.desktop.platform.DesktopNetworkHelper
+import mihon.desktop.platform.DesktopPlatformPaths
 import mihon.desktop.platform.browser.CreativeComicBrowserCapture
+import mihon.desktop.platform.browser.DesktopSourceBrowserController
+import mihon.desktop.platform.browser.DesktopSourceBrowserFailure
 import mihon.desktop.platform.browser.prepareCreativeComicMaterial
 import mihon.desktop.settings.DesktopAppPreferences
+import mihon.desktop.settings.DohProvider
 import mihon.desktop.settings.GlobalNetworkMode
 import mihon.domain.extension.model.ExtensionArtifact
 import mihon.domain.extension.model.ExtensionSourceDescriptor
@@ -55,6 +61,76 @@ import java.util.concurrent.atomic.AtomicInteger
 @Tag("real-source-account")
 class CreativeComicRecoveryWiringTest {
     @Test
+    fun `confirmed local clear is dispatched before the ordinary browser route`(@TempDir root: File) =
+        runBlocking<Unit> {
+            Sb07RealExtensionFixture.isolatePreferences()
+            val previous = Injekt
+            val preferences = inMemoryDesktopPreferenceStore()
+            DesktopAppPreferences(preferences).dohProvider.set(DohProvider.CLOUDFLARE)
+            val backend = testCredentials()
+            val context = initDesktopDIForTest(root, preferences, credentialBackendFactory = { backend })
+            try {
+                installSignedCreativeComicFixture(root)
+                val manager = Injekt.get<DesktopExtensionManager>().also { it.loadAll() }
+                val paths = Injekt.get<DesktopPlatformPaths>()
+                val helper = Injekt.get<DesktopNetworkHelper>()
+                val sources = Injekt.get<SourceManager>()
+                val scope = CreativeComicSessionRuntime.CLEAR_SCOPE
+                val participant = CreativeComicSessionRuntime.CLEAR_PARTICIPANT_ID
+                val runtime = Injekt.get<CreativeComicSessionRuntime>()
+                val sourceId = CreativeComicBrowserStorage.SOURCE_ID
+                val source = checkNotNull(sources.get(sourceId)) as HttpSource
+                val url = CreativeComicBrowserStorage.BROWSER_ORIGIN
+                assertInstanceOf(
+                    SourceBrowserContextResult.Unsupported::class.java,
+                    helper.browserNetworkContext(sourceId, source.client, source.headers, url),
+                )
+                val base = helper.cookieJar.snapshot(scope)
+                val applier = helper.sourceSessionApplier
+                applier.bindProjection(creativeComicTestProjection(root, CookieProjectionResult.RetryableFailure)).use {
+                    applier.bindMaterialParticipant(participant) { _, _ -> error("Projection has not finished") }.use {
+                        assertInstanceOf(
+                            CookieApplyResult.Pending::class.java,
+                            applier.clearWithMaterial(
+                                "clear-before-browser-route",
+                                scope,
+                                base.revision,
+                                base.epoch,
+                                emptySet(),
+                                participant,
+                                stage = { runtime.stageClear("clear-before-browser-route") },
+                                tryClaim = { true },
+                            ),
+                        )
+                    }
+                }
+                val controller = DesktopSourceBrowserController(
+                    paths,
+                    helper,
+                    creativeComicRegistration = manager::creativeComicSessionRevision,
+                )
+                try {
+                    val entry = DesktopSourceBrowserEntryRuntime(
+                        controller,
+                        sources,
+                        helper,
+                        manager::creativeComicSessionRevision,
+                    )
+                    val result = entry.open(sourceId, source, url.toString())
+                    val failed = assertInstanceOf(SourceBrowserOpenException::class.java, result.exceptionOrNull())
+                    assertEquals(SourceBrowserOpenFailure.Unavailable, failed.reason)
+                    assertEquals(DesktopSourceBrowserFailure.NativeApplyPending, controller.feedback.value)
+                    assertTrue(applier.isMaterialRecoveryPending(participant))
+                } finally {
+                    controller.closeAndJoin()
+                }
+            } finally {
+                context.closeAndJoin()
+                Injekt = previous
+            }
+        }
+
+    @Test
     @EnabledOnOs(OS.WINDOWS)
     fun `the registered fixed artifact admits its managed browser route`(@TempDir root: File) =
         runBlocking<Unit> {
@@ -65,7 +141,7 @@ class CreativeComicRecoveryWiringTest {
             val credentials = testCredentials()
             val profile = initDesktopDIForTest(root, preferences, credentialBackendFactory = { credentials })
             try {
-                installSignedFixture(root)
+                installSignedCreativeComicFixture(root)
                 Injekt.get<DesktopExtensionManager>().loadAll()
                 val sourceId = CreativeComicBrowserStorage.SOURCE_ID
                 val target = "https://www.creative-comic.tw/".toHttpUrl()
@@ -108,7 +184,7 @@ class CreativeComicRecoveryWiringTest {
                     assertEquals("CookiesRejected", changed.exceptionOrNull()?.message)
                     assertTrue(transport.requests.isEmpty())
                     val applier = helper.sourceSessionApplier
-                    applier.bindProjection(projection(root, CookieProjectionResult.Applied)).use {
+                    applier.bindProjection(creativeComicTestProjection(root, CookieProjectionResult.Applied)).use {
                         assertEquals(CookieApplyResult.Cancelled, prepare().apply(applier) { false })
                         assertEquals(null, secure.read(CreativeComicMaterialSettlement.STAGING_KEY))
                         val oldDocument = prepare()
@@ -155,7 +231,7 @@ class CreativeComicRecoveryWiringTest {
                     backend
                 })
                 try {
-                    installSignedFixture(root)
+                    installSignedCreativeComicFixture(root)
                     val manager = Injekt.get<DesktopExtensionManager>()
                     manager.loadAll()
                     val source = checkNotNull(manager.getSource(CreativeComicBrowserStorage.SOURCE_ID))
@@ -168,7 +244,7 @@ class CreativeComicRecoveryWiringTest {
                     val base = helper.cookieJar.snapshot(CookieScope("ccc-recovery", setOf(url.host)))
                     val web = base.copy(cookies = base.cookies.map { it.copy(value = "after") })
                     helper.sourceSessionApplier.bindProjection(
-                        projection(root, CookieProjectionResult.RetryableFailure),
+                        creativeComicTestProjection(root, CookieProjectionResult.RetryableFailure),
                     )
                         .use {
                             assertInstanceOf(
@@ -198,7 +274,9 @@ class CreativeComicRecoveryWiringTest {
                     assertThrows(IOException::class.java) { oldClient.newCall(probe).execute().close() }
                     assertEquals(0, received.get())
                     val helper = Injekt.get<DesktopNetworkHelper>()
-                    helper.sourceSessionApplier.bindProjection(projection(root, CookieProjectionResult.Applied)).use {
+                    helper.sourceSessionApplier.bindProjection(
+                        creativeComicTestProjection(root, CookieProjectionResult.Applied),
+                    ).use {
                         val jar = root.resolve("extensions/${CreativeComicBrowserStorage.PACKAGE}.jar")
                         val verified = checkNotNull(readExtensionMeta(jar))
                         writeExtensionMeta(jar, verified.copy(authenticatedSignerSha256 = null))
@@ -244,49 +322,49 @@ class CreativeComicRecoveryWiringTest {
             records.remove(account)?.fill('\u0000')
         }
     }
+}
 
-    private suspend fun installSignedFixture(root: File) {
-        val sourceId = CreativeComicBrowserStorage.SOURCE_ID
-        val packageName = CreativeComicBrowserStorage.PACKAGE
-        val fixture = Sb07RealExtensionFixture.artifact("creativecomic")
-        DesktopExtensionManager(
-            loader = DesktopExtensionLoader(root.resolve("extensions")),
-            artifactProvider = { _, destination -> fixture.copyTo(destination, overwrite = true) },
-        ).use { manager ->
-            val artifact = ExtensionArtifact(
-                name = "CCC",
-                packageName = packageName,
-                versionCode = 106004L,
-                versionName = "1.6.4",
-                language = "zh",
-                isNsfw = false,
-                sources = listOf(ExtensionSourceDescriptor(sourceId, "zh", "CCC", "https://www.creative-comic.tw")),
-                repository = RepositoryIdentity("https://fixture.invalid/repo", "CCC", Sb07RealExtensionFixture.SIGNER),
-                downloadUrl = "https://fixture.invalid/ccc.jar",
-                iconUrl = "",
-                declaredSha256 = "076e6e8ad393ca675baa7b8a797e3dfcedb15e11db21fa3f20f87b889f2f1976",
-            )
-            assertInstanceOf(ExtensionInstallState.Installed::class.java, manager.installExtension(artifact))
+internal suspend fun installSignedCreativeComicFixture(root: File) {
+    val sourceId = CreativeComicBrowserStorage.SOURCE_ID
+    val packageName = CreativeComicBrowserStorage.PACKAGE
+    val fixture = Sb07RealExtensionFixture.artifact("creativecomic")
+    DesktopExtensionManager(
+        loader = DesktopExtensionLoader(root.resolve("extensions")),
+        artifactProvider = { _, destination -> fixture.copyTo(destination, overwrite = true) },
+    ).use { manager ->
+        val artifact = ExtensionArtifact(
+            name = "CCC",
+            packageName = packageName,
+            versionCode = 106004L,
+            versionName = "1.6.4",
+            language = "zh",
+            isNsfw = false,
+            sources = listOf(ExtensionSourceDescriptor(sourceId, "zh", "CCC", "https://www.creative-comic.tw")),
+            repository = RepositoryIdentity("https://fixture.invalid/repo", "CCC", Sb07RealExtensionFixture.SIGNER),
+            downloadUrl = "https://fixture.invalid/ccc.jar",
+            iconUrl = "",
+            declaredSha256 = "076e6e8ad393ca675baa7b8a797e3dfcedb15e11db21fa3f20f87b889f2f1976",
+        )
+        assertInstanceOf(ExtensionInstallState.Installed::class.java, manager.installExtension(artifact))
+    }
+}
+
+internal fun creativeComicTestProjection(root: File, result: CookieProjectionResult): DesktopCookieProjectionPort =
+    object : DesktopCookieProjectionPort {
+        override val id = if (Platform.isMac()) {
+            webkitCookieProjectionId(root)
+        } else {
+            windowsCookieProjectionId(root.resolve("source-browser/webview2"))
+        }
+
+        override suspend fun replaceScope(operationId: String, target: CookieSnapshot) = result
+
+        override fun withLease(isCurrent: () -> Boolean): CookieProjectionPort {
+            val projectionId = id
+            return object : CookieProjectionPort {
+                override val id = projectionId
+                override suspend fun replaceScope(operationId: String, target: CookieSnapshot) =
+                    if (isCurrent()) result else CookieProjectionResult.RetryableFailure
+            }
         }
     }
-
-    private fun projection(root: File, result: CookieProjectionResult): DesktopCookieProjectionPort =
-        object : DesktopCookieProjectionPort {
-            override val id = if (Platform.isMac()) {
-                webkitCookieProjectionId(root)
-            } else {
-                windowsCookieProjectionId(root.resolve("source-browser/webview2"))
-            }
-
-            override suspend fun replaceScope(operationId: String, target: CookieSnapshot) = result
-
-            override fun withLease(isCurrent: () -> Boolean): CookieProjectionPort {
-                val projectionId = id
-                return object : CookieProjectionPort {
-                    override val id = projectionId
-                    override suspend fun replaceScope(operationId: String, target: CookieSnapshot) =
-                        if (isCurrent()) result else CookieProjectionResult.RetryableFailure
-                }
-            }
-        }
-}
