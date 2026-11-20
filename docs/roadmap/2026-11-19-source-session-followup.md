@@ -277,6 +277,8 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 
 `f-windows-ime-composition` 先确认新的隔离实例获得 1,419 × 864 的 WebView2 内部 PNG，背景和深色像素检查通过。computer-use 窗口截图在前置窗口前后均为黑色客户区，前置后原生元数据确认该 HWND 确实在前台。在未能定位输入框的情况下只执行关停，页面事件仅收到一次 `ready`。已复核窗口、进程和连接退出，中文候选和可输入时间仍待验证。
 
+`f-windows-ime-visible-uia` 使用生产 Compose 浏览器窗口、WebView2 和新的中性回环夹具。Windows Graphics Capture 绑定 JVM PID 和 HWND 后获得一帧，690 个抽样像素中 502 个符合夹具背景，纯黑为零。外部工具首次画面未与目标匹配。使用返回的同一窗口对象前置并刷新一次后，截图同时显示真实网页及输入框。点击后，页面报告 `INPUT#words` 且已获得焦点，窗口线程语言 ID 为 `0x0804`。逐键发送 N、I 后出现系统中文候选，按空格提交“你”。实际 DOM 收到一次 compositionstart、三次 compositionupdate、一次 compositionend；截图确认提交后的汉字。回环关停返回 200，窗口闭合，测试 JVM 退出，定向任务通过。报告 `f-windows-ime-visible-uia-compositor.json`、`f-windows-ime-visible-uia-observation.json` 及日志位于 `.gradle-coordinator/`。实体输入法链路已验，可输入时间和物理显示扫描仍未测。
+
 ### F · macOS preview 对照
 
 同一台 macOS 14.8.4 x86_64 用项目 `preview` 构建路线图基线 `24ab8fc4e8` 和候选 `5f070be6bc`。两包的 Java 21.0.10、`libjvm.dylib` 和完整随包 JRE 树摘要一致，应用包树摘要分别复算并匹配清单。ZIP 比较采用相同的 Deflate 级别 6 和固定时间戳，两个归档均通过 CRC 核验。
@@ -302,7 +304,7 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 
 | 平台 | 已验证路径 | 站点及剩余验收 |
 |---|---|---|
-| Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
+| Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。本地生产窗口已验实体中文 IME。真实站点账号和人工验证码待验。 |
 | Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。真实站点账号和实体设备路径待验。 |
 | macOS 14.8.4 x86_64 | 回环 HTTPS 定向测试覆盖经 CONNECT 登录、取消、清除重开、到期精度和同页旧代次零重试。预览包内通过实际图源页登录归还、详情普通返回、工具栏后退、取消、清除重开和离开图源零重试。受管 HTTP 和离屏 WKWebView 归还均与 Android 通过同仓双向交换、冲突与撤销。 | 当前入口只接受显式 HTTP CONNECT 配置。包内已验证同页替换代次后零重试。包内网页归还与 Android 同仓双向交换、冲突选择及撤销均已通过合成夹具。实际代理出口一致性和真实站点待验。 |
 
