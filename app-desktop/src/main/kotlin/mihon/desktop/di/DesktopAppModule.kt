@@ -1165,11 +1165,15 @@ internal suspend fun initUILayer(
         deviceConditionsOverride ?: mihon.desktop.platform.createDesktopDeviceConditions(),
     )
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val extensionRuntime = Injekt.get<DesktopExtensionManager>()
+    val profileInjekt = Injekt
     val sourceBrowserController = mihon.desktop.platform.browser.DesktopSourceBrowserController(
         paths,
         networkHelper,
         registeredSources = { Injekt.get<SourceManager>().getOnlineSources() },
         registeredSourceId = { Injekt.get<SourceManager>().getRegisteredSourceId(it) },
+        creativeComicRegistration = extensionRuntime::creativeComicSessionRevision,
+        creativeComicSecureStore = { profileInjekt.get<mihon.domain.sync.security.SyncSecureStore>() },
     )
     val feedbackRuntime = mihon.desktop.feedback.DesktopFeedbackRuntime(
         mihon.desktop.feedback.createDesktopDiagnosticStore(paths, preferenceStore, applicationScope),
@@ -1181,6 +1185,7 @@ internal suspend fun initUILayer(
             sourceBrowserController,
             Injekt.get<SourceManager>(),
             networkHelper,
+            creativeComicRegistration = extensionRuntime::creativeComicSessionRevision,
         )
         Injekt.addSingleton(sourceBrowserEntry)
         Injekt.addSingleton<mihon.desktop.ui.browse.SourceBrowserEntryPort>(sourceBrowserEntry)

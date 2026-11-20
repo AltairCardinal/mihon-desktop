@@ -147,6 +147,12 @@ class DesktopExtensionManager(
 
     fun sourceSessionCatalogRevision(): String = runtimeRevision.toString()
 
+    internal fun creativeComicSessionRevision(source: Source): String? = synchronized(runtimeLock) {
+        loadedExtensions.singleOrNull { it.source === source }
+            ?.takeIf { it.isCreativeComicSessionSource() }
+            ?.let { runtimeRevision.toString() }
+    }
+
     /** Serialize an authenticated CCC material replacement with install, removal and runtime reload. */
     internal suspend fun replaceCreativeComicSession(settle: suspend () -> Boolean): Boolean =
         lifecycleGate.withPublicOperation {

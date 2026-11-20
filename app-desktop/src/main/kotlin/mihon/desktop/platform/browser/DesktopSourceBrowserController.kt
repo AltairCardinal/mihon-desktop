@@ -27,6 +27,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import mihon.desktop.extension.CreativeComicAccountProof
+import mihon.desktop.extension.CreativeComicBrowserStorage
+import mihon.desktop.extension.CreativeComicMaterialSettlement
+import mihon.desktop.network.BrowserAccessTokenCapture
 import mihon.desktop.network.BrowserUserAgentProjectionPort
 import mihon.desktop.network.DesktopBrowserLoginTicket
 import mihon.desktop.network.DesktopPreparedBrowserCommit
@@ -34,11 +38,15 @@ import mihon.desktop.network.DesktopSourceBrowserCookies
 import mihon.desktop.network.SourceBrowserNetworkContext
 import mihon.desktop.network.SourceBrowserOpenException
 import mihon.desktop.network.SourceBrowserOpenFailure
+import mihon.desktop.network.SourceBrowserRoute
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
+import mihon.domain.sync.security.SyncSecureStore
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.domain.source.service.BrowserCommitResult
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -67,6 +75,8 @@ class DesktopSourceBrowserController(
     private val helper: DesktopNetworkHelper,
     private val registeredSources: () -> List<Source> = { emptyList() },
     private val registeredSourceId: (Source) -> Long? = { null },
+    private val creativeComicRegistration: (Source) -> String? = { null },
+    private val creativeComicSecureStore: () -> SyncSecureStore? = { null },
 ) {
     private val sessionState = MutableStateFlow<DesktopSourceBrowserSession?>(null)
     val activeSession: StateFlow<DesktopSourceBrowserSession?> = sessionState.asStateFlow()
@@ -79,6 +89,7 @@ class DesktopSourceBrowserController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val current = AtomicReference<Active?>()
     private val stopped = AtomicBoolean()
+    private val creativeComicAccountProof = CreativeComicAccountProof()
 
     private class Active(
         val session: DesktopSourceBrowserSession,
@@ -103,6 +114,8 @@ class DesktopSourceBrowserController(
         @Volatile var operation: DesktopPreparedBrowserCommit? = null
 
         @Volatile var result: CookieApplyResult? = null
+
+        @Volatile var materialOperationId: String? = null
 
         @Volatile var lease: AutoCloseable? = null
 
@@ -140,6 +153,9 @@ class DesktopSourceBrowserController(
     ) {
         val owned = current.get()?.takeIf { it.session === session }
             ?: return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource))
+        if (creativeComicRegistration(owned.source) != null) {
+            return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.Unavailable))
+        }
         if (!sourceCurrent(owned) || owned.cancelled.get() || owned.clearAttempt != null || owned.returning ||
             session.state.value.phase != DesktopSourceBrowserSession.Phase.Ready ||
             helper.cookieJar.status.value != CookieApplyStatus.Ready
@@ -443,13 +459,27 @@ class DesktopSourceBrowserController(
 
     private suspend fun returnedWork(owned: Active, native: DesktopSourceBrowserCookies) {
         if (owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.Cancelled)
-        if (helper.cookieJar.status.value != CookieApplyStatus.Ready) {
+        val status = helper.cookieJar.status.value
+        if (status != CookieApplyStatus.Ready) {
+            val materialOperation = owned.materialOperationId
+            if (owned.sourceId == CreativeComicBrowserStorage.SOURCE_ID) {
+                val pending = (status as? CookieApplyStatus.Blocked)?.record
+                if (materialOperation == null || pending?.operationId != materialOperation ||
+                    pending.scope != owned.cookieScope ||
+                    pending.materialParticipantId != CreativeComicMaterialSettlement.PARTICIPANT_ID
+                ) {
+                    throw failWork(DesktopSourceBrowserFailure.NativeApplyPending)
+                }
+            }
             // A prior claimed commit has a durable result. Retrying its projection is not a new import.
             owned.retrying.set(true)
             try {
-                val result = withContext(NonCancellable) { helper.sourceSessionApplier.retry() }
+                val result = withContext(NonCancellable) { helper.sourceSessionApplier.retry(materialOperation) }
                 owned.result = result
                 if (result !is CookieApplyResult.Applied) throw failWork(reason(result))
+                if (materialOperation != null && !result.committed) {
+                    throw failWork(DesktopSourceBrowserFailure.CommitFailed)
+                }
                 val base = owned.base
                 val web = owned.webProof
                 if (base != null && web != null) owned.browserChanges.committed(base, web, result.snapshot)
@@ -466,10 +496,20 @@ class DesktopSourceBrowserController(
         if (owned.purpose == DesktopSourceBrowserPurpose.LoginRecovery && owned.ticket?.isActive != true) {
             throw failWork(DesktopSourceBrowserFailure.Cancelled)
         }
+        val material = if (owned.sourceId == CreativeComicBrowserStorage.SOURCE_ID) {
+            prepareCreativeComicReturn(owned, native, base, captured)
+        } else {
+            null
+        }
         owned.webProof = captured
         val operation = DesktopPreparedBrowserCommit { claim ->
-            val result = helper.sourceSessionApplier.apply(base, captured) {
-                sourceCurrent(owned) && !owned.cancelled.get() && claim()
+            val result = if (material == null) {
+                helper.sourceSessionApplier.apply(base, captured) {
+                    sourceCurrent(owned) && !owned.cancelled.get() && claim()
+                }
+            } else {
+                owned.materialOperationId = material.operationId
+                material.apply(helper.sourceSessionApplier, claim)
             }
             owned.result = result
             if (result is CookieApplyResult.Applied) {
@@ -497,6 +537,54 @@ class DesktopSourceBrowserController(
             throw failWork(feedbackState.value ?: DesktopSourceBrowserFailure.CommitFailed)
         }
         feedbackState.value = null
+    }
+
+    private suspend fun prepareCreativeComicReturn(
+        owned: Active,
+        native: DesktopSourceBrowserCookies,
+        base: CookieSnapshot,
+        captured: CookieSnapshot,
+    ): PreparedCreativeComicReturn {
+        val windows = (native as? WindowsSourceBrowserPlatformHost)?.native
+            ?: throw failWork(DesktopSourceBrowserFailure.SnapshotIncomplete)
+        val revision = creativeComicRegistration(owned.source)
+            ?: throw failWork(DesktopSourceBrowserFailure.InvalidSource)
+        val store = creativeComicSecureStore() ?: throw failWork(DesktopSourceBrowserFailure.CommitFailed)
+        fun current() = sourceCurrent(owned) && !owned.cancelled.get() &&
+            creativeComicRegistration(owned.source) == revision
+        val proxy = when (val route = owned.context.route) {
+            SourceBrowserRoute.Direct -> Proxy.NO_PROXY
+            is SourceBrowserRoute.HttpProxy -> Proxy(
+                Proxy.Type.HTTP,
+                InetSocketAddress.createUnresolved(route.host, route.port),
+            )
+            SourceBrowserRoute.System -> throw failWork(DesktopSourceBrowserFailure.NetworkContextUnsupported)
+        }
+        return prepareCreativeComicMaterial(
+            store,
+            base,
+            captured,
+            current = ::current,
+            currentCookies = { helper.cookieJar.snapshot(base.scope) },
+            browserCookies = { windows.captureForReturn(base) },
+            captureToken = {
+                val capture = windows.readCreativeComicAccessToken(
+                    CreativeComicBrowserStorage.BROWSER_ORIGIN,
+                    ::current,
+                )
+                    as? BrowserAccessTokenCapture.Present
+                capture?.let {
+                    CreativeComicBrowserCapture(it.value) { guard ->
+                        windows.revalidateCreativeComicAccessToken(it, guard)
+                    }
+                }
+            },
+            verifyAccount = { token ->
+                val client = helper.clientForSource(owned.sourceId).newBuilder().proxy(proxy).build()
+                creativeComicAccountProof.verify(client, token, owned.context.userAgent)
+            },
+            reject = { throw failWork(it) },
+        )
     }
 
     fun returnToApp() {

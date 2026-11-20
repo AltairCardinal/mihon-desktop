@@ -20,6 +20,7 @@ import mihon.desktop.platform.DesktopPlatformPaths
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -53,6 +54,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                     host.load(site.path("seed-with-frame"))
                     val capture = host.awaitToken(site.url)
                     assertEquals("synthetic-declared", capture.value)
+                    assertTrue(host.revalidateCreativeComicAccessToken(capture) { true })
                     assertEquals("BrowserAccessTokenCapture.Present(<redacted>)", capture.toString())
                     assertEquals(
                         BrowserAccessTokenCapture.Unavailable,
@@ -123,6 +125,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                         )
                         assertEquals("synthetic-declared", host.awaitToken(site.url).value)
                         assertTrue(probe.sb_test_site_storage_capture(site.url.port, 9, null, 0, output, 32_768) > 0)
+                        assertFalse(host.revalidateCreativeComicAccessToken(capture) { true })
                         val nextProof = output.getString(0, "UTF-8").substringAfter('\n')
                         val nextFrame = Json.parseToJsonElement(nextProof).jsonObject.getValue("frameTree").jsonObject
                             .getValue("frame").jsonObject.getValue("id").jsonPrimitive.content

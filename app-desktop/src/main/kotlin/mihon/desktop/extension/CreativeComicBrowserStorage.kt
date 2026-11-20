@@ -3,6 +3,7 @@ package mihon.desktop.extension
 import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -22,11 +23,34 @@ internal object CreativeComicBrowserStorage {
     const val PROVIDER_CLASS = "keiyoushi.source.Generated"
     private const val ORIGIN = "https://www.creative-comic.tw/"
     private const val TOKEN_KEY = "accessToken"
+    val BROWSER_ORIGIN = ORIGIN.toHttpUrl()
 
     private val callers = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
     private val bridgePermit = Any()
 
     internal fun permitsAccess(candidate: Any): Boolean = candidate === bridgePermit
+
+    /** The pinned SDK reorders Cloudflare and adds these request/response adapters. */
+    internal fun matchesManagedInterceptors(source: Source, actual: OkHttpClient, managed: OkHttpClient): Boolean {
+        val loader = source.javaClass.classLoader as? ExtensionClassLoader ?: return false
+        if (!loader.hasCreativeComicCompatibility) return false
+        val registration = loader.creativeComicRegistration(bridgePermit)
+        if (actual.interceptors.firstOrNull() !== registration.requestInterceptor()) return false
+        val base = managed.interceptors
+        val cloudflare = base.firstOrNull { it.javaClass.simpleName == "CloudflareInterceptor" }
+        val inherited = base.filterNot { it === cloudflare } + listOfNotNull(cloudflare)
+        if (actual.interceptors.filter { it in base } != inherited) return false
+        val extras = actual.interceptors.drop(1).filterNot { it in base }
+        val networkExtras = actual.networkInterceptors.drop(managed.networkInterceptors.size)
+        return extras.map { it.javaClass.name } == listOf(
+            "eu.kanade.tachiyomi.a.a.a.n",
+            "keiyoushi.a.j",
+            "okhttp3.CompressionInterceptor",
+        ) && extras.take(2).all { it.javaClass.classLoader === loader } &&
+            actual.networkInterceptors.take(managed.networkInterceptors.size) == managed.networkInterceptors &&
+            networkExtras.map { it.javaClass.name } == listOf("keiyoushi.a.p", "keiyoushi.a.k") &&
+            networkExtras.all { it.javaClass.classLoader === loader }
+    }
 
     @JvmStatic
     suspend fun read(origin: String, key: String, instance: Any): String? {
@@ -73,7 +97,9 @@ internal object CreativeComicBrowserStorage {
 
         fun isOpen(): Boolean = state.get() !== State.Closed
 
-        fun requestInterceptor(): Interceptor = Interceptor { chain ->
+        fun requestInterceptor(): Interceptor = managedInterceptor
+
+        private val managedInterceptor = Interceptor { chain ->
             val lease = requestGate.enter(::isOpen)
             var received: Response? = null
             try {

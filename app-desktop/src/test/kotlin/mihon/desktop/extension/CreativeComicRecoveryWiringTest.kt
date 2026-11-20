@@ -12,10 +12,17 @@ import kotlinx.coroutines.runBlocking
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.network.DesktopCookieProjectionPort
+import mihon.desktop.network.DesktopSourceBrowserEntryRuntime
+import mihon.desktop.network.SourceBrowserContextResult
+import mihon.desktop.network.SourceBrowserRoute
 import mihon.desktop.network.webkitCookieProjectionId
 import mihon.desktop.network.windowsCookieProjectionId
 import mihon.desktop.platform.CredentialBackend
 import mihon.desktop.platform.DesktopNetworkHelper
+import mihon.desktop.platform.browser.CreativeComicBrowserCapture
+import mihon.desktop.platform.browser.prepareCreativeComicMaterial
+import mihon.desktop.settings.DesktopAppPreferences
+import mihon.desktop.settings.GlobalNetworkMode
 import mihon.domain.extension.model.ExtensionArtifact
 import mihon.domain.extension.model.ExtensionSourceDescriptor
 import mihon.domain.extension.model.RepositoryIdentity
@@ -30,6 +37,8 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.EnabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
 import tachiyomi.domain.source.service.SourceManager
@@ -39,11 +48,87 @@ import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 
 @Isolated
 @Tag("real-source-account")
 class CreativeComicRecoveryWiringTest {
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    fun `the registered fixed artifact admits its managed browser route`(@TempDir root: File) =
+        runBlocking<Unit> {
+            Sb07RealExtensionFixture.isolatePreferences()
+            val originalInjekt = Injekt
+            val preferences = inMemoryDesktopPreferenceStore()
+            DesktopAppPreferences(preferences).globalNetworkMode.set(GlobalNetworkMode.DIRECT)
+            val credentials = testCredentials()
+            val profile = initDesktopDIForTest(root, preferences, credentialBackendFactory = { credentials })
+            try {
+                installSignedFixture(root)
+                Injekt.get<DesktopExtensionManager>().loadAll()
+                val sourceId = CreativeComicBrowserStorage.SOURCE_ID
+                val target = "https://www.creative-comic.tw/".toHttpUrl()
+                val source = Injekt.get<SourceManager>().get(sourceId) as HttpSource
+                val browser = Injekt.get<DesktopSourceBrowserEntryRuntime>()
+                val result = assertInstanceOf(
+                    SourceBrowserContextResult.Ready::class.java,
+                    browser.networkContext(sourceId, source, target),
+                )
+                assertEquals(SourceBrowserRoute.Direct, result.context.route)
+                assertEquals(setOf(target), result.context.allowedOrigins)
+                val helper = Injekt.get<DesktopNetworkHelper>()
+                val secure = Injekt.get<SyncSecureStore>()
+                helper.cookieJar.receiveSetCookie(target, listOf("sid=unchanged; Max-Age=3600; SameSite=Lax; Path=/"))
+                val base = helper.cookieJar.snapshot(CookieScope("ccc-browser-return", setOf(target.host)))
+                val expiry = System.currentTimeMillis() / 1_000 + 3_600
+                val jwt = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"exp":$expiry}""".toByteArray())
+                val token = "fixture.$jwt.synthetic"
+                val manager = Injekt.get<DesktopExtensionManager>()
+                val revision = manager.creativeComicSessionRevision(source)
+                Sb07LoopbackTransport(setOf("api.creative-comic.tw")) {
+                    Sb07LoopbackTransport.Response(body = """{"data":{"id":17}}""")
+                }.use { transport ->
+                    val proofClient = transport.client(helper.client)
+                    var documentCurrent = true
+                    suspend fun prepare(snapshot: CookieSnapshot = base) = prepareCreativeComicMaterial(
+                        secure,
+                        base,
+                        snapshot,
+                        current = { manager.creativeComicSessionRevision(source) == revision },
+                        currentCookies = { helper.cookieJar.snapshot(base.scope) },
+                        browserCookies = { base },
+                        captureToken = { CreativeComicBrowserCapture(token) { guard -> documentCurrent && guard() } },
+                        verifyAccount = {
+                            CreativeComicAccountProof().verify(proofClient, it, result.context.userAgent)
+                        },
+                        reject = { error(it.name) },
+                    )
+                    val changed = runCatching { prepare(base.copy(cookies = emptyList())) }
+                    assertEquals("CookiesRejected", changed.exceptionOrNull()?.message)
+                    assertTrue(transport.requests.isEmpty())
+                    val applier = helper.sourceSessionApplier
+                    applier.bindProjection(projection(root, CookieProjectionResult.Applied)).use {
+                        assertEquals(CookieApplyResult.Cancelled, prepare().apply(applier) { false })
+                        assertEquals(null, secure.read(CreativeComicMaterialSettlement.STAGING_KEY))
+                        val oldDocument = prepare()
+                        documentCurrent = false
+                        assertEquals(CookieApplyResult.StorageFailure, oldDocument.apply(applier) { true })
+                        assertEquals(null, secure.read(CreativeComicBrowserStorage.RECORD_KEY))
+                        documentCurrent = true
+                        assertInstanceOf(CookieApplyResult.Applied::class.java, prepare().apply(applier) { true })
+                    }
+                    assertEquals(listOf("/member", "/member", "/member"), transport.requests.map { it.path })
+                    assertEquals(token, secure.read(CreativeComicBrowserStorage.RECORD_KEY))
+                    assertEquals("unchanged", helper.cookieJar.get(target).single().value)
+                    assertNotSame(source, manager.getSource(sourceId))
+                }
+            } finally {
+                profile.closeAndJoin()
+                Injekt = originalInjekt
+            }
+        }
+
     @Test
     fun `profile recovers encrypted CCC materials and publishes a new signed source before opening`(
         @TempDir root: File,
@@ -51,16 +136,7 @@ class CreativeComicRecoveryWiringTest {
         runBlocking<Unit> {
             Sb07RealExtensionFixture.isolatePreferences()
             val originalInjekt = Injekt
-            val backend = object : CredentialBackend {
-                private val records = mutableMapOf<String, CharArray>()
-                override fun load(account: String): CharArray? = records[account]?.copyOf()
-                override fun save(account: String, secret: CharArray) {
-                    records[account] = secret.copyOf()
-                }
-                override fun delete(account: String) {
-                    records.remove(account)?.fill('\u0000')
-                }
-            }
+            val backend = testCredentials()
             val url = "https://www.creative-comic.tw/".toHttpUrl()
             val operation = "ccc-profile-recovery"
             val tokenKey = CreativeComicBrowserStorage.RECORD_KEY
@@ -157,6 +233,17 @@ class CreativeComicRecoveryWiringTest {
                 Injekt = originalInjekt
             }
         }
+
+    private fun testCredentials(): CredentialBackend = object : CredentialBackend {
+        private val records = mutableMapOf<String, CharArray>()
+        override fun load(account: String): CharArray? = records[account]?.copyOf()
+        override fun save(account: String, secret: CharArray) {
+            records[account] = secret.copyOf()
+        }
+        override fun delete(account: String) {
+            records.remove(account)?.fill('\u0000')
+        }
+    }
 
     private suspend fun installSignedFixture(root: File) {
         val sourceId = CreativeComicBrowserStorage.SOURCE_ID

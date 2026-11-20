@@ -48,9 +48,21 @@ internal sealed interface BrowserAccessTokenCapture {
     data object Absent : BrowserAccessTokenCapture
     data object Unavailable : BrowserAccessTokenCapture
 
-    class Present(val value: String) : BrowserAccessTokenCapture {
+    class Present(
+        val value: String,
+        internal val document: CreativeComicDocument,
+    ) : BrowserAccessTokenCapture {
         override fun toString() = "BrowserAccessTokenCapture.Present(<redacted>)"
     }
+}
+
+internal class CreativeComicDocument(
+    val owner: WindowsSourceBrowserHost,
+    val origin: String,
+    val frameId: String,
+    val epoch: Long,
+) {
+    override fun toString() = "CreativeComicDocument(<opaque>)"
 }
 
 /** Native platform port only. It does not interpret snapshots as complete source sessions or commit them. */
@@ -67,6 +79,28 @@ class WindowsSourceBrowserHost private constructor(
         (captureCookies(base) as? CookieCaptureResult.Complete)?.snapshot
 
     override suspend fun requestPolicyFailed(): Boolean = state().policyFailed
+
+    internal suspend fun revalidateCreativeComicAccessToken(
+        capture: BrowserAccessTokenCapture.Present,
+        isCurrent: () -> Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            context.ensureActive()
+            val proof = capture.document
+            fun current() = handle != 0L && runCatching(isCurrent).getOrDefault(false)
+            if (proof.owner !== this@WindowsSourceBrowserHost || !current()) return@synchronized false
+            val value = try {
+                readCreativeComicDocument(proof)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@synchronized false
+            }
+            context.ensureActive()
+            value == capture.value && current()
+        }
+    }
 
     /** Reads only the declared key from the currently committed top-level document. */
     internal suspend fun readCreativeComicAccessToken(
@@ -95,23 +129,12 @@ class WindowsSourceBrowserHost private constructor(
                 }
                 val frameId = frame.getValue("id").jsonPrimitive.content
                 require(STORAGE_FRAME_ID.matches(frameId))
-                val response = Json.parseToJsonElement(
-                    call(10, "$origin\n$frameId\n$epoch", MAX_STORAGE_REPLY_BYTES),
-                ).jsonObject
-                require("exceptionDetails" !in response)
-                val remoteObject = response.getValue("result").jsonObject
-                val type = remoteObject.getValue("type").jsonPrimitive.content
-                val value = remoteObject.getValue("value")
-                if (value == JsonNull && type == "object" && remoteObject["subtype"] == JsonPrimitive("null")) {
+                val proof = CreativeComicDocument(this@WindowsSourceBrowserHost, origin, frameId, epoch)
+                val value = readCreativeComicDocument(proof)
+                if (value == null) {
                     BrowserAccessTokenCapture.Absent
                 } else {
-                    require(value is JsonPrimitive && value.isString && type == "string")
-                    val text = value.content
-                    require(
-                        text.length in 1..MAX_ACCESS_TOKEN_BYTES &&
-                            text.encodeToByteArray().size <= MAX_ACCESS_TOKEN_BYTES && text.none(Char::isISOControl),
-                    )
-                    BrowserAccessTokenCapture.Present(text)
+                    BrowserAccessTokenCapture.Present(value, proof)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -120,6 +143,24 @@ class WindowsSourceBrowserHost private constructor(
             }
             context.ensureActive()
             if (current()) result else BrowserAccessTokenCapture.Unavailable
+        }
+    }
+
+    private fun readCreativeComicDocument(proof: CreativeComicDocument): String? {
+        val response = Json.parseToJsonElement(
+            call(10, "${proof.origin}\n${proof.frameId}\n${proof.epoch}", MAX_STORAGE_REPLY_BYTES),
+        ).jsonObject
+        require("exceptionDetails" !in response)
+        val remoteObject = response.getValue("result").jsonObject
+        val type = remoteObject.getValue("type").jsonPrimitive.content
+        val value = remoteObject.getValue("value")
+        if (value == JsonNull && type == "object" && remoteObject["subtype"] == JsonPrimitive("null")) return null
+        require(value is JsonPrimitive && value.isString && type == "string")
+        return value.content.also {
+            require(
+                it.length in 1..MAX_ACCESS_TOKEN_BYTES &&
+                    it.encodeToByteArray().size <= MAX_ACCESS_TOKEN_BYTES && it.none(Char::isISOControl),
+            )
         }
     }
 

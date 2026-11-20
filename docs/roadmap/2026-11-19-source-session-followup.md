@@ -215,6 +215,10 @@ S3 Desktop 生产配置恢复（2026-11-20）。`s3-ccc-stage-claim-red` 复现�
 
 `s3-ccc-profile-recovery-final` 与 `s3-ccc-request-gate-discovery` 合计覆盖 101 项不同的定向用例，全部通过。定向格式与独立审查通过。恢复以生产启动的单配置实例锁为前提。安装和卸载继续沿用原生命周期准入。批次横跨持久 Cookie、配置依赖、扩展生命周期和真实 HTTP，结算需要在同一门禁内保护这四处接线。
 
+S3 Windows 网页归还准入（2026-11-20）。固定签名扩展经实际 Desktop 配置加载，原代码因插件拦截器形状与通用来源不同，拒绝内置网页网络上下文。另在隐藏 WebView2 宿主复现同源新文档读出相同测试值时，不能用值相等继续复用旧证明。现在仅识别已核对的固定拦截器变化，保留通用网络严格检查。原frame和文档代次跟随捕获证明，换代后拒绝旧证明。`/member` 在回环 HTTPS 夹具中验证服务端账户身份，额外复现 `503 + Retry-After: 0` 触发二次请求，并增加发送前的单次限制。生产网页归还入口调用上述准入，配套 Cookie 须完全不变。受控的提交测试会修改候选 Cookie、取消领取、以及在领取前换代，确认没有激活令牌。签名插件、回环 HTTP 和原生探针共同覆盖各边界。真实站点页面登录、配套 Cookie 及刷新契约、站点清除和 Android 双向验证仍待完成。
+
+`s3-ccc-return-final-pass` 的 22 项定向用例和格式通过，独立审查通过。生产配置中的固定插件经过回环 HTTPS 身份证明和真实加密结算，激活合成令牌并发布新插件实例，Cookie 保持原值。该整合场景以受控捕获端替代网页，隐藏 WebView2 另外验证原生捕获与旧文档拒绝。此批次同时覆盖网络入口、原生身份、HTTP 证明与本机事务，四者是同一次归还的必要条件。
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。
