@@ -22,12 +22,34 @@ static NSData *testRoot;
 @property(nonatomic, strong) WKWebsiteDataStore *store;
 @property(nonatomic, strong) WKHTTPCookieStore *cookies;
 @property(nonatomic) jint navigations;
+@property(nonatomic) uint32_t backRequests;
+@property(nonatomic, strong) id keyMonitor;
 @property(nonatomic) BOOL failed;
 @property(nonatomic) BOOL policyFailed;
 @property(nonatomic) BOOL cookieOperation;
 @end
 
 @implementation SourceBrowser
+
+- (void)observeHistoryShortcut {
+    __weak SourceBrowser *owner = self;
+    self.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        SourceBrowser *host = owner;
+        WKWebView *view = host.view;
+        NSWindow *window = view.window;
+        if (!window.isKeyWindow || event.window != window || view.isHiddenOrHasHiddenAncestor) return event;
+        NSResponder *responder = window.firstResponder;
+        if (![responder isKindOfClass:NSView.class] || ![(NSView *)responder isDescendantOf:view]) return event;
+        NSEventModifierFlags modifiers = NSEventModifierFlagOption | NSEventModifierFlagShift |
+            NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        if ((event.modifierFlags & modifiers) != NSEventModifierFlagOption) return event;
+        NSString *characters = event.charactersIgnoringModifiers;
+        if (characters.length != 1 || [characters characterAtIndex:0] != NSLeftArrowFunctionKey) return event;
+        // The session owns history, including the return at its start and all request admission checks.
+        if (!event.isARepeat) host.backRequests += 1;
+        return nil;
+    }];
+}
 
 #ifdef MIHON_BROWSER_TEST_TLS
 - (void)webView:(WKWebView *)view didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge
@@ -169,6 +191,7 @@ JNIEXPORT jlong JNICALL BRIDGE(create)(JNIEnv *env, jobject self, jstring userAg
             host.view.customUserAgent = agent;
             host.view.navigationDelegate = host;
             host.view.hidden = YES;
+            [host observeHistoryShortcut];
             opened = host;
         });
         if (rejected) return -1;
@@ -308,15 +331,16 @@ JNIEXPORT jint JNICALL BRIDGE(goBack)(JNIEnv *env, jobject self, jlong handle, j
 JNIEXPORT jintArray JNICALL BRIDGE(status)(JNIEnv *env, jobject self, jlong handle) {
     @autoreleasepool {
         SourceBrowser *host = browser(handle);
-        __block jint navigations, failed, policy;
+        __block jint navigations, failed, policy, backRequests;
         onMain(^{
             navigations = host.navigations;
             failed = host.failed;
             policy = host.policyFailed;
+            backRequests = (jint)host.backRequests;
         });
-        jint values[] = {navigations, failed, policy};
-        jintArray result = (*env)->NewIntArray(env, 3);
-        if (result) (*env)->SetIntArrayRegion(env, result, 0, 3, values);
+        jint values[] = {navigations, failed, policy, backRequests};
+        jintArray result = (*env)->NewIntArray(env, 4);
+        if (result) (*env)->SetIntArrayRegion(env, result, 0, 4, values);
         return result;
     }
 }
@@ -457,6 +481,10 @@ JNIEXPORT jboolean JNICALL BRIDGE(close)(JNIEnv *env, jobject self, jlong handle
         __block BOOL closed = NO;
         onMain(^{
             if (host.cookieOperation) return;
+            if (host.keyMonitor) {
+                [NSEvent removeMonitor:host.keyMonitor];
+                host.keyMonitor = nil;
+            }
             [host.view stopLoading];
             host.view.navigationDelegate = nil;
             [host.view removeFromSuperview];

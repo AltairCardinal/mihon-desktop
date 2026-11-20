@@ -30,6 +30,7 @@ import mihon.desktop.platform.browser.DesktopSourceBrowserHost.OpenResult
 import okhttp3.Cookie
 import okhttp3.HttpUrl
 import java.awt.Canvas
+import java.awt.Rectangle
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.SwingUtilities
@@ -75,23 +76,19 @@ internal class MacSourceBrowserPlatformHost private constructor(
 
     override suspend fun attachTo(canvas: Canvas): DesktopSourceBrowserHost.FocusAttachment = gate.withLock {
         val owned = requireHandle()
-        browserEdt {
+        val (bounds, showing) = browserEdt {
             check(canvas.isDisplayable)
             val window = checkNotNull(SwingUtilities.getWindowAncestor(canvas))
             val point = SwingUtilities.convertPoint(canvas, 0, 0, window)
             val insets = window.insets
-            check(
-                MacSourceBrowserBridge.attach(
-                    owned,
-                    canvas,
-                    point.x - insets.left,
-                    point.y - insets.top,
-                    canvas.width,
-                    canvas.height,
-                    canvas.isShowing,
-                ),
-            ) { "Cannot attach the WebKit view to the current Canvas" }
+            Rectangle(point.x - insets.left, point.y - insets.top, canvas.width, canvas.height) to canvas.isShowing
         }
+        // AppKit may synchronously query AWT accessibility while attaching the view.
+        // The EDT must be free to service that query before the native call returns.
+        val attached = withContext(Dispatchers.IO) {
+            MacSourceBrowserBridge.attach(owned, canvas, bounds.x, bounds.y, bounds.width, bounds.height, showing)
+        }
+        check(attached) { "Cannot attach the WebKit view to the current Canvas" }
         object : DesktopSourceBrowserHost.FocusAttachment {
             override fun grant(): Long = focusGeneration.incrementAndGet().also(focusLease::set)
 
@@ -127,7 +124,7 @@ internal class MacSourceBrowserPlatformHost private constructor(
             navigations = native[0],
             policyFailed = native[2] != 0,
             returnRequested = false,
-            backRequestedSerial = 0,
+            backRequestedSerial = native.getOrElse(3) { 0 }.toUInt().toLong(),
             historyChangedSerial = native[0].toLong(),
             focusExitSerial = 0,
             focusExitDirection = 0,

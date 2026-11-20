@@ -172,6 +172,10 @@ M 包内同页新代次（2026-11-20）：`source-fixture-reload-red` 在真实 
 
 M 包内原生后退（2026-11-20）：`source-history-preview` 在 `0.11.24.10.5f070be` 的全新配置完成实际图源登录与表单跳转。原生鼠标第一次点击宿主“后退”，网页窗口保留，目录计数仍为一次 401、零次 200。第二次点击后窗口关闭，原目录恢复一项结果，计数为一次 401、一次 200。LaunchServices 实例、包装器、辅助进程和回环测试端口均已退出。报告与控件记录位于 `.gradle-coordinator/mac-source-wk-probe/source-history-preview.json` 和同名 `.controls.json`。本次使用同源表单跳转验证工具栏，键盘后退与跨源历史另验。
 
+M 包内键盘后退（2026-11-20）。在 macOS 14.8.4 x86_64 的预览 `0.11.24.10.5f070be` 中，网页区取得焦点后，第一次原生 Option+← 回到表单，第二次停在原窗口，目录共一次 401、零次 200。AppKit 现将焦点在当前网页子树内的 Option+← 交给现有会话，按实际历史后退或归还。首次修复包观察到第二次按下即触发目录 200。另一次复验捕获 AppKit 在辅助功能查询中等待 AWT，AWT 同时卡在原生挂载等待 AppKit。精确确认隔离进程后发送 TERM 收尾。修复后 AWT 只读取几何，完整 JAWT surface 操作和 AppKit 挂载交由后台线程发起。
+
+最终预览 `20261120T100317Z-19859` 基于 `3ac32598ab` 与两处产品文件差异，清单记录 `dirty=true` 及产品输入摘要。两份新配置经统一入口执行相同的网页焦点和键盘场景。第一次按键回到原表单并保留两窗口，目录各一次 401、零次 200。等表单与窗口稳定后第二次按键，一次归还、一次目录 200，观察到一部作品，两个 UA 均匹配。两轮实例、包装器和辅助进程均正常退出，相关端口全部释放。Kotlin 定向格式和独立审查通过。证据见 `.gradle-coordinator/mac-source-wk-probe/` 的 `source-keyboard-back.json`、`source-keyboard-back-verified.sample.txt`、`source-keyboard-back-verified.threads.txt`、`source-keyboard-back-final.json`、`source-keyboard-back-repeat.json` 及预览清单。测试使用进程定向原生事件和回环夹具。连续快速按键、跨源历史与代理一致性另验。
+
 M 包内网络模式边界（2026-11-20）：同一预览用两份全新配置分别验证默认“跟随系统”与显式“直连”，读回隔离偏好分别为 `SYSTEM`、`DIRECT`。两组受管 HTTP 都以预期 UA 向回环目录发出一次请求并收到 401。原生点击登录后，界面均显示当前网络设置不可用于网页。两组站点页请求、登录及目录重试计数均为零，应用、包装器、辅助进程及端口正常退出。此 Mac 的系统配置同时有 HTTP、HTTPS、SOCKS 和绕过项，不能用单个无绕过的 CONNECT 端点表达。此轮未修改系统设置。证据见 `.gradle-coordinator/mac-source-wk-probe/source-system-preview.json`、`source-direct-preview.json` 及各自的控件报告。显式 CONNECT 的通过范围见上述 HTTPS 定向测试。
 
 M 包内代理拒绝对照（2026-11-20）：在 macOS 14.8.4 x86_64 使用 `0.11.24.10.5f070be` 的隔离配置，受管目录经显式代理到达回环源站并收到 401。随后代理对夹具登录 URL 返回 503，控制请求核实该状态。原生点击登录并聚焦网页区后仍出现夹具表单，源站收到一次带预期 UA 的网页请求，代理没有收到本次网页请求。取消后目录仍仅一次 401，零登录提交。首轮未聚焦网页区，无法观察表单，已保留该轮结果。第二轮补齐表单观测，两轮应用、包装器和端口均已退出或释放。报告位于 `.gradle-coordinator/mac-source-wk-probe/` 的 `source-proxy-denied.json` 和 `source-proxy-denied-focused.json` 及对应控件记录。显式代理配置下的出口一致性还缺这条回环 HTTP 路径。
