@@ -666,15 +666,24 @@ class DesktopCookieJar(
                 }
                 val blocked = applyStatus.value as? CookieApplyStatus.Blocked
                 if (blocked != null) {
-                    if (preparedApply?.record?.operationId != blocked.record.operationId) {
-                        if (targetHosts == null ||
-                            targetHosts.any { host ->
-                                blocked.blocks(HttpUrl.Builder().scheme("https").host(host).build())
-                            } ||
-                            incoming.any { touches(blocked.record, it) }
-                        ) {
-                            throw IOException("Cookie session recovery is required")
-                        }
+                    val foreign = preparedApply?.record?.operationId != blocked.record.operationId
+                    val mixed = blocked.record.materialParticipantId != null
+                    // An earlier request may deliver Set-Cookie after the mixed operation has closed admission.
+                    if ((foreign || mixed) &&
+                        (
+                            targetHosts == null ||
+                                targetHosts.any {
+                                    blocked.blocks(HttpUrl.Builder().scheme("https").host(it).build())
+                                } ||
+                                incoming.any {
+                                    touches(blocked.record, it) ||
+                                        (mixed && it.inScope(blocked.record.scope))
+                                }
+                            )
+                    ) {
+                        throw IOException("Cookie session recovery is required")
+                    }
+                    if (foreign) {
                         val authority = readAuthority() ?: throw CookieApplyJournalException()
                         val sessions = sessionEntries().filterNot { it.second.inScope(blocked.record.scope) }
                         publishAuthority(authority, sessions)

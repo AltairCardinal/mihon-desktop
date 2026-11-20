@@ -36,6 +36,7 @@ fun DesktopExtensionLoader.readMetaVersionCode(jarFile: java.io.File): Long =
 open class DesktopExtensionLoader(
     val extensionsDirectory: File = File(System.getProperty("user.home"), ".mihon/extensions"),
     private val networkContext: DesktopExtensionNetworkContext = DesktopExtensionNetworkContext(),
+    private val creativeComicRequestGate: CreativeComicRequestGate = CreativeComicRequestGate(),
     private val creativeComicToken: suspend () -> String? = { null },
 ) {
     private val mutableDiagnostics = mutableListOf<ExtensionLoadDiagnostic>()
@@ -108,7 +109,9 @@ open class DesktopExtensionLoader(
                 jarFile.toURI().toURL(),
                 this::class.java.classLoader,
                 creativeComicClass,
-                creativeComicClass?.let { CreativeComicBrowserStorage.Registration(creativeComicToken) },
+                creativeComicClass?.let {
+                    CreativeComicBrowserStorage.Registration(creativeComicRequestGate, creativeComicToken)
+                },
             )
             networkContext.register(classLoader, jarFile.nameWithoutExtension)
 
@@ -407,6 +410,9 @@ internal class ExtensionClassLoader(
     private val creativeComicClass: ByteArray? = null,
     private val creativeComicStorage: CreativeComicBrowserStorage.Registration? = null,
 ) : URLClassLoader(arrayOf(jarUrl), parent) {
+    internal val hasCreativeComicCompatibility: Boolean
+        get() = creativeComicClass != null && creativeComicStorage != null &&
+            findLoadedClass(CreativeComicJvmCompatibility.CLASS_NAME) != null
 
     override fun findClass(name: String): Class<*> {
         val adapted = creativeComicClass

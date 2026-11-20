@@ -26,8 +26,9 @@ class CookieApplyTransaction(
         base: CookieSnapshot,
         web: CookieSnapshot,
         materialParticipantId: String,
+        stage: suspend () -> Boolean,
         tryClaim: () -> Boolean = { true },
-    ): CookieApplyResult = applyPrepared(operationId, tryClaim) {
+    ): CookieApplyResult = applyPrepared(operationId, tryClaim, stage) {
         store.prepareWithMaterial(operationId, projectionId, base, web, materialParticipantId)
     }
 
@@ -44,6 +45,7 @@ class CookieApplyTransaction(
     private suspend fun applyPrepared(
         operationId: String,
         tryClaim: () -> Boolean,
+        stage: (suspend () -> Boolean)? = null,
         prepare: () -> CookieApplyPrepareResult,
     ): CookieApplyResult = owned {
         if (!tryClaim()) return@owned CookieApplyResult.Cancelled
@@ -52,6 +54,17 @@ class CookieApplyTransaction(
             when (val prepared = prepare()) {
                 is CookieApplyPrepareResult.Prepared -> {
                     record = prepared.record
+                    if (stage != null) {
+                        // The durable marker already owns the scope. A crash here recovers as uncommitted.
+                        val staged = try {
+                            stage()
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (!staged) {
+                            return@owned settle(operationId, CookieApplyResult.StorageFailure)
+                        }
+                    }
                     when (val committed = store.commit(prepared.record)) {
                         is CookieApplyCommitResult.Committed -> settle(committed.record.operationId)
                         is CookieApplyCommitResult.Rejected -> settle(

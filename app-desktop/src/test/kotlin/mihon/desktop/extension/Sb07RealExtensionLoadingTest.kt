@@ -4,6 +4,8 @@ import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.CredentialBackend
@@ -17,6 +19,7 @@ import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertAll
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
@@ -34,6 +37,9 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.jar.Attributes
 import java.util.jar.JarEntry
 import java.util.jar.JarFile
@@ -111,7 +117,14 @@ class Sb07RealExtensionLoadingTest {
             val context = initDesktopDIForTest(File(directory, "profile"), DesktopPreferenceStore())
             try {
                 val base = Injekt.get<NetworkHelper>().client
-                Sb07LoopbackTransport(setOf("api.creative-comic.tw"), ::creativeComicResponse).use { transport ->
+                val blockedRequest = AtomicReference<Pair<CountDownLatch, CountDownLatch>?>()
+                Sb07LoopbackTransport(setOf("api.creative-comic.tw"), { request ->
+                    blockedRequest.getAndSet(null)?.let { (entered, release) ->
+                        entered.countDown()
+                        check(release.await(5, TimeUnit.SECONDS)) { "Fixture request was not released" }
+                    }
+                    creativeComicResponse(request)
+                }).use { transport ->
                     val client = transport.client(base)
                     Sb07RealExtensionFixture.bindNetworkClient(client)
                     val fixture = Sb07RealExtensionFixture.artifact("creativecomic")
@@ -129,8 +142,12 @@ class Sb07RealExtensionLoadingTest {
                             }
                         },
                     )
+                    val requestGate = CreativeComicRequestGate()
                     DesktopExtensionManager(
-                        loader = DesktopExtensionLoader(File(directory, "extension")) {
+                        loader = DesktopExtensionLoader(
+                            File(directory, "extension"),
+                            creativeComicRequestGate = requestGate,
+                        ) {
                             secure.read(CreativeComicBrowserStorage.RECORD_KEY)
                         },
                         artifactProvider = { _, destination -> fixture.copyTo(destination, overwrite = true) },
@@ -197,6 +214,46 @@ class Sb07RealExtensionLoadingTest {
                             .build()
                         staleClient.newCall(staleRequest).execute().use { assertEquals(200, it.code) }
                         assertEquals("Bearer $token", transport.requests.last().headers["Authorization"])
+
+                        staleClient.newCall(staleRequest).execute().use { response ->
+                            assertEquals(200, response.code)
+                            assertFalse(
+                                requestGate.closeAndAwait(10),
+                                "Response headers must not release the body lease",
+                            )
+                            val beforeDenied = transport.requests.size
+                            assertInstanceOf(
+                                IOException::class.java,
+                                runCatching { staleClient.newCall(staleRequest).execute().close() }.exceptionOrNull(),
+                            )
+                            assertEquals(beforeDenied, transport.requests.size)
+                            client.newCall(staleRequest).execute().use { assertEquals(200, it.code) }
+                            response.body.string()
+                            assertTrue(requestGate.closeAndAwait(500))
+                            assertTrue(requestGate.reopen())
+                        }
+
+                        val entered = CountDownLatch(1)
+                        val release = CountDownLatch(1)
+                        blockedRequest.set(entered to release)
+                        val inFlight = async(Dispatchers.IO) {
+                            staleClient.newCall(staleRequest).execute().use { it.body.string() }
+                        }
+                        try {
+                            assertTrue(entered.await(5, TimeUnit.SECONDS), "The original source must reach real HTTP")
+                            assertFalse(requestGate.closeAndAwait(10), "An original proceed still owns its lease")
+                            val beforeDenied = transport.requests.size
+                            assertInstanceOf(
+                                IOException::class.java,
+                                runCatching { staleClient.newCall(staleRequest).execute().close() }.exceptionOrNull(),
+                            )
+                            assertEquals(beforeDenied, transport.requests.size)
+                        } finally {
+                            release.countDown()
+                        }
+                        inFlight.await()
+                        assertTrue(requestGate.closeAndAwait(500))
+                        assertTrue(requestGate.reopen())
 
                         val updated = "updated.$claims.synthetic"
                         assertTrue(secure.compareAndSet(CreativeComicBrowserStorage.RECORD_KEY, token, updated))

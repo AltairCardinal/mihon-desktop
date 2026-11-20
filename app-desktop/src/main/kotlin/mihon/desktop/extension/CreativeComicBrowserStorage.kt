@@ -3,6 +3,13 @@ package mihon.desktop.extension
 import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
@@ -35,6 +42,13 @@ internal object CreativeComicBrowserStorage {
         }
     }
 
+    /** Called only by the fixed source's authenticated Builder override before the original client is built. */
+    @JvmStatic
+    fun installRequestGate(builder: OkHttpClient.Builder, instance: Any) {
+        val owner = registration(instance, callers.callerClass)
+        builder.interceptors().add(0, owner.requestInterceptor())
+    }
+
     private fun registration(instance: Any, caller: Class<*>): Registration {
         val source = instance as? Source ?: error("CCC source identity unavailable")
         val loader = source.javaClass.classLoader as? ExtensionClassLoader ?: error("CCC source identity unavailable")
@@ -47,7 +61,7 @@ internal object CreativeComicBrowserStorage {
     }
 
     /** One snapshot for both the original HTTP and page-key algorithms until this loader is retired. */
-    class Registration(private val load: suspend () -> String?) {
+    class Registration(val requestGate: CreativeComicRequestGate, private val load: suspend () -> String?) {
         private sealed interface State {
             data object Unread : State
             data object Closed : State
@@ -58,6 +72,57 @@ internal object CreativeComicBrowserStorage {
         private val state = AtomicReference<State>(State.Unread)
 
         fun isOpen(): Boolean = state.get() !== State.Closed
+
+        fun requestInterceptor(): Interceptor = Interceptor { chain ->
+            val lease = requestGate.enter(::isOpen)
+            var received: Response? = null
+            try {
+                val response = chain.proceed(chain.request())
+                received = response
+                val body = response.body
+                if (body.contentLength() == 0L) {
+                    lease.close()
+                    response
+                } else {
+                    val source = object : ForwardingSource(body.source()) {
+                        override fun read(sink: Buffer, byteCount: Long): Long = try {
+                            super.read(sink, byteCount).also { if (it == -1L) lease.close() }
+                        } catch (failure: Throwable) {
+                            try {
+                                close()
+                            } catch (closeFailure: Throwable) {
+                                failure.addSuppressed(closeFailure)
+                            }
+                            throw failure
+                        }
+
+                        override fun close() {
+                            try {
+                                super.close()
+                            } finally {
+                                lease.close()
+                            }
+                        }
+                    }.buffer()
+                    response.newBuilder().body(
+                        object : ResponseBody() {
+                            override fun contentType() = body.contentType()
+                            override fun contentLength() = body.contentLength()
+                            override fun source() = source
+                        },
+                    ).build()
+                }
+            } catch (failure: Throwable) {
+                try {
+                    received?.close()
+                } catch (closeFailure: Throwable) {
+                    failure.addSuppressed(closeFailure)
+                } finally {
+                    lease.close()
+                }
+                throw failure
+            }
+        }
 
         suspend fun read(): String? = mutex.withLock {
             when (val current = state.get()) {

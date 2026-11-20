@@ -115,6 +115,27 @@ internal object CreativeComicJvmCompatibility {
                 )
             },
         )
+        val builder = source.methods.single {
+            it.name == "a" && it.desc == "(Lokhttp3/OkHttpClient\$Builder;)Lokhttp3/OkHttpClient\$Builder;"
+        }
+        val result = builder.instructions.single { it.opcode == Opcodes.ARETURN }
+        builder.instructions.insertBefore(
+            result,
+            InsnList().apply {
+                add(InsnNode(Opcodes.DUP))
+                add(VarInsnNode(Opcodes.ALOAD, 0))
+                add(
+                    MethodInsnNode(
+                        Opcodes.INVOKESTATIC,
+                        STORAGE_BRIDGE,
+                        "installRequestGate",
+                        "(Lokhttp3/OkHttpClient\$Builder;Ljava/lang/Object;)V",
+                        false,
+                    ),
+                )
+            },
+        )
+        builder.maxStack = maxOf(builder.maxStack, 3)
         return ClassWriter(0).also(source::accept).toByteArray()
     }
 

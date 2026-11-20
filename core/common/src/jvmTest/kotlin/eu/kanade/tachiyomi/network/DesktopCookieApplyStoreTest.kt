@@ -24,9 +24,47 @@ import java.net.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 class DesktopCookieApplyStoreTest {
+    @Test
+    fun `an admitted HTTP response cannot overwrite committed material Cookie before settlement`(
+        @TempDir root: Path,
+    ) {
+        MockWebServer().also { it.start() }.use { server ->
+            val url = server.url("/protected")
+            val jar = DesktopCookieJar(root.resolve("cookies.json").toFile())
+            jar.receiveSetCookie(url, listOf("sid=before; Max-Age=3600; SameSite=Lax; Path=/"))
+            val request = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).cookieJar(jar)
+                .callTimeout(10, TimeUnit.SECONDS).build()
+                .newCall(Request.Builder().url(url).build())
+            val response = CompletableFuture.supplyAsync { runCatching { request.execute().use { it.code } } }
+            try {
+                val admitted = checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("sid=before", admitted.headers["Cookie"])
+                val base = jar.snapshot(CookieScope("mixed-site", setOf(url.host)))
+                val web = base.copy(cookies = base.cookies.map { it.copy(value = "after") })
+                val prepared = assertInstanceOf(
+                    CookieApplyPrepareResult.Prepared::class.java,
+                    jar.prepareWithMaterial("mixed-op", null, base, web, "mixed-material"),
+                )
+                assertInstanceOf(CookieApplyCommitResult.Committed::class.java, jar.commit(prepared.record))
+                server.enqueue(
+                    MockResponse.Builder().addHeader("Set-Cookie", "sid=late-old; Max-Age=3600; Path=/").build(),
+                )
+                assertInstanceOf(IOException::class.java, response.get(5, TimeUnit.SECONDS).exceptionOrNull())
+                val target = assertInstanceOf(CookieApplyInspection.Target::class.java, jar.inspect("mixed-op"))
+                assertTrue(target.committed)
+                assertEquals("after", target.snapshot.cookies.single().value)
+                assertTrue(jar.finish(target.record, target.snapshot))
+                assertEquals("after", jar.get(url).single().value)
+            } finally {
+                request.cancel()
+            }
+        }
+    }
+
     @Test
     fun `material receipt survives marker loss and settles under the reopened participant`(@TempDir root: Path) =
         runBlocking {

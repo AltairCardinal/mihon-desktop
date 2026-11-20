@@ -121,7 +121,7 @@ internal class DesktopExtensionLifecycleGate {
         permit.release()
     }
 
-    fun <T> withPublicOperation(operation: () -> T): T {
+    inline fun <T> withPublicOperation(operation: () -> T): T {
         permit.acquireUninterruptibly()
         return try {
             activityLock.withLock {

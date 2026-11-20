@@ -11,7 +11,11 @@ import eu.kanade.tachiyomi.network.CookieSnapshot
 import kotlinx.coroutines.runBlocking
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
+import mihon.desktop.extension.CreativeComicBrowserStorage
+import mihon.desktop.extension.CreativeComicMaterialSettlement
+import mihon.desktop.platform.CredentialBackend
 import mihon.desktop.platform.DesktopNetworkHelper
+import mihon.domain.sync.security.SyncSecureStore
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -19,6 +23,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
@@ -47,13 +52,33 @@ class DesktopSourceSessionApplierWiringTest {
             val url = "http://127.0.0.1:${server.address.port}/".toHttpUrl()
             val scope = CookieScope("mixed-site-session", setOf(url.host))
             val operationId = "site-session-operation"
-            val participantId = "site-material.v1"
+            val participantId = CreativeComicMaterialSettlement.PARTICIPANT_ID
+            val tokenKey = CreativeComicBrowserStorage.RECORD_KEY
+            val backend = object : CredentialBackend {
+                private val records = mutableMapOf<String, CharArray>()
+                override fun load(account: String): CharArray? = records[account]?.copyOf()
+                override fun save(account: String, secret: CharArray) {
+                    records[account] = secret.copyOf()
+                }
+                override fun delete(account: String) {
+                    records.remove(account)?.fill('\u0000')
+                }
+            }
             val attempts = mutableListOf<Pair<String, Boolean>>()
             try {
-                val initial = initDesktopDIForTest(root, inMemoryDesktopPreferenceStore())
+                val initial = initDesktopDIForTest(
+                    root,
+                    inMemoryDesktopPreferenceStore(),
+                    credentialBackendFactory = { backend },
+                )
+                val initialHelper = Injekt.get<DesktopNetworkHelper>()
+                val initialApplier = DesktopSourceSessionApplier(initialHelper.cookieJar, root)
                 try {
-                    val helper = Injekt.get<DesktopNetworkHelper>()
-                    val applier = helper.sourceSessionApplier
+                    val helper = initialHelper
+                    val applier = initialApplier
+                    val secure = Injekt.get<SyncSecureStore>()
+                    val participant = CreativeComicMaterialSettlement(secure)
+                    assertTrue(secure.compareAndSet(tokenKey, null, "before-material"))
                     helper.cookieJar.receiveSetCookie(url, listOf("sid=before; Max-Age=3600; SameSite=Lax; Path=/"))
                     val base = helper.cookieJar.snapshot(scope)
                     val web = base.copy(cookies = base.cookies.map { it.copy(value = "after") })
@@ -64,43 +89,102 @@ class DesktopSourceSessionApplierWiringTest {
                         }.use {
                             val result = assertInstanceOf(
                                 CookieApplyResult.Pending::class.java,
-                                applier.applyWithMaterial(operationId, base, web, participantId),
+                                applier.applyWithMaterial(operationId, base, web, participantId, stage = {
+                                    participant.stage(operationId, "before-material", "after-material")
+                                }),
                             )
                             assertEquals(participantId, result.record.materialParticipantId)
                         }
                     }
                     assertEquals(listOf(operationId to true), attempts)
+                    assertEquals("before-material", secure.read(tokenKey))
                     assertCookieRequestBlocked(helper, url, requests)
                 } finally {
+                    initialApplier.close()
                     initial.closeAndJoin()
                 }
 
-                val reopened = initDesktopDIForTest(root, inMemoryDesktopPreferenceStore())
+                val reopened = initDesktopDIForTest(
+                    root,
+                    inMemoryDesktopPreferenceStore(),
+                    credentialBackendFactory = { backend },
+                )
+                val reopenedHelper = Injekt.get<DesktopNetworkHelper>()
+                val reopenedApplier = DesktopSourceSessionApplier(reopenedHelper.cookieJar, root)
                 try {
-                    val helper = Injekt.get<DesktopNetworkHelper>()
-                    val applier = helper.sourceSessionApplier
+                    val helper = reopenedHelper
+                    val applier = reopenedApplier
+                    val secure = Injekt.get<SyncSecureStore>()
+                    val participant = CreativeComicMaterialSettlement(secure)
                     assertInstanceOf(CookieApplyStatus.Blocked::class.java, helper.cookieJar.status.value)
                     applier.bindProjection(testProjection(root)).use {
                         assertInstanceOf(CookieApplyResult.Pending::class.java, applier.recover())
                         assertCookieRequestBlocked(helper, url, requests)
                         applier.bindMaterialParticipant(participantId) { id, committed ->
                             attempts += id to committed
-                            true
+                            participant.settle(id, committed)
                         }.use {
                             assertInstanceOf(CookieApplyResult.Applied::class.java, applier.retry(operationId))
                         }
                     }
                     assertEquals(listOf(operationId to true, operationId to true), attempts)
+                    assertEquals("after-material", secure.read(tokenKey))
                     helper.client.newBuilder().proxy(Proxy.NO_PROXY).build()
                         .newCall(Request.Builder().url(url).build()).execute().use {
                             assertEquals("sid=after", it.body.string())
                         }
                     assertEquals(1, requests.get())
                 } finally {
+                    reopenedApplier.close()
                     reopened.closeAndJoin()
                 }
             } finally {
                 server.stop(0)
+            }
+        }
+
+    @Test
+    fun `staging runs only after claim and a failed stage restores the old Cookie`(@TempDir root: File) =
+        runBlocking<Unit> {
+            val context = initDesktopDIForTest(root, inMemoryDesktopPreferenceStore())
+            val helper = Injekt.get<DesktopNetworkHelper>()
+            val applier = DesktopSourceSessionApplier(helper.cookieJar, root)
+            try {
+                val url = "https://fixture.invalid/".toHttpUrl()
+                helper.cookieJar.receiveSetCookie(url, listOf("sid=before; Max-Age=3600; SameSite=Lax; Path=/"))
+                val base = helper.cookieJar.snapshot(CookieScope("material-stage", setOf(url.host)))
+                val web = base.copy(cookies = base.cookies.map { it.copy(value = "after") })
+                val stages = mutableListOf<CookieApplyStatus>()
+                val settlements = mutableListOf<Pair<String, Boolean>>()
+                val stage: suspend () -> Boolean = {
+                    stages += helper.cookieJar.status.value
+                    false
+                }
+                applier.bindProjection(testProjection(root)).use {
+                    applier.bindMaterialParticipant("site-material.v1") { id, committed ->
+                        settlements += id to committed
+                        true
+                    }.use {
+                        assertEquals(
+                            CookieApplyResult.Cancelled,
+                            applier.applyWithMaterial("cancelled", base, web, "site-material.v1", stage) { false },
+                        )
+                        assertEquals(emptyList<CookieApplyStatus>(), stages)
+                        assertEquals(CookieApplyStatus.Ready, helper.cookieJar.status.value)
+                        assertEquals(
+                            CookieApplyResult.StorageFailure,
+                            applier.applyWithMaterial("failed-stage", base, web, "site-material.v1", stage),
+                        )
+                    }
+                }
+                val blocked = assertInstanceOf(CookieApplyStatus.Blocked::class.java, stages.single())
+                assertEquals("failed-stage", blocked.record.operationId)
+                assertEquals(listOf("failed-stage" to false), settlements)
+                assertEquals(CookieApplyStatus.Ready, helper.cookieJar.status.value)
+                assertEquals("before", helper.cookieJar.get(url).single().value)
+            } finally {
+                applier.close()
+                context.closeAndJoin()
             }
         }
 

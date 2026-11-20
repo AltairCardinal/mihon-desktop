@@ -4,6 +4,7 @@ import com.sun.jna.Platform
 import eu.kanade.tachiyomi.network.CookieApplyDomain
 import eu.kanade.tachiyomi.network.CookieApplyMaterialParticipant
 import eu.kanade.tachiyomi.network.CookieApplyResult
+import eu.kanade.tachiyomi.network.CookieApplyStatus
 import eu.kanade.tachiyomi.network.CookieApplyTransaction
 import eu.kanade.tachiyomi.network.CookieProjectionPort
 import eu.kanade.tachiyomi.network.CookieRejection
@@ -70,20 +71,38 @@ class DesktopSourceSessionApplier(
             AutoCloseable { materialBinding.compareAndSet(binding, null) }
         }
 
-    /** The caller must durably stage its materials under this same operation before applying. */
+    internal fun isMaterialRecoveryPending(id: String): Boolean {
+        if (!active) return true
+        return when (val status = cookieJar.status.value) {
+            CookieApplyStatus.Ready -> false
+            is CookieApplyStatus.Blocked -> status.record.materialParticipantId == id
+            is CookieApplyStatus.RepairRequired -> status.record?.let { it.materialParticipantId == id } ?: true
+        }
+    }
+
+    /** Stage performs finite local work after claim and marker persistence, before Cookie commit. */
     internal suspend fun applyWithMaterial(
         operationId: String,
         base: CookieSnapshot,
         web: CookieSnapshot,
         participantId: String,
+        stage: suspend () -> Boolean,
         tryClaim: () -> Boolean = { true },
     ): CookieApplyResult {
         if (!active) return CookieApplyResult.OwnerClosed
         val binding = materialBinding.get()?.takeIf { it.id == participantId }
             ?: return CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
         val port = projection.get() ?: return CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
-        return transaction.applyWithMaterial(operationId, port.id, base, web, participantId) {
-            active && materialBinding.get() === binding && projection.get() === port && tryClaim()
+        fun bindingCurrent(): Boolean = active && materialBinding.get() === binding && projection.get() === port
+        return transaction.applyWithMaterial(
+            operationId,
+            port.id,
+            base,
+            web,
+            participantId,
+            stage = { bindingCurrent() && stage() && bindingCurrent() },
+        ) {
+            bindingCurrent() && tryClaim()
         }
     }
 

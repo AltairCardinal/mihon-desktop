@@ -52,7 +52,7 @@ class DesktopExtensionManager(
         loader = loader,
         artifactAuthenticator = artifactAuthenticator,
         releaseRuntime = ::releaseRuntime,
-        reloadRuntime = ::reloadRuntime,
+        reloadRuntime = { packageName, sourceIds -> reloadRuntime(packageName, sourceIds) },
         fileSystem = fileSystem,
         lifecycleGate = lifecycleGate,
     )
@@ -146,6 +146,27 @@ class DesktopExtensionManager(
     }
 
     fun sourceSessionCatalogRevision(): String = runtimeRevision.toString()
+
+    /** Serialize an authenticated CCC material replacement with install, removal and runtime reload. */
+    internal suspend fun replaceCreativeComicSession(settle: suspend () -> Boolean): Boolean =
+        lifecycleGate.withPublicOperation {
+            val current = synchronized(runtimeLock) {
+                loadedExtensions.singleOrNull { it.jarFile.nameWithoutExtension == CreativeComicBrowserStorage.PACKAGE }
+            }
+            if (current?.isCreativeComicSessionSource() != true || !settle()) return@withPublicOperation false
+
+            reloadRuntime(CreativeComicBrowserStorage.PACKAGE, setOf(CreativeComicBrowserStorage.SOURCE_ID)) {
+                it.singleOrNull()?.isCreativeComicSessionSource() == true
+            }
+            publishInstalledExtensions()
+            true
+        }
+
+    private fun LoadedExtension.isCreativeComicSessionSource(): Boolean =
+        authenticatedSignerSha256 == CreativeComicBrowserStorage.SIGNER &&
+            metadata?.pkgName == CreativeComicBrowserStorage.PACKAGE &&
+            registeredSourceId == CreativeComicBrowserStorage.SOURCE_ID &&
+            (classLoader as? ExtensionClassLoader)?.hasCreativeComicCompatibility == true
 
     fun sourceSessionTrust(source: Source): mihon.domain.sync.session.SourceSessionSourceTrust = synchronized(
         runtimeLock,
@@ -299,7 +320,11 @@ class DesktopExtensionManager(
         closeLoaders(previous)
     }
 
-    private fun reloadRuntime(packageName: String, expectedSourceIds: Set<Long>?) {
+    private fun reloadRuntime(
+        packageName: String,
+        expectedSourceIds: Set<Long>?,
+        validate: (List<LoadedExtension>) -> Boolean = { true },
+    ) {
         val replacements = loader.loadPackage(packageName)
         val jarName = "$packageName.jar"
         val jarExists = java.io.File(loader.extensionsDirectory, jarName).isFile
@@ -309,7 +334,7 @@ class DesktopExtensionManager(
             expectedSourceIds.isEmpty() -> true
             else -> replacements.mapNotNull { it.registeredSourceId }.toSet().containsAll(expectedSourceIds)
         }
-        if (!valid) {
+        if (!valid || !validate(replacements)) {
             closeLoaders(replacements)
             val diagnostic = loader.diagnostics.lastOrNull { it.jarName == jarName }
             synchronized(runtimeLock) {
