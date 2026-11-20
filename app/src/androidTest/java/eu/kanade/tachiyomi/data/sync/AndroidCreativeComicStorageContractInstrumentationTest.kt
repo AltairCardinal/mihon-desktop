@@ -35,6 +35,7 @@ import eu.kanade.presentation.webview.WebViewScreenContent
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient.ClearAdmissionStatus
+import eu.kanade.tachiyomi.extension.util.ExtensionInstallReceiver
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
 import eu.kanade.tachiyomi.network.AndroidCookieImportResult
 import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
@@ -96,6 +97,50 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
     fun pinnedCccReadsNativeWebStorageAndCachesTokenPerSourceInstance() = runBlocking<Unit> {
         awaitClearAdmission(ClearAdmissionStatus.Ready)
         exerciseSignedFixture(pendingClear = null)
+    }
+
+    @Test
+    fun installationEventDuringClearCommitRestoresTheConfirmedIntent() = runBlocking<Unit> {
+        awaitClearAdmission(ClearAdmissionStatus.Ready)
+        exerciseSignedFixture(pendingClear = null) { original, _ ->
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val extensions = Injekt.get<ExtensionManager>()
+            val sources = Injekt.get<SourceManager>()
+            val store = Injekt.get<SyncSecureStore>()
+            val page = ORIGIN.toHttpUrl()
+            assertTrue(CreativeComicAndroidClient.recordConfirmedClear(store, page))
+            val record = checkNotNull(store.read(CLEAR_RECORD_KEY))
+            var injected = false
+            val observedStore = object : SyncSecureStore by store {
+                override suspend fun compareAndSet(key: String, expected: String?, value: String?): Boolean {
+                    val applied = store.compareAndSet(key, expected, value)
+                    if (applied && key == CLEAR_RECORD_KEY && expected == record && value == null) {
+                        assertEquals(null, store.read(key))
+                        val published = checkNotNull(sources.get(SOURCE_ID))
+                        assertNotSame(original, published)
+                        assertTrue(extensions.sourceSessionTrust(published).trusted)
+                        ExtensionInstallReceiver.notifyReplaced(context, PACKAGE)
+                        withTimeout(10_000) {
+                            while (extensions.sourceSessionTrust(published).trusted) delay(10)
+                        }
+                        injected = true
+                    }
+                    return applied
+                }
+            }
+            val pending = CreativeComicAndroidClient.ConfirmedClear(page, observedStore, record)
+            try {
+                extensions.replaceCreativeComicAfterClear(finish = pending::finish) { isCurrent, _ -> isCurrent() }
+                assertTrue("The real extension broadcast must supersede the published source during commit", injected)
+                assertEquals(record, store.read(CLEAR_RECORD_KEY))
+                assertEquals(ClearAdmissionStatus.Pending, CreativeComicAndroidClient.clearAdmissionStatus)
+                assertFalse(CreativeComicAndroidClient.allowsBrowserUrl(page))
+            } finally {
+                // The isolated fixture owns this record only.
+                store.compareAndSet(CLEAR_RECORD_KEY, record, null)
+            }
+            false
+        }
     }
 
     @Test

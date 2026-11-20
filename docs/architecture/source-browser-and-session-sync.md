@@ -219,6 +219,10 @@ Windows CCC 网页归还要求源对象仍是当前固定签名登记，网页�
 
 Android 和 Desktop 共用固定 HTTPS `/member` 账户证明。宿主在发送前选择已核验的传输路由，并在采用账户证明前复查路由与操作代次。请求隔离 Cookie、缓存、认证回调和重定向。同一个证明最多发出一次 HTTP 请求，响应体在读取时限制为 16 KiB。服务端明确返回的 `data.id` 确定账户，JWT 只判定到期。重复 JSON 键、解析超限或无效响应均拒绝。当前 Desktop 网页归还调用共享实现。Android ART 已用回环 TLS 验证同一实现，Android 网页归还和整组交换尚未接入。
 
+Android 固定 APK 自行从默认 profile 缓存令牌及其派生材料。已有内置网页的回退只报告 Cookie 观察并释放网页，无法作为 CCC 的提交点。受管归还需要在默认 profile 以外打开候选网页。候选使用独立的生命周期，关闭它不能触发普通 Cookie 归还或同步。事务持有期间须绑定顶层来源及插件登记代次，验证取值、账户和候选 Cookie 组后才暂存清单。正式应用期间须阻止旧扩展请求，完成既定材料的原生读回及插件换代后才开放新会话。
+
+独立 Android profile 的创建与回收需要持久所有权。目前项目使用 AndroidX WebKit 1.12.1。绑定命名 profile 必须先于首次读取配置或网页操作，失败时终止候选。已加载的 profile 即使关闭视图也可能无法在本进程删除，回收须在冷启动且尚未装入该 profile 时执行。候选创建前记录精确标识。取消仅释放有归属的网页并安排回收，这一操作的作用域限于候选 profile。回收失败的候选保持不可访问，待下次进程重试。[AndroidX ProfileStore](https://developer.android.com/reference/androidx/webkit/ProfileStore) · [AndroidX WebViewCompat](https://developer.android.com/reference/androidx/webkit/WebViewCompat)
+
 账户检查前不写入安全存储。检查返回后及事务实际暂存前，用原宿主、frame、文档代次复验键值。复验不能证明同一文档内键值曾改变后又恢复。当前准入只接受初始网页、本机和提交前再次采集的 Cookie 整组均与打开时一致的情况。站点材料组的必要 Cookie 和刷新机制验证后再扩展。待应用恢复只认本次操作，旧组补偿不会触发登录成功。CCC 的跨设备导入仍需完整材料契约。
 
 CCC 固定网页脚本使用 `refreshToken` 刷新 `accessToken`。站点退出同时清理 `accessToken`、`refreshToken`、`userId` 和 `isTaskSign`。实现本机清除时须删去这四个声明键，保留同源邻键及其它来源。脚本证据可以界定这四个本机键，真实登录的响应 Cookie 和服务端撤销范围需另取证。 [CCC 固定网页脚本](https://www.creative-comic.tw/js/app.3733dbea.js)
