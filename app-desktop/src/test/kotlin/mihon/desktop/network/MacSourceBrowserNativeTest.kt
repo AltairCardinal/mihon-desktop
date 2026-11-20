@@ -49,7 +49,7 @@ import javax.net.ssl.X509TrustManager
 @Isolated
 class MacSourceBrowserNativeTest {
     @Test
-    fun `browser return makes a real login cookie visible to managed HTTP`(@TempDir root: File) = runBlocking {
+    fun `cancel and clear close the browser without retaining an unwanted login`(@TempDir root: File) = runBlocking {
         assumeTrue(Platform.isMac())
         val fixture = MacLoginFixture.start(root)
         try {
@@ -80,43 +80,71 @@ class MacSourceBrowserNativeTest {
         }
         try {
             val base = "https://mihon-source-browser-fixture.local:${fixture.originPort}/".toHttpUrl()
-            val login = checkNotNull(base.resolve("/login"))
+            val unrelated = "https://unrelated-source-fixture.local/".toHttpUrl()
+            helper.cookieJar.receiveSetCookie(unrelated, listOf("sid=unrelated; Path=/; SameSite=Strict"))
             val protected = Request.Builder().url(checkNotNull(base.resolve("/protected"))).build()
             val client = helper.client.newBuilder()
                 .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", fixture.proxyPort)))
                 .sslSocketFactory(fixture.context.socketFactory, fixture.trustManager)
                 .build()
-            assertEquals(401, client.newCall(protected).execute().use { it.code })
+            fun protectedStatus() = client.newCall(protected).execute().use { it.code }
 
             val source = object : Source {
                 override val id = 301L
                 override val name = "Mac browser fixture"
             }
-            val opened = controller.open(
-                source.id,
-                source,
-                login,
-                SourceBrowserNetworkContext(
-                    "Mihon Mac browser fixture",
-                    Headers.headersOf(),
-                    setOf(base),
-                    SourceBrowserRoute.HttpProxy("127.0.0.1", fixture.proxyPort),
-                ),
+            val network = SourceBrowserNetworkContext(
+                "Mihon Mac browser fixture",
+                Headers.headersOf(),
+                setOf(base),
+                SourceBrowserRoute.HttpProxy("127.0.0.1", fixture.proxyPort),
             )
-            val failure = opened.exceptionOrNull() as? SourceBrowserOpenException
-            assertTrue(opened.isSuccess, "Native source browser open failed (${failure?.reason})")
-            withTimeout(10_000) {
-                while ("/browser-check 200" !in fixture.events()) delay(20)
+            suspend fun openAndObserve(path: String, remoteEvent: String) {
+                val count = fixture.eventCount(remoteEvent)
+                val opened = controller.open(source.id, source, checkNotNull(base.resolve(path)), network)
+                val failure = opened.exceptionOrNull() as? SourceBrowserOpenException
+                assertTrue(opened.isSuccess, "Native source browser open failed (${failure?.reason})")
+                withTimeout(10_000) {
+                    while (fixture.eventCount(remoteEvent) <= count) delay(20)
+                }
             }
-            assertEquals(401, client.newCall(protected).execute().use { it.code })
 
-            controller.returnToApp()
-            withTimeout(10_000) {
-                while (controller.activeSession.value != null && controller.feedback.value == null) delay(20)
+            suspend fun awaitClosed() {
+                withTimeout(10_000) {
+                    while (controller.activeSession.value != null && controller.feedback.value == null) delay(20)
+                }
+                assertNull(controller.feedback.value)
+                assertNull(controller.activeSession.value)
             }
-            assertNull(controller.feedback.value)
-            assertNull(controller.activeSession.value)
-            assertEquals(200, client.newCall(protected).execute().use { it.code })
+
+            assertEquals(401, protectedStatus())
+            openAndObserve("/login", "/browser-check 200")
+            assertEquals(401, protectedStatus())
+            assertTrue(controller.cancel())
+            awaitClosed()
+            assertEquals(401, protectedStatus())
+
+            openAndObserve("/browser-check", "/browser-check 401")
+            assertTrue(controller.cancel())
+            awaitClosed()
+
+            openAndObserve("/login", "/browser-check 200")
+            assertEquals(401, protectedStatus())
+            controller.returnToApp()
+            awaitClosed()
+            assertEquals(200, protectedStatus())
+
+            openAndObserve("/browser-check", "/browser-check 200")
+            val session = checkNotNull(controller.activeSession.value)
+            val confirmation = controller.prepareClear(session).getOrThrow()
+            controller.confirmClear(confirmation).getOrThrow()
+            awaitClosed()
+            assertEquals(401, protectedStatus())
+            assertEquals("unrelated", helper.cookieJar.get(unrelated).single().value)
+
+            openAndObserve("/browser-check", "/browser-check 401")
+            assertTrue(controller.cancel())
+            awaitClosed()
         } finally {
             try {
                 controller.activeSession.value?.discardAndClose()
@@ -147,12 +175,15 @@ private class MacLoginFixture private constructor(
 
     fun events(): String = root.resolve("requests.log").readText(Charsets.UTF_8)
 
+    fun eventCount(event: String): Int = events().lineSequence().count { it == event }
+
     override fun close() = stop(process)
 
     companion object {
         suspend fun start(root: File): MacLoginFixture {
             val script = root.resolve("fixture.py")
-            checkNotNull(javaClass.getResourceAsStream("/macos/source-browser-fixture.py")).use { input ->
+            val resource = MacLoginFixture::class.java.getResourceAsStream("/macos/source-browser-fixture.py")
+            checkNotNull(resource).use { input ->
                 script.outputStream().use { input.copyTo(it) }
             }
             val log = root.resolve("requests.log")

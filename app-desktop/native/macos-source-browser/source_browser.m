@@ -19,6 +19,7 @@ static NSData *testRoot;
 @interface SourceBrowser : NSObject <WKNavigationDelegate>
 @property(nonatomic, strong) WKWebView *view;
 @property(nonatomic, weak) NSView *parent;
+@property(nonatomic, strong) WKWebsiteDataStore *store;
 @property(nonatomic, strong) WKHTTPCookieStore *cookies;
 @property(nonatomic) jint navigations;
 @property(nonatomic) BOOL failed;
@@ -162,6 +163,7 @@ JNIEXPORT jlong JNICALL BRIDGE(create)(JNIEnv *env, jobject self, jstring userAg
             WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
             configuration.websiteDataStore = store;
             SourceBrowser *host = [SourceBrowser new];
+            host.store = store;
             host.cookies = store.httpCookieStore;
             host.view = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
             host.view.customUserAgent = agent;
@@ -171,6 +173,18 @@ JNIEXPORT jlong JNICALL BRIDGE(create)(JNIEnv *env, jobject self, jstring userAg
         });
         if (rejected) return -1;
         return (jlong)(intptr_t)(__bridge_retained void *)opened;
+    }
+}
+
+JNIEXPORT jlong JNICALL BRIDGE(createCookieProjection)(JNIEnv *env, jobject self) {
+    @autoreleasepool {
+        __block SourceBrowser *owner;
+        onMain(^{
+            owner = [SourceBrowser new];
+            owner.store = [WKWebsiteDataStore nonPersistentDataStore];
+            owner.cookies = owner.store.httpCookieStore;
+        });
+        return (jlong)(intptr_t)(__bridge_retained void *)owner;
     }
 }
 
@@ -448,6 +462,7 @@ JNIEXPORT jboolean JNICALL BRIDGE(close)(JNIEnv *env, jobject self, jlong handle
             [host.view removeFromSuperview];
             host.view = nil;
             host.cookies = nil;
+            host.store = nil;
             host.parent = nil;
             closed = YES;
         });

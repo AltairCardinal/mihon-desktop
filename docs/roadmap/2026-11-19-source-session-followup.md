@@ -146,6 +146,10 @@ M 首条产品绿测（2026-11-20）：`mac-source-browser-native-aqua-local` �
 
 M 预览构建（2026-11-20）：干净快照 `f8763c8ac11f58fb336d5d696e0200cb8a315b4e` 用项目 `preview` 入口生成 macOS x86_64 `0.11.24.10.f8763c8`（ID `20261120T032046Z-7803`），清单记录构建 PASS，运行与原生交互为 NOT_RUN。应用内 `libmihon-source-browser.dylib` 的 Mach-O UUID、代码段和导出符号与生产资源一致，不含夹具信任入口。包内动态库的 ad-hoc 签名通过单文件校验，整份预览应用未签名。包内启动、真实窗口行为和跨端交换仍待验收。
 
+M 预览启动（2026-11-20）：同一 `0.11.24.10.f8763c8` 通过 LaunchServices 从新 Test Mode 配置运行。验收绑定实际包路径、应用 PID 与回环端口，健康检查与 `/test/source-browser/state` 均通过，仅对该实例发出一次正常关停，应用和启动包装器均退出。同版隔离副本使用独立探针入口，从包内 JRE 加载正式动态库，创建并关闭 WebKit 宿主。实际应用的图源窗口入口、前台输入和跨端交换仍待验证。
+
+M 取消与清除（2026-11-20）：`mac-source-browser-native-clear-red` 确认取消与正常归还已可用，确认清除仍尝试打开 Windows 宿主并失败。Mac 清除改用独立、无页面的 WebKit Cookie 存储。`mac-source-browser-native-clear-final` 真机测试确认取消的登录未进入受管 HTTP，归还后的会话可重新投影，确认清除后网页与受管 HTTP 均返回 401，另一域的受管 Cookie 保留。同期 `mac-browser-clear-windows-regression2` 的 Windows 两项原生清除回归和定向格式检查通过。上述预览版本仍对应清除修复前的源码。
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
@@ -243,6 +247,6 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
 | Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。真实站点账号和实体设备路径待验。 |
-| macOS 14.8.4 x86_64 | 回环 HTTPS 测试覆盖经 CONNECT 的 WKWebView 登录、受管 HTTP 归还后从 401 到 200 和宿主关闭。独立预览包已核对生产动态库。 | 当前入口只接受显式 HTTP CONNECT。真实站点、包内启动、前台输入和同仓交换待验。 |
+| macOS 14.8.4 x86_64 | 回环 HTTPS 测试覆盖经 CONNECT 的 WKWebView 登录、受管 HTTP 归还后从 401 到 200 和宿主关闭。独立预览包已核对生产动态库、LaunchServices 启动及隔离退出。 | 当前入口只接受显式 HTTP CONNECT。真实站点、包内浏览器加载、前台输入和同仓交换待验。 |
 
 原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 的替代退役方案已更新专项预算，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。

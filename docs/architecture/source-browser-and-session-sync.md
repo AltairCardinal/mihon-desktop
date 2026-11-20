@@ -296,7 +296,9 @@ macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
 
 macOS 14 及以上的首次接线在同一 Canvas 中创建 AppKit 主线程宿主。每次打开使用独立非持久 `WKWebsiteDataStore`。当前网络入口只接受显式 HTTP CONNECT 和等价 UA，关闭代理直连回退，其余请求头、Direct、System、SOCKS、DoH 走不可用反馈。Cookie 投影按域和路径进行，逐条在原生写入前复验 lease，并以读回结果确认。当前网页归还接受可确认的非 Secure Strict/Lax Cookie，以及与已知未分区种子完全相同的 Secure Cookie。新增或变更的 Secure Cookie、无法区分的 SameSite 和分区状态保留为未确认。
 
-Mac 图形会话的 `MacSourceBrowserNativeTest` 已使用回环 HTTPS 测试源执行真实 WKWebView、Compose 宿主和受管 HTTP。测试源通过 CONNECT 访问，网页登录通过后受管 HTTP 仍为 401，归还关闭后同一请求为 200。夹具仅在测试动态库中锚定本次生成的 CA，应用资源中的动态库沿用系统 TLS。Mac 前台输入、原生回退与取消、清除重开、打包启动和同仓交换继续单独验收。
+Mac 图形会话的 `MacSourceBrowserNativeTest` 已使用回环 HTTPS 测试源执行真实 WKWebView、Compose 宿主和受管 HTTP。测试源通过 CONNECT 访问，网页登录通过后受管 HTTP 仍为 401，归还关闭后同一请求为 200。夹具仅在测试动态库中锚定本次生成的 CA，应用资源中的动态库沿用系统 TLS。
+
+取消先回滚原生视图内还未归还的 Cookie，再关闭本次宿主。确认清除时先关闭原浏览器并解除旧投影，再在 AppKit 主线程创建独立非持久 WebKit Cookie 存储。清除存储没有网页视图，提交前验证它为空。共享事务继续使用确认时的作用域、revision 和 epoch，并保留其他站点的受管 Cookie。存储的强引用保持到原生关闭，清理失败沿用同一投影拥有者收尾。真机夹具已覆盖取消与重开、归还、重新投影、确认清除和清除后重开。Mac 前台输入、原生回退、包内浏览器加载及同仓交换仍待验收。
 
 ### 6.3 UA、headers 与代理
 

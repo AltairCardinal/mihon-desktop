@@ -41,6 +41,7 @@ internal fun interface MacBrowserAdmission {
 internal object MacSourceBrowserBridge {
     external fun initialize(jawtPath: String): Boolean
     external fun create(userAgent: String, proxyHost: String, proxyPort: Int): Long
+    external fun createCookieProjection(): Long
     external fun attach(
         handle: Long,
         canvas: Canvas,
@@ -158,6 +159,8 @@ internal class MacSourceBrowserPlatformHost private constructor(
     }
 
     override fun projectionPort(): DesktopCookieProjectionPort = Projection()
+
+    suspend fun isEmptyCookieProjection(): Boolean = withHost { readCookies(it)?.isEmpty() == true }
 
     private inner class Projection(private val current: () -> Boolean = { true }) : DesktopCookieProjectionPort {
         override val id: String = projectionId
@@ -292,6 +295,13 @@ internal class MacSourceBrowserPlatformHost private constructor(
                 handle == 0L -> OpenResult.Unavailable(SourceBrowserOpenFailure.Unavailable)
                 else -> OpenResult.Opened(MacSourceBrowserPlatformHost(handle, projection))
             }
+        }
+
+        fun openCookieProjection(configDirectory: File): MacSourceBrowserPlatformHost? {
+            if (!loaded) return null
+            val projection = webkitCookieProjectionId(configDirectory)
+            val handle = MacSourceBrowserBridge.createCookieProjection()
+            return if (handle == 0L) null else MacSourceBrowserPlatformHost(handle, projection)
         }
 
         private fun readCookies(handle: Long): List<NativeCookie>? =
