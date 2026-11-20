@@ -160,6 +160,10 @@ M 预览取消与清除（2026-11-20）：同一预览用新配置执行 `source
 
 M 详情入口与离开图源（2026-11-20）：同一预览的 `source-entry-detail` 通过实际作品列表打开详情，原生点“在 WebView 中打开”。站点计数结合代理响应证实网页带投影 Cookie 请求受保护的作品地址并返回 200，回到详情后目录请求仍为原先的 401 和一次成功重试。`source-entry-leave` 在真实网页登录表单提交后，经 Test Mode 导航离开图源，原图源观测端卸载，浏览器随之关闭，目录计数保持原来的单次 401。两组应用、启动包装器和电源辅助进程均正常退出。同页切换代次的前台对照未建立新代次，因此新的请求代次生效后再归还、网页登录后同仓发布仍待验。原始报告及控件观测在 `.gradle-coordinator/mac-source-wk-probe/`。
 
+M 到期精度与原生网页同仓交换（2026-11-20）：`b3-mac-native-diagnosis` 在网页登录前复现原生 Cookie 投影失败并返回 `SnapshotIncomplete`。真机探针证实秒内余数为 731 毫秒的 Cookie 经 NSHTTPCookie 与 WebKit 后读回整秒。`scope-mac-expiry-red` 用固定毫秒值再次在首航前失败，`scope-mac-expiry-green` 验证整秒原生投影、普通及 Secure 种子的原始毫秒保全、取消、正常归还与清除重开。定向格式和只读独立审查完成。
+
+`b3-mac-native-cross-2` 用上述四份候选源码及 `daad637645` 基线运行 Mac 图形会话的离屏原生用例。由真实 WKWebView 写入并发送签名回环源的 Cookie，归还前受管 HTTP 仍为 401 且 Git 未发布会话。归还后受管 HTTP 返回 200，调度器自动发布一组加密记录。Mac 一项与 Android API 36 模拟器五阶段通过，覆盖冷恢复、停用期间不发布、反向发布、冲突选择及撤销后的 401。核对两份 APK 签名与安装摘要、四份候选源码摘要、Mac 包装器及独立 ADB、模拟器和转发端口退出。证据见 `.gradle-coordinator/b3-e2e-mac-native-cross-2/` 和 `.gradle-coordinator/mac-source-wk-probe/`。当前已验预览包早于精度修复，包内同仓与同页新请求代次仍待验。
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
@@ -257,6 +261,6 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
 | Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。真实站点账号和实体设备路径待验。 |
-| macOS 14.8.4 x86_64 | 回环 HTTPS 定向测试覆盖经 CONNECT 登录、取消和清除重开。预览包内通过实际图源页登录归还、详情普通返回、取消、清除重开和离开图源零重试。受管 HTTP 与 Android 同仓双向交换、冲突和撤销通过。 | 当前入口只接受显式 HTTP CONNECT 配置。真实站点、同页切换代次后归还及网页归还后同仓发布待验。 |
+| macOS 14.8.4 x86_64 | 回环 HTTPS 定向测试覆盖经 CONNECT 登录、取消、清除重开和到期精度。预览包内通过实际图源页登录归还、详情普通返回、取消、清除重开和离开图源零重试。受管 HTTP 和离屏 WKWebView 归还均与 Android 通过同仓双向交换、冲突与撤销。 | 当前入口只接受显式 HTTP CONNECT 配置。真实站点、同页切换代次后归还及包内网页归还后的同仓路径待验。 |
 
 原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 的替代退役方案已更新专项预算，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。

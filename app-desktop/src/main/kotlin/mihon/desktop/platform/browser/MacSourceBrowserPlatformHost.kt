@@ -143,10 +143,11 @@ internal class MacSourceBrowserPlatformHost private constructor(
         val reference = base.cookies.associateBy { it.key }
         val captured = native.map { cookie ->
             val material = cookie.sessionCookie() ?: return@withHost null
+            val unchangedSeed = reference[material.key]?.takeIf { it.atWebKitExpiryPrecision() == material }
             // A Secure cookie can have been partitioned even if WKHTTPCookieStore omits that information.
-            // Only a byte-for-byte match to a known unpartitioned seed can be carried through unchanged.
-            if (material.secure && reference[material.key] != material) return@withHost null
-            material
+            // Require a complete match to the actual native representation of the known unpartitioned seed.
+            if (material.secure && unchangedSeed == null) return@withHost null
+            unchangedSeed ?: material
         }
         val result = base.copy(
             capturedAtMillis = System.currentTimeMillis(),
@@ -169,7 +170,8 @@ internal class MacSourceBrowserPlatformHost private constructor(
 
         override suspend fun replaceScope(operationId: String, target: CookieSnapshot): CookieProjectionResult {
             if (SourceSessionMerge.validate(target) != null) return CookieProjectionResult.Unrepresentable
-            val payloads = target.cookies.map { it.writePayload() ?: return CookieProjectionResult.Unrepresentable }
+            val nativeTarget = target.cookies.map { it.atWebKitExpiryPrecision() }
+            val payloads = nativeTarget.map { it.writePayload() ?: return CookieProjectionResult.Unrepresentable }
             return try {
                 withHost { owned ->
                     val work = currentCoroutineContext()
@@ -185,7 +187,7 @@ internal class MacSourceBrowserPlatformHost private constructor(
                     val confirmed = checkNotNull(readCookies(owned))
                         .filter { it.inScope(hosts) }
                         .map { checkNotNull(it.sessionCookie()) }
-                    check(confirmed.size == target.cookies.size && confirmed.toSet() == target.cookies.toSet())
+                    check(confirmed.size == nativeTarget.size && confirmed.toSet() == nativeTarget.toSet())
                     check(lease.allowed())
                     CookieProjectionResult.Applied
                 }
@@ -306,6 +308,10 @@ internal class MacSourceBrowserPlatformHost private constructor(
 
         private fun readCookies(handle: Long): List<NativeCookie>? =
             MacSourceBrowserBridge.readCookies(handle)?.let { Json.decodeFromString(it) }
+
+        // NSHTTPCookie and WKHTTPCookieStore store persistent expiry at whole-second precision.
+        private fun SessionCookie.atWebKitExpiryPrecision(): SessionCookie =
+            expiresAt?.let { copy(expiresAt = it - it % 1000) } ?: this
 
         private fun SessionCookie.writePayload(): String? {
             if (partitionKnowledge != UNPARTITIONED || partitionKey != null) return null

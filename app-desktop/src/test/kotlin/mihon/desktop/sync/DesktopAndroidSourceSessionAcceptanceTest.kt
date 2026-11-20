@@ -2,6 +2,7 @@ package mihon.desktop.sync
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.window.launchApplication
+import com.sun.jna.Platform
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -33,6 +34,7 @@ import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.extension.DesktopExtensionManager
 import mihon.desktop.extension.IsolatedDesktopPreferenceStore
 import mihon.desktop.network.SourceBrowserNetworkContext
+import mihon.desktop.network.SourceBrowserOpenException
 import mihon.desktop.network.SourceBrowserRoute
 import mihon.desktop.platform.CredentialBackend
 import mihon.desktop.platform.DesktopNetworkHelper
@@ -77,7 +79,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Opt-in Windows peer. The isolated Android runner drives the other peer against these same servers. */
+/** Opt-in Desktop peer. The isolated Android runner drives the other peer against these same servers. */
 @Isolated
 class DesktopAndroidSourceSessionAcceptanceTest {
     @TempDir
@@ -88,15 +90,26 @@ class DesktopAndroidSourceSessionAcceptanceTest {
 
     @Test
     @Tag("native-window")
-    fun `Windows browser return publishes a protected session through the scheduler`() = runExchange(true)
+    fun `Windows browser return publishes a protected session through the scheduler`() {
+        assumeTrue(Platform.isWindows())
+        runExchange(true)
+    }
 
-    private fun runExchange(windowsBrowser: Boolean) = runBlocking<Unit> {
+    @Test
+    @Tag("native-window")
+    fun `Mac browser return publishes a protected session through the scheduler`() {
+        assumeTrue(Platform.isMac())
+        runExchange(true)
+    }
+
+    private fun runExchange(nativeBrowser: Boolean) = runBlocking<Unit> {
         val exchange = System.getProperty("mihon.b3.exchangeDir")?.let(::File)
         assumeTrue(exchange?.isDirectory == true, "Requires the isolated B3 two-peer runner")
         val exchangeDir = requireNotNull(exchange)
-        val dirtyPublish = windowsBrowser || System.getenv("MIHON_H2_DIRTY_PUBLISH") == "true"
+        val dirtyPublish = nativeBrowser || System.getenv("MIHON_H2_DIRTY_PUBLISH") == "true"
         val dirtySnapshotFailure = System.getenv("MIHON_H2_DIRTY_SNAPSHOT_FAILURE") == "true"
-        val staleWindowsBrowser = windowsBrowser && System.getenv("MIHON_H2_STALE_WINDOWS_BROWSER") == "true"
+        val staleWindowsBrowser = nativeBrowser && Platform.isWindows() &&
+            System.getenv("MIHON_H2_STALE_WINDOWS_BROWSER") == "true"
         val (jar, signer) = signedCookieFixture(tempDir)
         val contract = SourceSessionCookieContract(
             "b3-loopback-sid",
@@ -205,8 +218,11 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                         }
                         if (dirtySnapshotFailure) fixture.git.nextReadFailure = MockResponse(code = 500)
                         val beforeBrowser = runtime.sourceSessionWake.value
-                        if (windowsBrowser) {
+                        if (nativeBrowser) {
                             browseAndReturn(source, site, "alice", fixture) {
+                                assertEquals(401 to "signed-out|dark", get(source, site, "/protected"))
+                                assertEquals(beforeBrowser, runtime.sourceSessionWake.value)
+                                assertEquals(0, authPathWrites())
                                 if (staleWindowsBrowser) {
                                     runtime.preferences.sourceSessions.setGlobal(false)
                                     runtime.preferences.sourceSessions.setGlobal(true)
@@ -223,7 +239,7 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                             return@runBlocking
                         }
                         if (dirtyPublish) {
-                            if (!windowsBrowser) {
+                            if (!nativeBrowser) {
                                 repeat(3) { assertEquals(204, get(source, site, "/login/alice").first) }
                             }
                             val published = withTimeoutOrNull(if (dirtySnapshotFailure) 25_000 else 8_000) {
@@ -326,7 +342,7 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                                     bob.materials.single().value == "session-bob",
                                     "Android Worker must publish Bob",
                                 )
-                                if (windowsBrowser) {
+                                if (nativeBrowser) {
                                     scheduler.stop()
                                     scheduler.awaitStopped()
                                     assertEquals(204, get(source, site, "/login/alice-refresh").first)
@@ -450,8 +466,15 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                 )
             }
         }
+        var browserFailure: Throwable? = null
         try {
             val origin = "$site/".toHttpUrl()
+            // WKWebView requires an explicit CONNECT configuration. The fixture itself stays on loopback.
+            val route = if (Platform.isMac()) {
+                SourceBrowserRoute.HttpProxy(origin.host, origin.port)
+            } else {
+                SourceBrowserRoute.Direct
+            }
             fixture.verifiedBrowserAccounts.clear()
             val opened = withTimeout(25_000) {
                 controller.open(
@@ -462,20 +485,35 @@ class DesktopAndroidSourceSessionAcceptanceTest {
                         "Mihon test",
                         Headers.headersOf(),
                         setOf(origin),
-                        SourceBrowserRoute.Direct,
+                        route,
                     ),
                 )
             }
-            assertTrue(opened.isSuccess, opened.exceptionOrNull()?.message)
+            val openFailure = opened.exceptionOrNull() as? SourceBrowserOpenException
+            assertTrue(opened.isSuccess, "Browser open: ${openFailure?.reason}; feedback: ${controller.feedback.value}")
             withTimeout(10_000) { while (account !in fixture.verifiedBrowserAccounts) delay(25) }
             beforeReturn()
             controller.returnToApp()
-            withTimeout(20_000) { while (controller.activeSession.value != null) delay(25) }
+            withTimeout(20_000) {
+                while (controller.activeSession.value != null && controller.feedback.value == null) delay(25)
+            }
+            assertEquals(null, controller.feedback.value, "Browser return feedback")
+        } catch (failure: Throwable) {
+            browserFailure = failure
+            throw failure
         } finally {
-            controller.closeAndJoin()
-            app.cancel()
-            withTimeout(10_000) { app.join() }
-            scope.cancel()
+            try {
+                controller.closeAndJoin()
+            } catch (cleanup: Throwable) {
+                browserFailure?.addSuppressed(cleanup) ?: throw cleanup
+            } finally {
+                app.cancel()
+                try {
+                    withTimeout(10_000) { app.join() }
+                } finally {
+                    scope.cancel()
+                }
+            }
         }
     }
 

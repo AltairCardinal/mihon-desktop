@@ -14,7 +14,9 @@ HOST = "mihon-source-browser-fixture.local"
 
 class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        authenticated = self.headers.get("Cookie") == "sid=browser"
+        sid = [part.strip() for part in self.headers.get("Cookie", "").split(";")
+               if part.strip().partition("=")[0] == "sid"]
+        authenticated = sid == ["sid=browser"]
         if self.path == "/login":
             body = b"<html><body><script>fetch('/browser-check')</script></body></html>"
             status = 200

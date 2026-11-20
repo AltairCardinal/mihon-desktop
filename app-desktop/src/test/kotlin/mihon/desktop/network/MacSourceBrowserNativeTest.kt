@@ -4,6 +4,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.window.launchApplication
 import com.sun.jna.Platform
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
+import eu.kanade.tachiyomi.network.CookieCommitResult
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.SessionCookie
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +87,24 @@ class MacSourceBrowserNativeTest {
             val base = "https://mihon-source-browser-fixture.local:${fixture.originPort}/".toHttpUrl()
             val unrelated = "https://unrelated-source-fixture.local/".toHttpUrl()
             helper.cookieJar.receiveSetCookie(unrelated, listOf("sid=unrelated; Path=/; SameSite=Strict"))
+            val cookieScope = CookieScope("mac-expiry-fixture", setOf(base.host))
+            val initial = helper.cookieJar.snapshot(cookieScope)
+            val expiry = (System.currentTimeMillis() / 1000 + 3600) * 1000 + 731
+            val theme = SessionCookie(
+                name = "theme",
+                value = "dark",
+                canonicalDomain = base.host,
+                hostOnly = true,
+                path = "/",
+                expiresAt = expiry,
+                secure = false,
+                httpOnly = false,
+                sameSite = SessionCookieSameSite.LAX,
+                partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
+            )
+            val secureTheme = theme.copy(name = "secure-theme", secure = true)
+            val seeded = helper.cookieJar.reconcile(initial, initial.copy(cookies = listOf(theme, secureTheme)))
+            assertTrue(seeded is CookieCommitResult.Committed)
             val protected = Request.Builder().url(checkNotNull(base.resolve("/protected"))).build()
             val client = helper.client.newBuilder()
                 .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", fixture.proxyPort)))
@@ -133,6 +156,8 @@ class MacSourceBrowserNativeTest {
             controller.returnToApp()
             awaitClosed()
             assertEquals(200, protectedStatus())
+            val themes = helper.cookieJar.snapshot(cookieScope).cookies.filter { it.name != "sid" }
+            assertEquals(setOf(theme, secureTheme), themes.toSet())
 
             openAndObserve("/browser-check", "/browser-check 200")
             val session = checkNotNull(controller.activeSession.value)
@@ -140,6 +165,7 @@ class MacSourceBrowserNativeTest {
             controller.confirmClear(confirmation).getOrThrow()
             awaitClosed()
             assertEquals(401, protectedStatus())
+            assertTrue(helper.cookieJar.snapshot(cookieScope).cookies.isEmpty())
             assertEquals("unrelated", helper.cookieJar.get(unrelated).single().value)
 
             openAndObserve("/browser-check", "/browser-check 401")
