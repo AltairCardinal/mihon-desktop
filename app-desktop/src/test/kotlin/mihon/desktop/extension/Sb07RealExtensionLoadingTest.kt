@@ -8,6 +8,7 @@ import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertAll
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
@@ -20,6 +21,7 @@ import tachiyomi.core.common.preference.DesktopPreferenceStore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.prefs.Preferences
 
 @Isolated
@@ -79,7 +81,45 @@ class Sb07RealExtensionLoadingTest {
     fun `CCC official paired artifacts authenticate and load the original source`(@TempDir directory: File) =
         checkPairedArtifacts("creativecomic", directory, expectedSourceId = 8_346_821_279_138_091_413L)
 
-    private fun checkPairedArtifacts(slug: String, directory: File, expectedSourceId: Long? = null) = runBlocking<Unit> {
+    @Test
+    fun `CCC directory is blocked before HTTP while the Desktop site storage bridge is missing`(
+        @TempDir directory: File,
+    ) =
+        runBlocking<Unit> {
+            Sb07RealExtensionFixture.isolatePreferences()
+            val previous = Injekt
+            val context = initDesktopDIForTest(File(directory, "profile"), DesktopPreferenceStore())
+            try {
+                val requests = AtomicInteger()
+                Sb07RealExtensionFixture.bindNetworkClient(
+                    Injekt.get<NetworkHelper>().client.newBuilder().addInterceptor {
+                        requests.incrementAndGet()
+                        error("Fixture must never send an external request")
+                    }.build(),
+                )
+                val extension = Sb07RealExtensionFixture.load("creativecomic", File(directory, "extension")).single()
+                try {
+                    // Replace this boundary check with a successful request once S3 wires the scoped adapter.
+                    val error = assertInstanceOf(
+                        UnsupportedOperationException::class.java,
+                        runCatching { extension.source.getPopularManga(1) }.exceptionOrNull(),
+                    )
+                    assertEquals("Desktop WebView engine unavailable", error.message)
+                    assertEquals(0, requests.get())
+                } finally {
+                    (extension.classLoader as? AutoCloseable)?.close()
+                }
+            } finally {
+                context.closeAndJoin()
+                Injekt = previous
+            }
+        }
+
+    private fun checkPairedArtifacts(
+        slug: String,
+        directory: File,
+        expectedSourceId: Long? = null,
+    ) = runBlocking<Unit> {
         Sb07RealExtensionFixture.isolatePreferences()
         assertEquals("mihon.desktop.platform.IsolatedDesktopPreferences", Preferences.userRoot().javaClass.name)
         listOf("apk", "jar").forEach { kind ->
