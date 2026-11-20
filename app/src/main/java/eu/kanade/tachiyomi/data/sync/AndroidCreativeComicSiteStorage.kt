@@ -43,11 +43,15 @@ internal object AndroidCreativeComicSiteStorage {
     private const val KEY_ARRAY = "['accessToken','refreshToken','userId','isTaskSign']"
     private val keys = listOf("accessToken", "refreshToken", "userId", "isTaskSign")
 
-    suspend fun clear(context: Context, isCurrent: () -> Boolean): Boolean {
+    suspend fun clear(
+        context: Context,
+        authorizeWrite: ((() -> Unit) -> Boolean)? = null,
+        isCurrent: () -> Boolean,
+    ): Boolean {
         if (!WebViewUtil.storageAccessible) return false
         return try {
             val cleared = withTimeoutOrNull(10_000) {
-                operate(context.applicationContext, isCurrent, delete = true) &&
+                operate(context.applicationContext, isCurrent, delete = true, authorizeWrite) &&
                     operate(context.applicationContext, isCurrent, delete = false)
             } ?: false
             currentCoroutineContext().ensureActive()
@@ -59,7 +63,12 @@ internal object AndroidCreativeComicSiteStorage {
         }
     }
 
-    private suspend fun operate(context: Context, current: () -> Boolean, delete: Boolean): Boolean =
+    private suspend fun operate(
+        context: Context,
+        current: () -> Boolean,
+        delete: Boolean,
+        authorizeWrite: ((() -> Unit) -> Boolean)? = null,
+    ): Boolean =
         withContext(Dispatchers.Main.immediate) {
             if (!current()) return@withContext false
             val owner = Document(context, current)
@@ -73,6 +82,7 @@ internal object AndroidCreativeComicSiteStorage {
                             val quoted = JSONObject.quote(key)
                             if (!owner.evaluate(
                                     "localStorage.removeItem($quoted); return localStorage.getItem($quoted) === null;",
+                                    authorizeWrite,
                                 )
                             ) {
                                 valid = false
@@ -254,24 +264,32 @@ internal object AndroidCreativeComicSiteStorage {
             }
         }
 
-        suspend fun evaluate(body: String): Boolean = suspendCancellableCoroutine { continuation ->
-            waiting.set(continuation)
-            continuation.invokeOnCancellation { active.set(false) }
-            if (!currentDocument()) {
-                complete(false)
-            } else {
-                val script = "(() => { const marker = document.getElementById('$MARKER_ID');" +
-                    "if (top !== self || location.origin !== 'https://www.creative-comic.tw' || " +
-                    "!marker || marker.content !== '$nonce') return false; $body })()"
-                view.evaluateJavascript(script) { result ->
-                    if (waiting.compareAndSet(continuation, null) && continuation.isActive) {
-                        val verified = currentDocument() && result == "true"
-                        if (!verified) fail("script verification")
-                        continuation.resume(verified)
+        suspend fun evaluate(body: String, authorizeWrite: ((() -> Unit) -> Boolean)? = null): Boolean =
+            suspendCancellableCoroutine { continuation ->
+                waiting.set(continuation)
+                continuation.invokeOnCancellation { active.set(false) }
+                if (!currentDocument()) {
+                    complete(false)
+                } else {
+                    val script = "(() => { const marker = document.getElementById('$MARKER_ID');" +
+                        "if (top !== self || location.origin !== 'https://www.creative-comic.tw' || " +
+                        "!marker || marker.content !== '$nonce') return false; $body })()"
+                    val submit: () -> Unit = {
+                        view.evaluateJavascript(script) { result ->
+                            if (waiting.compareAndSet(continuation, null) && continuation.isActive) {
+                                val verified = currentDocument() && result == "true"
+                                if (!verified) fail("script verification")
+                                continuation.resume(verified)
+                            }
+                        }
+                    }
+                    if (authorizeWrite == null) {
+                        submit()
+                    } else if (!authorizeWrite(submit)) {
+                        complete(false)
                     }
                 }
             }
-        }
 
         fun close(): Boolean {
             active.set(false)

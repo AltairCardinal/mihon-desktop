@@ -40,8 +40,6 @@ import eu.kanade.tachiyomi.data.sync.AndroidSyncScheduler
 import eu.kanade.tachiyomi.di.AppModule
 import eu.kanade.tachiyomi.di.PreferenceModule
 import eu.kanade.tachiyomi.extension.permission.InstalledAppsPermissionController
-import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
-import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
 import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
@@ -156,17 +154,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal.activations(Injekt.get()),
             beforeFirstReady = {
                 try {
-                    CreativeComicAndroidClient.initializeClearAdmission(Injekt.get()) {
-                        eu.kanade.tachiyomi.data.sync.AndroidCreativeComicSiteStorage.clear(this) {
-                            val phase = AndroidCookieSessions.status
-                            CreativeComicAndroidClient.clearAdmissionStatus ==
-                                CreativeComicAndroidClient.ClearAdmissionStatus.Reading &&
-                                (
-                                    phase == AndroidCookieSessionStatus.Initializing ||
-                                        phase == AndroidCookieSessionStatus.Applying
-                                    )
-                        }
-                    }
+                    eu.kanade.tachiyomi.data.sync.AndroidCreativeComicClear.recover(this, it)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {

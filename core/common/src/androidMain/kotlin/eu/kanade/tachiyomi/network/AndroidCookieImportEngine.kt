@@ -33,7 +33,7 @@ import kotlin.coroutines.resume
 internal class AndroidCookieImportEngine(
     private val journal: AndroidCookieJournal,
     private val activationJournal: AndroidCookieJournal?,
-    private var beforeFirstReady: (suspend () -> Unit)?,
+    private var beforeFirstReady: (suspend (AndroidCookieSessions.ColdStart) -> Unit)?,
 ) {
     private val gate = AndroidCookieSessions
     private val limits = CookieLimits(maxCookies = 16, maxCookieBytes = 1024, maxTotalBytes = 8192)
@@ -465,7 +465,14 @@ internal class AndroidCookieImportEngine(
 
     private suspend fun finishFirstRecovery(result: AndroidCookieImportResult): AndroidCookieImportResult {
         // A failed startup rollback leaves this action installed for the first successful retry.
-        beforeFirstReady?.invoke()
+        beforeFirstReady?.let { recoverBrowser ->
+            val owner = AndroidCookieSessions.ColdStart(::clearColdHostCookies)
+            try {
+                recoverBrowser(owner)
+            } finally {
+                owner.release()
+            }
+        }
         beforeFirstReady = null
         return gate.finish(result)
     }
@@ -536,6 +543,74 @@ internal class AndroidCookieImportEngine(
         CookieCoverage.Urls(keys.mapTo(linkedSetOf(), ::url)),
     )
 
+    /** Native WebView can attest URL coverage, not all paths or partition keys for a domain. */
+    private suspend fun clearColdHostCookies(
+        page: HttpUrl,
+        isCurrent: () -> Boolean,
+        authorizeWrite: (() -> Unit) -> Boolean,
+    ): Boolean {
+        if (!isCurrent() || page.scheme != "https" || page.port != 443 || page.query != null ||
+            page.fragment != null || page.username.isNotEmpty() || page.password.isNotEmpty() ||
+            !eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)
+        ) {
+            return false
+        }
+        val manager = CookieManager.getInstance()
+        val coverage = setOf(page.newBuilder().encodedPath("/").build(), page)
+        val before = readHostCookies(manager, page.host, coverage) ?: return false
+        if (SourceSessionMerge.validate(
+                CookieSnapshot(
+                    CookieScope("cold-browser-clear", setOf(page.host)),
+                    0,
+                    "cold-browser-clear",
+                    System.currentTimeMillis(),
+                    before,
+                    CookieCoverage.Urls(coverage),
+                ),
+                limits = limits,
+            ) != null ||
+            before.any { ';' in it.path || url(it.key).encodedPath != it.path }
+        ) {
+            return false
+        }
+        return withTimeoutOrNull(10_000) {
+            for (cookie in before) {
+                val deletion = buildString {
+                    append("${cookie.name}=; Path=${cookie.path}; Max-Age=0")
+                    if (cookie.secure) append("; Secure")
+                    if (cookie.httpOnly) append("; HttpOnly")
+                }
+                val accepted = setNativeCookie(manager, url(cookie.key), deletion) { submit ->
+                    isCurrent() && authorizeWrite(submit)
+                }
+                if (!accepted) return@withTimeoutOrNull false
+            }
+            if (!isCurrent()) return@withTimeoutOrNull false
+            manager.flush()
+            isCurrent() && readHostCookies(manager, page.host, coverage)?.isEmpty() == true && isCurrent()
+        } == true
+    }
+
+    private fun readHostCookies(
+        manager: CookieManager,
+        host: String,
+        coverage: Set<HttpUrl>,
+    ): List<SessionCookie>? {
+        val found = linkedMapOf<CookieKey, SessionCookie>()
+        for (target in coverage) {
+            val lines = CookieManagerCompat.getCookieInfo(manager, target.toString())
+            if (lines.size > CookieLimits().maxCookies) return null
+            for (line in lines) {
+                val cookie = AndroidNativeCookieInfo.parse(target, line) ?: return null
+                if (!cookie.hostOnly || cookie.canonicalDomain != host) continue
+                val previous = found.put(cookie.key, cookie)
+                if ((previous != null && previous != cookie) || found.size > limits.maxCookies) return null
+            }
+        }
+        return found.values.toList()
+    }
+
     private fun read(keys: Set<CookieKey>, backend: CookieManager? = null): List<SessionCookie>? {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return null
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return null
@@ -567,38 +642,44 @@ internal class AndroidCookieImportEngine(
         for (key in keys) {
             val cookie = desired[key]
             val line = if (cookie == null) "${key.name}=; Path=${key.path}; Max-Age=0" else serialize(cookie)
-            val accepted = withTimeout(10_000) {
-                withContext(Dispatchers.Main.immediate) {
-                    suspendCancellableCoroutine { continuation ->
-                        if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) {
-                            continuation.resume(false)
-                            return@suspendCancellableCoroutine
-                        }
-                        val submit: () -> Unit = {
-                            gate.nativeStart()
-                            try {
-                                manager.setCookie(url(key).toString(), line) {
-                                    gate.nativeEnd()
-                                    if (continuation.isActive) continuation.resume(it)
-                                }
-                            } catch (_: RuntimeException) {
-                                gate.nativeEnd()
-                                if (continuation.isActive) continuation.resume(false)
-                            }
-                        }
-                        if (authorizeNativeWrite == null) {
-                            submit()
-                        } else if (!authorizeNativeWrite(submit) && continuation.isActive) {
-                            continuation.resume(false)
-                        }
-                    }
-                }
-            }
-            if (!accepted) return false
+            if (!setNativeCookie(manager, url(key), line, authorizeNativeWrite)) return false
         }
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         manager.flush()
         return read(keys, manager)?.associateBy { it.key } == desired
+    }
+
+    private suspend fun setNativeCookie(
+        manager: CookieManager,
+        target: HttpUrl,
+        line: String,
+        authorizeNativeWrite: ((operation: () -> Unit) -> Boolean)?,
+    ): Boolean = withTimeout(10_000) {
+        withContext(Dispatchers.Main.immediate) {
+            suspendCancellableCoroutine { continuation ->
+                if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) {
+                    continuation.resume(false)
+                    return@suspendCancellableCoroutine
+                }
+                val submit: () -> Unit = {
+                    gate.nativeStart()
+                    try {
+                        manager.setCookie(target.toString(), line) {
+                            gate.nativeEnd()
+                            if (continuation.isActive) continuation.resume(it)
+                        }
+                    } catch (_: RuntimeException) {
+                        gate.nativeEnd()
+                        if (continuation.isActive) continuation.resume(false)
+                    }
+                }
+                if (authorizeNativeWrite == null) {
+                    submit()
+                } else if (!authorizeNativeWrite(submit) && continuation.isActive) {
+                    continuation.resume(false)
+                }
+            }
+        }
     }
 
     private fun serialize(cookie: SessionCookie): String = buildString {

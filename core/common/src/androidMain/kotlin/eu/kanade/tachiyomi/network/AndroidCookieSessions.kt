@@ -14,6 +14,7 @@ import okhttp3.HttpUrl
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 interface AndroidCookieJournal {
     fun read(): String?
@@ -94,7 +95,7 @@ object AndroidCookieSessions {
     fun initialize(
         journal: AndroidCookieJournal,
         activationJournal: AndroidCookieJournal?,
-        beforeFirstReady: suspend () -> Unit = {},
+        beforeFirstReady: suspend (ColdStart) -> Unit = {},
     ) {
         val owner = synchronized(lock) {
             check(engine == null) { "Cookie recovery owner is already initialized" }
@@ -103,6 +104,30 @@ object AndroidCookieSessions {
         }
         owner.initialize()
     }
+
+    class ColdStart internal constructor(
+        private val clear: suspend (HttpUrl, () -> Boolean, (() -> Unit) -> Boolean) -> Boolean,
+    ) {
+        private val active = AtomicBoolean(true)
+
+        fun ownsDefaultRoute(host: String): Boolean = active.get() && allowsDefaultHost(host)
+
+        suspend fun clearHostOnlyCookies(
+            page: HttpUrl,
+            isCurrent: () -> Boolean,
+            authorizeWrite: (() -> Unit) -> Boolean,
+        ): Boolean = clear(page, { ownsDefaultRoute(page.host) && isCurrent() }) { submit ->
+            ownsDefaultRoute(page.host) && authorizeWrite(submit)
+        }
+
+        internal fun release() {
+            active.set(false)
+        }
+    }
+
+    fun canScheduleDefaultBrowserClear(host: String): Boolean =
+        status == AndroidCookieSessionStatus.Ready && allowsDefaultHost(host) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)
 
     /** A newly constructed native view used by the cold startup owner must not have a named profile. */
     fun isDefaultNativeProfile(view: WebView): Boolean =

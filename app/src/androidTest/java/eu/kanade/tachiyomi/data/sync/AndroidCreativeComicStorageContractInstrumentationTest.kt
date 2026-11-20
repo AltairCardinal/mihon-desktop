@@ -7,9 +7,17 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,9 +26,11 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import cafe.adriel.voyager.navigator.Navigator
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
+import eu.kanade.presentation.util.Screen
 import eu.kanade.presentation.webview.WebViewScreenContent
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
@@ -35,6 +45,7 @@ import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.ui.webview.WebViewScreen
 import eu.kanade.tachiyomi.ui.webview.clearSourceBrowserCookies
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -242,7 +253,10 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         assertEquals(expected, CreativeComicAndroidClient.clearAdmissionStatus)
     }
 
-    private suspend fun exerciseSignedFixture(pendingClear: String?) {
+    internal suspend fun exerciseSignedFixture(
+        pendingClear: String?,
+        menu: (suspend (HttpSource, NetworkHelper) -> Boolean)? = null,
+    ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val network = Injekt.get<NetworkHelper>()
         withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
@@ -306,6 +320,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         fun installedExtension() = extensions.installedExtensionsFlow.value.singleOrNull { it.pkgName == PACKAGE }
         val alternateProfile = "ccc-storage-fixture-${UUID.randomUUID()}"
         var installedByTest = false
+        var preserveMenuInstallation = false
         suspend fun install(): HttpSource {
             Injekt.get<TrustExtension>().trust(PACKAGE, VERSION, SIGNER)
             installedByTest = ExtensionLoader.installPrivateExtensionFile(context, apk)
@@ -357,6 +372,11 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     seedToken(context, tokenB, alternateProfile)
                     evaluateStorage(context, ORIGIN, alternateProfile, hasValue("accessToken", tokenB))
                     val original = install()
+                    if (menu != null) {
+                        original.getPopularManga(1)
+                        preserveMenuInstallation = menu(original, network)
+                        return
+                    }
                     if (pendingClear != null) {
                         val failure = runCatching { original.getPopularManga(1) }.exceptionOrNull()
                         assertEquals("A durable clear must block CCC before its directory request", 0, requests.size)
@@ -471,7 +491,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     assertEquals(9, requests.size)
                     assertTrue(loopback.deniedRoutes.none { it.startsWith("socket:") || it == "dns:${api.host}" })
                 } finally {
-                    if (installedByTest) {
+                    if (installedByTest && !preserveMenuInstallation) {
                         val extension = installedExtension()
                         if (extension != null) {
                             extensions.uninstallExtension(extension)
@@ -479,7 +499,9 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                             ExtensionLoader.uninstallPrivateExtension(context, PACKAGE)
                         }
                     }
-                    if (trustWasSet) prefs.set(oldTrust) else prefs.delete()
+                    if (!preserveMenuInstallation) {
+                        if (trustWasSet) prefs.set(oldTrust) else prefs.delete()
+                    }
                     setWebProxy(context, null)
                 }
             }
@@ -519,7 +541,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         }
     }
 
-    private suspend fun seedCookie(url: String, cookie: Cookie) = withContext(Dispatchers.Main) {
+    internal suspend fun seedCookie(url: String, cookie: Cookie) = withContext(Dispatchers.Main) {
         val accepted = withTimeout(10_000) {
             suspendCancellableCoroutine { completion ->
                 CookieManager.getInstance().setCookie(url, cookie.toString()) {
@@ -542,7 +564,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
     private fun hasValue(key: String, value: String): String =
         "localStorage.getItem(${JSONObject.quote(key)}) === ${JSONObject.quote(value)}"
 
-    private suspend fun evaluateStorage(
+    internal suspend fun evaluateStorage(
         context: Context,
         origin: String,
         profile: String? = null,
@@ -589,7 +611,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         }
     }
 
-    private suspend fun setWebProxy(context: Context, port: Int?) = withTimeout(10_000) {
+    internal suspend fun setWebProxy(context: Context, port: Int?) = withTimeout(10_000) {
         check(WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE))
         suspendCancellableCoroutine { done ->
             val executor = ContextCompat.getMainExecutor(context)
@@ -637,6 +659,279 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         const val SITE_STORAGE_DONE = "site-storage-cleared:145dee6a-384b-4b0b-a8da-43d2243fa2c3"
         const val ORIGIN = "https://www.creative-comic.tw/"
         const val ADJACENT_ORIGIN = "https://www.creative-comic.tw:4443/"
+    }
+}
+
+class AndroidCreativeComicClearMenuInstrumentationTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun cccMenuRequiresConfirmationAndCancellationPreservesTheWholeLocalSession() = runBlocking<Unit> {
+        compose.waitUntil(10_000) { CreativeComicAndroidClient.clearAdmissionStatus == ClearAdmissionStatus.Ready }
+        val fixture = AndroidCreativeComicStorageContractInstrumentationTest()
+        fixture.exerciseSignedFixture(pendingClear = null) { source, network ->
+            val context = compose.activity
+            val site = "https://www.creative-comic.tw/".toHttpUrl()
+            val cookie = checkNotNull(Cookie.parse(site, "menu-cookie=synthetic; Max-Age=3600; Secure; Path=/"))
+            fixture.seedCookie(site.toString(), cookie)
+            fixture.seedCookie(
+                site.toString(),
+                checkNotNull(Cookie.parse(site, "menu-cookie=neighbor-path; Max-Age=3600; Secure; Path=/neighbor")),
+            )
+            fixture.seedCookie(
+                site.toString(),
+                checkNotNull(
+                    Cookie.parse(
+                        site,
+                        "menu-cookie=parent-domain; Domain=creative-comic.tw; " +
+                            "Max-Age=3600; Secure; Path=/",
+                    ),
+                ),
+            )
+            fixture.evaluateStorage(
+                context,
+                site.toString(),
+                expression = "(() => { for (const key of $KEYS) localStorage.setItem(key, 'menu-account');" +
+                    "localStorage.setItem('menu-neighbor','preserve'); return true; })()",
+            )
+            val sources = Injekt.get<SourceManager>()
+            val extensions = Injekt.get<ExtensionManager>()
+            val installed = extensions.installedExtensionsFlow.value.single {
+                it.sources.any { candidate ->
+                    candidate ===
+                        source
+                }
+            }
+            val originalLoad = installed.sourceSessionLoadId
+            val beforeCookie = network.cookieJar.loadForRequest(site)
+            assertTrue("Fixture must contain the root host-only Cookie", beforeCookie.any { it.value == "synthetic" })
+            assertTrue(
+                "Fixture must contain the parent-domain Cookie",
+                beforeCookie.any {
+                    it.value == "parent-domain"
+                },
+            )
+            assertTrue(
+                "The parent-domain Cookie must also apply to the API host",
+                network.cookieJar.loadForRequest("https://api.creative-comic.tw/".toHttpUrl())
+                    .any { it.value == "parent-domain" },
+            )
+            assertTrue(
+                "Fixture must contain the sibling-path Cookie",
+                network.cookieJar.loadForRequest(checkNotNull(site.resolve("/neighbor")))
+                    .any { it.value == "neighbor-path" },
+            )
+            withContext(Dispatchers.IO) { CookieManager.getInstance().flush() }
+            compose.setContent {
+                TachiyomiPreviewTheme {
+                    Navigator(listOf(MenuHome(), WebViewScreen(site.toString(), "CCC", source.id)))
+                }
+            }
+            try {
+                openClearMenu()
+                compose.onNode(isDialog()).assertIsDisplayed()
+                assertEquals(beforeCookie, network.cookieJar.loadForRequest(site))
+                fixture.evaluateStorage(
+                    context,
+                    site.toString(),
+                    expression = "$KEYS.every(key => localStorage.getItem(key) === 'menu-account')",
+                )
+                assertTrue(sources.get(source.id) === source)
+                compose.onNodeWithText(context.getString(MR.strings.action_cancel.resourceId)).performClick()
+                compose.onNode(isDialog()).assertDoesNotExist()
+                assertEquals(beforeCookie, network.cookieJar.loadForRequest(site))
+                fixture.evaluateStorage(
+                    context,
+                    site.toString(),
+                    expression = "$KEYS.every(key => localStorage.getItem(key) === 'menu-account')",
+                )
+                assertTrue(sources.get(source.id) === source)
+                assertEquals(null, Injekt.get<SyncSecureStore>().read(CLEAR_KEY))
+
+                openClearMenu()
+                compose.onNode(isDialog()).assertIsDisplayed()
+                compose.onNode(
+                    hasText(context.getString(MR.strings.sync_source_sessions_local_clear.resourceId)) and
+                        hasClickAction() and hasAnyAncestor(isDialog()),
+                ).performClick()
+                withTimeout(10_000) { while (Injekt.get<SyncSecureStore>().read(CLEAR_KEY) == null) delay(20) }
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(
+                        hasText(HOME) or
+                            hasText(context.getString(MR.strings.source_session_recovery_pending.resourceId)),
+                    )
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+                assertEquals(beforeCookie, network.cookieJar.loadForRequest(site))
+                fixture.evaluateStorage(
+                    context,
+                    site.toString(),
+                    expression = "$KEYS.every(key => localStorage.getItem(key) === 'menu-account')",
+                )
+                assertTrue(runCatching { source.getPopularManga(1) }.exceptionOrNull() is IOException)
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putInt("preparedPid", android.os.Process.myPid())
+                    .putString("preparedLoad", originalLoad).commit()
+                Log.i("CccStorageContract", "menu-clear-preparation-pid=${android.os.Process.myPid()}")
+                true
+            } finally {
+                compose.runOnUiThread { context.setContentView(android.widget.FrameLayout(context)) }
+            }
+        }
+    }
+
+    @Test
+    fun coldStartFinishesTheMenuClearWithoutDeletingTheNeighborPath() = runBlocking<Unit> {
+        val context = compose.activity
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        assertTrue(prefs.getInt("preparedPid", -1) != android.os.Process.myPid())
+        val fixture = AndroidCreativeComicStorageContractInstrumentationTest()
+        val network = Injekt.get<NetworkHelper>()
+        withTimeout(15_000) {
+            while (CreativeComicAndroidClient.clearAdmissionStatus in listOf(
+                    ClearAdmissionStatus.AwaitingRead,
+                    ClearAdmissionStatus.Reading,
+                ) || network.sessions.status != AndroidCookieSessionStatus.Ready
+            ) {
+                delay(20)
+            }
+        }
+        assertEquals(ClearAdmissionStatus.Ready, CreativeComicAndroidClient.clearAdmissionStatus)
+        assertEquals(null, Injekt.get<SyncSecureStore>().read(CLEAR_KEY))
+        val site = "https://www.creative-comic.tw/".toHttpUrl()
+        assertTrue(network.cookieJar.loadForRequest(site).none { it.name == "menu-cookie" && it.value == "synthetic" })
+        assertTrue(
+            network.cookieJar.loadForRequest(site).any { it.name == "menu-cookie" && it.value == "parent-domain" },
+        )
+        assertTrue(
+            network.cookieJar.loadForRequest("https://api.creative-comic.tw/".toHttpUrl())
+                .any { it.name == "menu-cookie" && it.value == "parent-domain" },
+        )
+        assertTrue(
+            network.cookieJar.loadForRequest(checkNotNull(site.resolve("/neighbor")))
+                .any { it.name == "menu-cookie" && it.value == "neighbor-path" },
+        )
+        MockWebServer().use { proxy ->
+            proxy.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse(code = 403)
+            }
+            proxy.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                fixture.setWebProxy(context, proxy.port)
+                fixture.evaluateStorage(
+                    context,
+                    site.toString(),
+                    expression = "$KEYS.every(key => localStorage.getItem(key) === null) && " +
+                        "localStorage.getItem('menu-neighbor') === 'preserve'",
+                )
+            } finally {
+                fixture.setWebProxy(context, null)
+            }
+        }
+        val manager = Injekt.get<ExtensionManager>()
+        withTimeout(15_000) {
+            while (manager.installedExtensionsFlow.value.none {
+                    it.pkgName ==
+                        "eu.kanade.tachiyomi.extension.zh.creativecomic"
+                }
+            ) {
+                delay(20)
+            }
+        }
+        val installed = manager.installedExtensionsFlow.value.single {
+            it.pkgName ==
+                "eu.kanade.tachiyomi.extension.zh.creativecomic"
+        }
+        assertTrue(installed.sourceSessionLoadId != prefs.getString("preparedLoad", null))
+        assertTrue(installed.sources.single().javaClass.name == "keiyoushi.source.Generated")
+        assertTrue(Injekt.get<SourceManager>().get(installed.sources.single().id) === installed.sources.single())
+        Log.i("CccStorageContract", "menu-clear-recovery-pid=${android.os.Process.myPid()}")
+    }
+
+    @Test
+    fun cccWebsiteOpenedWithoutSourceMetadataStillRequiresConfirmation() = runBlocking<Unit> {
+        val fixture = AndroidCreativeComicStorageContractInstrumentationTest()
+        val context = compose.activity
+        val network = Injekt.get<NetworkHelper>()
+        withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
+        val site = "https://www.creative-comic.tw/".toHttpUrl()
+        MockWebServer().use { proxy ->
+            proxy.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse(code = 403)
+            }
+            proxy.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                fixture.setWebProxy(context, proxy.port)
+                val cookie = checkNotNull(Cookie.parse(site, "unassociated=preserve; Path=/; Secure"))
+                fixture.seedCookie(site.toString(), cookie)
+                compose.setContent {
+                    TachiyomiPreviewTheme { Navigator(WebViewScreen(site.toString(), "CCC Website")) }
+                }
+                openClearMenu()
+                compose.onNode(isDialog()).assertIsDisplayed()
+                compose.onNodeWithText(context.getString(MR.strings.action_cancel.resourceId)).performClick()
+                assertTrue(
+                    network.cookieJar.loadForRequest(site).any {
+                        it.name == cookie.name &&
+                            it.value == cookie.value
+                    },
+                )
+                assertEquals(null, Injekt.get<SyncSecureStore>().read(CLEAR_KEY))
+            } finally {
+                fixture.setWebProxy(context, null)
+            }
+        }
+    }
+
+    @Test
+    fun ordinaryUrlKeepsTheExistingDirectCookieClearBehavior() = runBlocking<Unit> {
+        val fixture = AndroidCreativeComicStorageContractInstrumentationTest()
+        val context = compose.activity
+        val network = Injekt.get<NetworkHelper>()
+        withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
+        val site = "https://ordinary.example/".toHttpUrl()
+        MockWebServer().use { proxy ->
+            proxy.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse(code = 403)
+            }
+            proxy.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                fixture.setWebProxy(context, proxy.port)
+                fixture.seedCookie(
+                    site.toString(),
+                    checkNotNull(Cookie.parse(site, "ordinary=keep-before-clear; Path=/; Secure")),
+                )
+                compose.setContent {
+                    TachiyomiPreviewTheme { Navigator(WebViewScreen(site.toString(), "Ordinary")) }
+                }
+                openClearMenu()
+                compose.onNode(isDialog()).assertDoesNotExist()
+                withTimeout(10_000) { while (network.cookieJar.loadForRequest(site).isNotEmpty()) delay(20) }
+                assertEquals(null, Injekt.get<SyncSecureStore>().read(CLEAR_KEY))
+            } finally {
+                fixture.setWebProxy(context, null)
+            }
+        }
+    }
+
+    private fun openClearMenu() {
+        compose.onNodeWithContentDescription(
+            compose.activity.getString(MR.strings.action_menu_overflow_description.resourceId),
+        ).performClick()
+        compose.onNodeWithText(compose.activity.getString(MR.strings.pref_clear_cookies.resourceId)).performClick()
+    }
+
+    private class MenuHome : Screen() {
+        @Composable
+        override fun Content() = Text(HOME)
+    }
+
+    private companion object {
+        const val HOME = "CCC clear fixture home"
+        const val KEYS = "['accessToken','refreshToken','userId','isTaskSign']"
+        const val CLEAR_KEY = "source-session.android.ccc-clear.v1"
+        const val PREFS = "s3-ccc-menu-fixture"
     }
 }
 

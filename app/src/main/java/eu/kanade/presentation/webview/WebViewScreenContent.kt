@@ -18,9 +18,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
@@ -49,13 +53,16 @@ import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.WarningBanner
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.sync.AndroidCreativeComicClear
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.network.AndroidCookieChanges
 import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases
 import eu.kanade.tachiyomi.util.system.getHtml
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.i18n.MR
@@ -86,6 +93,11 @@ fun WebViewScreenContent(
     onUrlChange: (String) -> Unit = {},
     nativeWebViewFactory: (Context) -> WebView = { WebView(it) },
 ) {
+    var clearQueued by remember { mutableStateOf(false) }
+    if (clearQueued) {
+        WarningBanner(textRes = MR.strings.requires_app_restart)
+        return
+    }
     val profile = remember(url) {
         val target = url.toHttpUrlOrNull()
         if (CreativeComicAndroidClient.allowsBrowserUrl(
@@ -126,9 +138,12 @@ fun WebViewScreenContent(
     val navigator = currentWindow.navigator
 
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var currentUrl by remember { mutableStateOf(url) }
+    var confirmClearUrl by remember { mutableStateOf<String?>(null) }
+    var recordingClear by remember { mutableStateOf(false) }
     var showCloudflareHelp by remember { mutableStateOf(false) }
     var profileUnavailable by remember { mutableStateOf(false) }
 
@@ -246,6 +261,43 @@ fun WebViewScreenContent(
 
     BackHandler(windowStack.size > 1, popState)
 
+    confirmClearUrl?.let { confirmedUrl ->
+        AlertDialog(
+            onDismissRequest = { confirmClearUrl = null },
+            title = { Text(stringResource(MR.strings.source_session_ccc_clear_title)) },
+            text = { Text(stringResource(MR.strings.source_session_ccc_clear_body)) },
+            dismissButton = {
+                TextButton(onClick = { confirmClearUrl = null }) {
+                    Text(stringResource(MR.strings.action_cancel))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearUrl = null
+                    val page = confirmedUrl.toHttpUrlOrNull()
+                    if (page != null && currentUrl == confirmedUrl && !recordingClear) {
+                        recordingClear = true
+                        scope.launch(Dispatchers.Main.immediate) {
+                            try {
+                                if (AndroidCreativeComicClear.request(page)) {
+                                    clearQueued = true
+                                    context.toast(MR.strings.requires_app_restart, android.widget.Toast.LENGTH_LONG)
+                                    onNavigateUp()
+                                } else {
+                                    context.toast(MR.strings.cache_delete_error)
+                                }
+                            } finally {
+                                recordingClear = false
+                            }
+                        }
+                    }
+                }) {
+                    Text(stringResource(MR.strings.sync_source_sessions_local_clear))
+                }
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             Box {
@@ -292,7 +344,13 @@ fun WebViewScreenContent(
                                     ),
                                     AppBar.OverflowAction(
                                         title = stringResource(MR.strings.pref_clear_cookies),
-                                        onClick = { onClearCookies(currentUrl) },
+                                        onClick = {
+                                            if (CreativeComicAndroidClient.isSiteUrl(currentUrl.toHttpUrlOrNull())) {
+                                                if (!recordingClear) confirmClearUrl = currentUrl
+                                            } else {
+                                                onClearCookies(currentUrl)
+                                            }
+                                        },
                                     ),
                                 ).builder().apply {
                                     if (windowStack.size > 1) {

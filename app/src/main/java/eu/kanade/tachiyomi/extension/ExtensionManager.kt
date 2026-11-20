@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.extension.model.toAvailable
 import eu.kanade.tachiyomi.extension.permission.InstalledAppsPermissionController
 import eu.kanade.tachiyomi.extension.permission.InstalledAppsPermissionStatus
 import eu.kanade.tachiyomi.extension.util.AndroidInstallPaused
+import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.extension.util.ExtensionInstallReceiver
 import eu.kanade.tachiyomi.extension.util.ExtensionInstaller
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
@@ -45,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import mihon.domain.error.AppError
 import mihon.domain.extension.model.ExtensionArtifact
@@ -73,6 +75,7 @@ import mihon.domain.extensionrepo.model.ExtensionRepo
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.source.model.StubSource
+import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.source.service.toSourceAppError
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
@@ -206,6 +209,70 @@ class ExtensionManager internal constructor(
     }
 
     fun sourceSessionCatalogRevision(): String = sourceSessionCatalogGeneration.toString()
+
+    internal fun hasPinnedCreativeComic(): Boolean = currentPinnedCreativeComic() != null
+
+    private fun currentPinnedCreativeComic(): Extension.Installed? {
+        val installed = installedExtensionMapFlow.value[CreativeComicAndroidClient.PACKAGE] ?: return null
+        return installed.takeIf {
+            CreativeComicAndroidClient.matchesPinnedExtension(it) && sourceSessionTrust(it.sources.single()).trusted
+        }
+    }
+
+    internal suspend fun replaceCreativeComicAfterClear(
+        finish: suspend ((() -> Unit) -> Boolean) -> Unit,
+        mutate: suspend (isCurrent: () -> Boolean, authorizeWrite: (() -> Unit) -> Boolean) -> Boolean,
+    ) {
+        if (withTimeoutOrNull(8_000) { isInitialized.first { it } } != true) return
+        val pkgName = CreativeComicAndroidClient.PACKAGE
+        val lease = installArbiter.reserveSystemWindow(pkgName) ?: return
+        try {
+            val old = currentPinnedCreativeComic() ?: return
+            val token = synchronized(installationStateLock) { loadTokens[pkgName] } ?: return
+            fun isCurrent(): Boolean = synchronized(installationStateLock) {
+                installationEventsLive && loadTokens[pkgName] === token &&
+                    installedExtensionMapFlow.value[pkgName] === old && pkgName !in sourceSessionBlockedLoads
+            }
+            fun authorizeWrite(submit: () -> Unit): Boolean = synchronized(installationStateLock) {
+                if (!isCurrent()) return@synchronized false
+                submit()
+                true
+            }
+            if (!isCurrent() || !mutate(::isCurrent, ::authorizeWrite) || !isCurrent()) return
+            val replacement = (extensionLoader(context, pkgName) as? LoadResult.Success)?.extension ?: return
+            if (!CreativeComicAndroidClient.matchesPinnedExtension(replacement) ||
+                replacement.sourceSessionLoadId == old.sourceSessionLoadId ||
+                replacement.sources.single() === old.sources.single() || !isCurrent()
+            ) {
+                return
+            }
+            acceptInstallationEvent(InstallationEvent.Reloaded(replacement.withUpdateCheck()), token)
+            val installed = currentPinnedCreativeComic() ?: return
+            val source = installed.sources.single()
+            if (source !== replacement.sources.single()) return
+            val publishedToken = synchronized(installationStateLock) { loadTokens[pkgName] } ?: return
+            val sourceManager = Injekt.get<SourceManager>()
+            val published = withTimeoutOrNull(5_000) {
+                sourceManager.querySources.first { entries -> entries.any { it === source } }
+            }
+            if (published == null || currentPinnedCreativeComic() !== installed) return
+            finish { release ->
+                synchronized(installationStateLock) {
+                    if (!installationEventsLive || loadTokens[pkgName] !== publishedToken ||
+                        installedExtensionMapFlow.value[pkgName] !== installed ||
+                        pkgName in sourceSessionBlockedLoads ||
+                        sourceManager.get(source.id) !== source
+                    ) {
+                        return@synchronized false
+                    }
+                    release()
+                    true
+                }
+            }
+        } finally {
+            installArbiter.releaseSystemWindow(lease)
+        }
+    }
 
     /** Bind disclosure to the trusted load that created this exact Source, including broadcast gaps. */
     fun sourceSessionTrust(
