@@ -81,6 +81,8 @@ flowchart TD
 
 检查网络策略拒绝时，分别统计目标监听器接受的 TCP 连接、TLS 起始和 HTTP 请求。只等待页面失败或过滤常规资源请求，会漏掉 WebKit 发出的连接。验证页面预连接时，让独立控制地址提供预连接页面，避免把控制页面自己的请求计入目标。
 
+在已验证的 macOS 14.8.4 上，给优先的 CONNECT 配置增加 `ProxyConfiguration.matchDomains` 并禁用失败回退，回环 IP 与 `localhost` 的 HTTPS 仍直接向源站发出 TLS 起始。夹具域名的 HTTPS 走代理。验收 CONNECT 配置时应包含回环 IP 和 `localhost` 两组对照，域匹配本身不足以证明出口受控。
+
 该场景现用回环 CONNECT 和独立生成的 `.local` 测试 CA。对照中，同一 JVM 与原生桥接能够完成公开 CA 的 HTTPS 导航，但 `.test` 测试域通过逐次证书校验后仍被系统层拒绝，网络进程返回 `NSURLErrorDomain -1200`。`.local` 对照完成了登录和 Cookie 校验请求。测试动态库只信任固定夹具域的临时 CA，代理只转接本轮回环端口。应用资源构建不包含测试信任入口，验收过程无需写入钥匙串或修改 ATS 配置。[Apple ATS 与本机域名说明](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CocoaKeys.html)
 
 验收基础设施发生变化时，可复制已核对的既有正式包并使用全新 profile 验证启动/原生/关停链；报告必须写清使用的旧候选版本，不冒充本轮产品构建。构建空间预算只适用于实际构建，不是执行已有候选的硬门槛。不要因既有包可验证流程而跳过功能任务要求的当前候选构建。
@@ -298,6 +300,7 @@ HTTP 202 只表示接受关停请求。外部等待达到期限后，先检查�
 | 2026-11-20；同一 Mac；`0.11.24.10.5f070be` | 正常预览通过 LaunchServices 运行。代理转发受管目录并返回 401，随后控制请求确认登录 URL 被代理拒绝为 503。实际网页仍到达回环源站，聚焦后可见表单，代理无本次网页请求。 | 单一回环 HTTP 夹具确认实际包内的出口差异。未提交表单，取消后目录无重试，两轮均正常精确关停。见[实施记录](../roadmap/2026-11-19-source-session-followup.md)。 |
 | 2026-11-20；同一 Mac；`0.11.24.10.5f070be` 隔离探针副本 | 三次经 LaunchServices 运行，代理拒绝时回环 IP 的 HTTP 和 HTTPS 分别直达源站，独立夹具域名的 HTTPS 走 CONNECT 且源站零连接。 | HTTPS 回环监听器只看到 TLS 起始，未建立受信会话。三次宿主均关闭。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
 | 2026-11-20；macOS 14.8.4 x86_64；独立 WebKit 探针 | 内容规则与导航取消挡住部分页面请求，但回环 HTTPS 首航及页面预连接仍有 TLS 到达监听器。补测按连接、TLS 和 HTTP 分开计数。 | 独立回环夹具使用默认原生路由，验证页面层限制的边界。所有实例退出。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
+| 2026-11-20，macOS 14.8.4 x86_64，独立 WebKit 探针 | 显式匹配回环 IP 与 `localhost` 后，代理拒绝时两者的 HTTPS 首航仍向源站发出 TLS 起始。夹具域名的 HTTPS 仅到达代理。 | 8 组仅验证首航，未建立受信 TLS。所有探针退出。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
 
 上述同步专项详细记录见[同步密码安全 roadmap](../roadmap/2026-09-28-sync-password-safety-roadmap.md)。历史临时目录、PID、动态端口和候选不是后续任务的默认配置。
 
