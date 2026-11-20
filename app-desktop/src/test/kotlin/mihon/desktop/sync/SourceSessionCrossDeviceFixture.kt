@@ -12,6 +12,7 @@ import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Shared by the two real runtime peers through loopback forwarding on an isolated emulator. */
 internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoCloseable {
@@ -26,6 +27,9 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
     val androidReadyForWarmRevoke = AtomicBoolean()
     val windowsRevokePublished = AtomicBoolean()
     val verifiedBrowserAccounts = ConcurrentLinkedQueue<String>()
+    val protectedUnauthorizedResponses = AtomicInteger()
+    val protectedAuthorizedResponses = AtomicInteger()
+    val browserConfirmedRequests = AtomicInteger()
 
     init {
         val gitDispatch = git.server.dispatcher
@@ -63,7 +67,17 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
                 "/login/bob" -> session("bob")
                 "/browser/login/alice" -> browserSession("alice")
                 "/browser/login/bob" -> browserSession("bob")
+                "/browser/form" -> MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "text/html; charset=utf-8")
+                    .body(
+                        "<!doctype html><title>Fixture sign-in</title>" +
+                            "<form action='/browser/login/alice' method='get'>" +
+                            "<button type='submit'>Sign in as Alice</button></form>",
+                    )
+                    .build()
                 "/browser/confirmed" -> {
+                    browserConfirmedRequests.incrementAndGet()
                     cookieValues(request, "sid").singleOrNull()?.removePrefix("session-")
                         ?.takeIf { it in setOf("alice", "bob") }?.let(verifiedBrowserAccounts::add)
                     MockResponse(code = 204)
@@ -77,9 +91,18 @@ internal class SourceSessionCrossDeviceFixture(signedExtension: File) : AutoClos
                     val auth = cookieValues(request, "sid").singleOrNull()
                     val theme = cookieValues(request, "theme").singleOrNull().orEmpty()
                     when (auth) {
-                        "session-alice", "session-alice-refresh" -> MockResponse(code = 200, body = "alice|$theme")
-                        "session-bob" -> MockResponse(code = 200, body = "bob|$theme")
-                        else -> MockResponse(code = 401, body = "signed-out|$theme")
+                        "session-alice", "session-alice-refresh" -> {
+                            protectedAuthorizedResponses.incrementAndGet()
+                            MockResponse(code = 200, body = "alice|$theme")
+                        }
+                        "session-bob" -> {
+                            protectedAuthorizedResponses.incrementAndGet()
+                            MockResponse(code = 200, body = "bob|$theme")
+                        }
+                        else -> {
+                            protectedUnauthorizedResponses.incrementAndGet()
+                            MockResponse(code = 401, body = "signed-out|$theme")
+                        }
                     }
                 }
                 "/local/check" -> MockResponse(
