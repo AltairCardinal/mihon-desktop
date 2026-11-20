@@ -282,6 +282,8 @@ WKWebView + WKWebsiteDataStore/WKHTTPCookieStore，AppKit 主线程操作，复�
 
 代理拒绝的配对探针确认，回环 IP 的 HTTPS 也会直接发起 TLS 握手。改用夹具域名的 HTTPS 时，探针走 CONNECT，代理拒绝后源站零连接。后续验证须按实际出口断言回环目标的首航、重定向和子资源均受策略约束，不能以 HTTPS scheme 代替出口判定。
 
+同机的独立 WebKit 对照还发现，`WKContentRuleList` 能屏蔽已测的 HTTP 请求，但 HTTPS 首航和页面预连接仍能发出 TLS 起始，叠加导航 delegate 取消也不能阻止。代理出口治理须以实际 TCP/TLS 连接为验收边界，内容规则与导航取消只能作为页面层防护。 [Apple WebKit 内容规则](https://developer.apple.com/documentation/webkit/wkcontentruleliststore?language=objc)
+
 macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
 
 - 命名存储能隔离直连与 HTTP CONNECT。网页设置的同名 Cookie 保留 host-only、域、路径、Secure、HttpOnly 与 Strict/Lax，实际请求在子域仅发送匹配的域 Cookie。通过 Foundation 按原响应形状构造的替换 Cookie 写入 WebKit 后，原域的受保护请求使用新值。分别设置带 `Partitioned; SameSite=None`、只带 `SameSite=None` 及省略 SameSite 的三个 Secure Cookie，三者在后续同站请求中均被发送，枚举的 `sameSitePolicy` 均为 nil，`properties` 也都没有分区或 SameSite 字段。要归还这类材料，需要枚举以外的来源证据。
