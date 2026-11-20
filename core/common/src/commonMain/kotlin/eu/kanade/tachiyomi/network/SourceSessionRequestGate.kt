@@ -141,4 +141,10 @@ class SourceSessionRequestGate(private val isRecoveryPending: () -> Boolean = { 
         closed = false
         true
     }
+
+    /** The serialized owner may abandon a drain only while every persisted and runtime material is unchanged. */
+    fun resumeUnchanged(): Boolean = lock.withLock {
+        closed = false
+        true
+    }
 }

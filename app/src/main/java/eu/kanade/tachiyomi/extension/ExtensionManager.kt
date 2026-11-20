@@ -231,6 +231,55 @@ class ExtensionManager internal constructor(
         }
     }
 
+    /** Load and validate the replacement before the single durable return decision. */
+    internal suspend fun replaceCreativeComicAfterReturn(
+        original: eu.kanade.tachiyomi.source.Source,
+        returnedToken: String,
+        canCommit: () -> Boolean,
+        persist: suspend () -> Boolean,
+    ): Boolean {
+        if (withTimeoutOrNull(8_000) { isInitialized.first { it } } != true) return false
+        val pkgName = CreativeComicAndroidClient.PACKAGE
+        val lease = installArbiter.reserveSystemWindow(pkgName) ?: return false
+        try {
+            val old = currentPinnedCreativeComic() ?: return false
+            if (old.sources.single() !== original) return false
+            val token = synchronized(installationStateLock) { loadTokens[pkgName] } ?: return false
+            val replacement = (extensionLoader(context, pkgName) as? LoadResult.Success)?.extension ?: return false
+            if (!CreativeComicAndroidClient.matchesPinnedExtension(replacement) ||
+                replacement.sourceSessionLoadId == old.sourceSessionLoadId ||
+                replacement.sources.single() === original
+            ) {
+                return false
+            }
+            CreativeComicAndroidClient.bindReturnedToken(replacement.sources.single(), returnedToken)
+            val ready = replacement.withUpdateCheck()
+            // Cancellation and installation replacement can win until this finite local CAS is claimed.
+            // A successful CAS is durable even if a later inventory refresh or UI notification fails.
+            return synchronized(installationStateLock) {
+                if (!installationEventsLive || loadTokens[pkgName] !== token ||
+                    installedExtensionMapFlow.value[pkgName] !== old || pkgName in sourceSessionBlockedLoads ||
+                    !canCommit()
+                ) {
+                    return@synchronized false
+                }
+                if (!kotlinx.coroutines.runBlocking { persist() }) return@synchronized false
+                invalidateLoadToken(pkgName)
+                installedExtensionMapFlow.update { it + (pkgName to ready) }
+                sourceSessionBlockedLoads.remove(pkgName)
+                sourceSessionCatalogGeneration++
+                true
+            }.also { committed ->
+                if (committed) {
+                    runCatching { requestInventoryRefresh() }
+                    runCatching { updatePendingUpdatesCount() }
+                }
+            }
+        } finally {
+            installArbiter.releaseSystemWindow(lease)
+        }
+    }
+
     internal suspend fun replaceCreativeComicAfterClear(
         finish: suspend ((() -> Unit) -> Boolean) -> Unit,
         mutate: suspend (isCurrent: () -> Boolean, authorizeWrite: (() -> Unit) -> Boolean) -> Boolean,

@@ -93,6 +93,15 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
 
 class AndroidCreativeComicStorageContractInstrumentationTest {
+    internal data class AccountFixture(
+        val tokenA: String,
+        val tokenB: String,
+        val requests: List<RecordedRequest>,
+        val accountRequests: List<RecordedRequest>,
+    )
+    internal lateinit var accountFixture: AccountFixture
+        private set
+
     @Test
     fun pinnedCccReadsNativeWebStorageAndCachesTokenPerSourceInstance() = runBlocking<Unit> {
         awaitClearAdmission(ClearAdmissionStatus.Ready)
@@ -324,6 +333,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         val drainRequests = CopyOnWriteArrayList<RecordedRequest>()
         val tokenA = token("alpha", 7200)
         val tokenB = token("beta", 7200)
+        accountFixture = AccountFixture(tokenA, tokenB, requests, accountRequests)
         val encodedKeys = mapOf(
             tokenA to encryptedPageKey(tokenA, "alpha-key"),
             tokenB to encryptedPageKey(tokenB, "beta-key"),
@@ -710,6 +720,26 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
 class AndroidCreativeComicClearMenuInstrumentationTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun pinnedCccWebsiteEntryExplainsItsReturnBoundary() = runBlocking<Unit> {
+        compose.waitUntil(10_000) { CreativeComicAndroidClient.clearAdmissionStatus == ClearAdmissionStatus.Ready }
+        AndroidCreativeComicStorageContractInstrumentationTest().exerciseSignedFixture(null) { source, _ ->
+            compose.setContent {
+                TachiyomiPreviewTheme {
+                    Navigator(WebViewScreen("https://www.creative-comic.tw/", "CCC", source.id))
+                }
+            }
+            try {
+                compose.onNodeWithText(
+                    compose.activity.getString(MR.strings.desktop_source_browser_return.resourceId),
+                ).assertIsDisplayed()
+            } finally {
+                compose.runOnIdle { compose.activity.setContentView(android.widget.FrameLayout(compose.activity)) }
+            }
+            false
+        }
+    }
 
     @Test
     fun cccMenuRequiresConfirmationAndCancellationPreservesTheWholeLocalSession() = runBlocking<Unit> {

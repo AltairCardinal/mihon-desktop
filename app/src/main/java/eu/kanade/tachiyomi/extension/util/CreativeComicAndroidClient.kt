@@ -163,7 +163,7 @@ internal object CreativeComicAndroidClient {
     private const val SIGNER = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2"
     private const val APK_SIZE = 65_455
     private const val APK_SHA256 = "5e37b7e20b846e561de47dc9e0aaefd49949b3a4aefb9e84d4d589e88ced636e"
-    private const val SOURCE_ID = 8_346_821_279_138_091_413L
+    internal const val SOURCE_ID = 8_346_821_279_138_091_413L
 
     internal fun matchesPinnedExtension(extension: Extension.Installed): Boolean =
         extension.pkgName == PACKAGE && extension.versionCode == VERSION &&
@@ -217,5 +217,22 @@ internal object CreativeComicAndroidClient {
         }
         field.set(source, guarded)
         check(field.get(source) === guarded) { "Pinned CCC client binding failed" }
+        val (managed, token) = eu.kanade.tachiyomi.data.sync.AndroidCreativeComicReturnStorage.read()
+        if (managed) bindReturnedToken(source, token)
+    }
+
+    /** The fixed DEX caches the native token in f/g before its existing expiry and image-key algorithms. */
+    internal fun bindReturnedToken(source: Source, token: String?) {
+        check(source.javaClass.name == "keiyoushi.source.Generated" && source.id == SOURCE_ID)
+        val value = source.javaClass.getDeclaredField("f")
+        val initialized = source.javaClass.getDeclaredField("g")
+        check(value.type == String::class.java && initialized.type == Boolean::class.javaPrimitiveType)
+        check(
+            Modifier.isPublic(value.modifiers) && !Modifier.isFinal(value.modifiers) &&
+                Modifier.isPublic(initialized.modifiers) && !Modifier.isFinal(initialized.modifiers),
+        )
+        value.set(source, token)
+        initialized.setBoolean(source, true)
+        check(value.get(source) == token && initialized.getBoolean(source))
     }
 }

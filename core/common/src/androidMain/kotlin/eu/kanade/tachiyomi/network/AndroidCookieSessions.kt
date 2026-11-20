@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebView
+import androidx.webkit.CookieManagerCompat
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
@@ -150,6 +151,13 @@ object AndroidCookieSessions {
 
     /** This profile is never registered as the active Cookie route. */
     class IsolatedProfile internal constructor(private val profile: Profile) {
+        /** Empty metadata at every declared request URL is the only token-only candidate we accept. */
+        fun hasNoCookies(urls: Set<HttpUrl>): Boolean = runCatching {
+            status == AndroidCookieSessionStatus.Ready && urls.isNotEmpty() && urls.size <= 16 &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO) &&
+                urls.all { CookieManagerCompat.getCookieInfo(profile.cookieManager, it.toString()).isEmpty() }
+        }.getOrDefault(false)
+
         fun bind(view: WebView): Boolean = runCatching {
             if (status != AndroidCookieSessionStatus.Ready ||
                 profile.name !in isolatedProfileStore()?.allProfileNames.orEmpty()

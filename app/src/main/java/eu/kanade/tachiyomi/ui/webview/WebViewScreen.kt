@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.ui.webview
 
+import android.content.Context
+import android.webkit.WebView
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import cafe.adriel.voyager.core.model.rememberScreenModel
@@ -21,6 +23,11 @@ class WebViewScreen(
 
     @Composable
     override fun Content() {
+        Content { WebView(it) }
+    }
+
+    @Composable
+    internal fun Content(nativeWebViewFactory: (Context) -> WebView) {
         val navigator = LocalNavigator.currentOrThrow
         val context = LocalContext.current
         val screenModel = rememberScreenModel { WebViewScreenModel(sourceId) }
@@ -29,11 +36,13 @@ class WebViewScreen(
             onNavigateUp = { navigator.pop() },
             initialTitle = initialTitle,
             url = url,
+            sourceId = sourceId,
             headers = screenModel.headers,
             onUrlChange = { assistUrl = it },
             onShare = { screenModel.shareWebpage(context, it) },
             onOpenInBrowser = { screenModel.openInBrowser(context, it) },
             onClearCookies = { screenModel.clearCookies(context, it) },
+            nativeWebViewFactory = nativeWebViewFactory,
         )
     }
 }

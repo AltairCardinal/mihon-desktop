@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.data.sync
 
 import android.content.Context
 import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.WebView
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
@@ -17,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import mihon.domain.sync.security.SyncSecureStore
+import okhttp3.HttpUrl
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.util.IdentityHashMap
@@ -118,18 +120,63 @@ internal object AndroidCreativeComicCandidate {
         private val publication: () -> Boolean,
     ) {
         @Volatile private var closed = false
-        private val browsers = IdentityHashMap<WebView, Unit>()
+        private val browsers = IdentityHashMap<WebView, MutableList<() -> Unit>>()
+
+        @Volatile var frozen = false
+            private set
+        var frozenUserAgent: String? = null
+            private set
         private var reading = false
         private var readerToRelease: WebView? = null
 
-        private fun isCurrent(): Boolean = !closed && active.get() === this && allowsCandidateAccess() && publication()
+        fun isCurrent(): Boolean = !closed && active.get() === this && allowsCandidateAccess() && publication()
 
         /** Takes ownership only after a new, untouched view is successfully bound. */
         fun bindBrowser(view: WebView): Boolean {
             checkMain()
-            if (!isCurrent() || !profile.bind(view)) return false
-            browsers[view] = Unit
+            if (frozen || !isCurrent() || !profile.bind(view)) return false
+            browsers[view] = mutableListOf()
             return true
+        }
+
+        /** Exact declared request URLs only. Unknown native metadata is never interpreted as an empty group. */
+        fun hasNoCookies(urls: Set<HttpUrl>): Boolean = isCurrent() && profile.hasNoCookies(urls) && isCurrent()
+
+        fun releaseBrowser(view: WebView, onReleased: () -> Unit = {}) {
+            checkMain()
+            val callbacks = browsers[view]
+            if (callbacks == null) {
+                onReleased()
+                return
+            }
+            callbacks += onReleased
+            val released = AndroidCookieWebViewReleases.release(view) { browserReleased(view) }
+            if (released) browserReleased(view)
+        }
+
+        fun observeBrowserRelease(view: WebView, onReleased: () -> Unit) {
+            checkMain()
+            browsers[view]?.add(onReleased)
+        }
+
+        /** Stop all untrusted documents before the offline reader and account proof are admitted. */
+        fun freeze(): Boolean {
+            checkMain()
+            if (!isCurrent()) return false
+            if (!frozen) {
+                val agents = browsers.keys.map { it.settings.userAgentString }.distinct()
+                if (agents.size != 1 || agents.single().isNullOrBlank()) return false
+                frozenUserAgent = agents.single()
+            }
+            frozen = true
+            browsers.keys.toList().forEach { view ->
+                runCatching { view.stopLoading() }
+                runCatching { view.settings.javaScriptEnabled = false }
+                runCatching { view.settings.blockNetworkLoads = true }
+                (view.parent as? ViewGroup)?.removeView(view)
+                releaseBrowser(view)
+            }
+            return browsers.isEmpty() && isCurrent()
         }
 
         suspend fun captureAccessToken(context: Context): AndroidCreativeComicSiteStorage.ReadResult =
@@ -159,10 +206,7 @@ internal object AndroidCreativeComicCandidate {
             checkMain()
             if (!closed) {
                 closed = true
-                browsers.keys.toList().forEach { view ->
-                    val released = AndroidCookieWebViewReleases.release(view) { browserReleased(view) }
-                    if (released) browserReleased(view)
-                }
+                browsers.keys.toList().forEach { releaseBrowser(it) }
             }
             releaseIfClosed()
             return active.get() !== this
@@ -181,7 +225,7 @@ internal object AndroidCreativeComicCandidate {
         }
 
         private fun browserReleased(view: WebView) {
-            browsers.remove(view)
+            browsers.remove(view)?.forEach { it() }
             releaseIfClosed()
         }
 
