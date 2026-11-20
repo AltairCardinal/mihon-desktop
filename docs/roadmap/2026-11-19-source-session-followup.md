@@ -154,7 +154,9 @@ M 包内 HTTP 路由对照（2026-11-20）：从同一预览的隔离副本经 L
 
 M 同仓 HTTP 交换（2026-11-20）：`b3-mac-cold-cross-2` 用干净快照 `daad637645` 在 macOS 14.8.4 x86_64 运行原 B3 Desktop 定向测试。Windows 上的 API 36 隔离模拟器经仅绑定回环的 SSH 转发访问同一加密 Git 夹具和已签名图源。Mac 一项及 Android 五个阶段通过。Android 冷恢复 Mac 会话，停用授权时保留本机变更且不发布，重新授权后向同一仓发布；Mac 保留本机会话直到明确选择冲突，再发布撤销，Android 冷恢复后受保护请求返回 401。已核对两份 APK 实际安装摘要、签名、模拟器退出、专用 ADB 和转发端口关闭。证据见 `.gradle-coordinator/b3-e2e-mac-cold-cross-2/`。该组从 Mac 受管 HTTP 登录发起，预览内网页登录归还至同仓的完整路径仍待验。
 
-M 预览图源入口（2026-11-20）：含 macOS 清除修复的干净快照 `daad637645` 生成预览 `0.11.24.10.daad637`（ID `20261120T040518Z-9234`）。使用统一验收入口的 LaunchServices、身份和会话保护，Test Mode 只准备回环夹具并定位浏览页。实际鼠标进入图源、点登录、点“网页内容”、在已聚焦的 WKWebView 表单提交并点“返回应用”。结果为一次目录 401、一次网页登录和一次恢复的目录 200，原目录显示一部作品，浏览器与 HTTP 的 UA 均匹配。受管目录请求经夹具 HTTP 代理，网页走回环；代理等价另验。应用、包装器、电源辅助进程及测试端口均退出。证据见 `.gradle-coordinator/mac-source-wk-probe/source-entry-web-ax.json`、同名 `.controls.json` 和预览清单。详情入口、失效请求、预览内清除重开及网页登录后同仓发布仍待验。
+M 预览图源入口（2026-11-20）：含 macOS 清除修复的干净快照 `daad637645` 生成预览 `0.11.24.10.daad637`（ID `20261120T040518Z-9234`）。使用统一验收入口的 LaunchServices、身份和会话保护，Test Mode 只准备回环夹具并定位浏览页。实际鼠标进入图源、点登录、点“网页内容”、在已聚焦的 WKWebView 表单提交并点“返回应用”。结果为一次目录 401、一次网页登录和一次恢复的目录 200，原目录显示一部作品，浏览器与 HTTP 的 UA 均匹配。受管目录请求经夹具 HTTP 代理，网页走回环；代理等价另验。应用、包装器、电源辅助进程及测试端口均退出。证据见 `.gradle-coordinator/mac-source-wk-probe/source-entry-web-ax.json`、同名 `.controls.json` 和预览清单。
+
+M 预览取消与清除（2026-11-20）：同一预览用新配置执行 `source-entry-lifecycle-verified`。原生提交表单后取消，目录无重试且原请求身份保持。再次登录归还触发一次成功重试。普通网页归还和确认清除均无额外目录请求。确认后宿主关闭，重开的网页收到请求，再从浏览页进入该源时新目录请求返回 401，恢复操作为 `OPEN_LOGIN`。浏览器及受管 HTTP 的 UA 均匹配，应用与辅助进程正常退出。最终目录计数为两次 401、一次 200。原始报告和控件观测见 `.gradle-coordinator/mac-source-wk-probe/source-entry-lifecycle-verified.json` 与同名 `.controls.json`。详情入口、失效请求及网页登录后同仓发布仍待验。
 
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
@@ -253,6 +255,6 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
 | Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。真实站点账号和实体设备路径待验。 |
-| macOS 14.8.4 x86_64 | 回环 HTTPS 定向测试覆盖经 CONNECT 登录、取消和清除重开。预览包内已从实际图源页用原生鼠标完成回环 HTTP 登录归还，原目录从 401 恢复到 200。受管 HTTP 与 Android 同仓双向交换、冲突和撤销通过。 | 当前入口只接受显式 HTTP CONNECT 配置。真实站点、详情入口、预览内清除重开、失效请求和网页归还后同仓发布待验。 |
+| macOS 14.8.4 x86_64 | 回环 HTTPS 定向测试覆盖经 CONNECT 登录、取消和清除重开。预览包内实际图源页通过回环 HTTP 登录归还、取消、普通返回、清除重开及清除后的受管 HTTP 401。受管 HTTP 与 Android 同仓双向交换、冲突和撤销通过。 | 当前入口只接受显式 HTTP CONNECT 配置。真实站点、详情入口、失效请求和网页归还后同仓发布待验。 |
 
 原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 的替代退役方案已更新专项预算，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。
