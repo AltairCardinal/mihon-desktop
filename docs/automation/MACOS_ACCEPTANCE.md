@@ -93,6 +93,8 @@ flowchart TD
 
 该场景现用回环 CONNECT 和独立生成的 `.local` 测试 CA。对照中，同一 JVM 与原生桥接能够完成公开 CA 的 HTTPS 导航，但 `.test` 测试域通过逐次证书校验后仍被系统层拒绝，网络进程返回 `NSURLErrorDomain -1200`。`.local` 对照完成了登录和 Cookie 校验请求。测试动态库只信任固定夹具域的临时 CA，代理只转接本轮回环端口。应用资源构建不包含测试信任入口，验收过程无需写入钥匙串或修改 ATS 配置。[Apple ATS 与本机域名说明](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CocoaKeys.html)
 
+2026-11-20 的命名 HTTPS 包内验收用干净预览核对启动、回环场景和实际系统配置，再在同一提交的夹具专用包加入临时 CA 接线，清单保留源码差异摘要。转发器须允许夹具入口的有、无尾斜杠两种路径。若两客户端都完成 CONNECT 和 TLS 而夹具零 HTTP，先核对转发接收和路径过滤。证明拒绝代理未绕过时，比较拒绝前后的源站 TCP 计数。明确记录新签发的 `Secure` Cookie 与普通夹具 Cookie，前者的失败可发生在归还阶段，连接与网页登录都可成功。[本轮证据](../roadmap/2026-11-20-source-session-delivery.md#mac-夹具验收记录--2026-11-20)
+
 验收基础设施发生变化时，可复制已核对的既有正式包并使用全新 profile 验证启动/原生/关停链；报告必须写清使用的旧候选版本，不冒充本轮产品构建。构建空间预算只适用于实际构建，不是执行已有候选的硬门槛。不要因既有包可验证流程而跳过功能任务要求的当前候选构建。
 
 `mac_acceptance_session.py` 是预检与原生执行共用的会话判断入口。新原生脚本不得复制 `CGSSessionScreenIsLocked` 单字段判断。分支缺失上述脚本时先核对并定向整合本流程提交，不重新发明临时启动/解锁逻辑。2026-10-03 的 `92f1617fd3` 与 2026-10-05 的 `2eba179e1c` 已有息屏误判及短暂亮屏恢复证据；它们曾停留在其他分支，本轮保留来源并将可执行保护与规则一起提交，避免只传播文字经验。
