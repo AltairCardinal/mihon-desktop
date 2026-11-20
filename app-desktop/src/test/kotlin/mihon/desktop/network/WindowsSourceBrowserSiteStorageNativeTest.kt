@@ -100,6 +100,51 @@ class WindowsSourceBrowserSiteStorageNativeTest {
             }
         }
 
+    @Test
+    fun `clear succeeds and preserves a large neighboring value after profile reopen`(@TempDir root: File) =
+        runBlocking<Unit> {
+            val resources = File(
+                checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")),
+                "browser",
+            )
+            val probe = Native.load(
+                resources.resolve("mihon-source-browser.dll").absolutePath,
+                StorageProbe::class.java,
+            )
+            val paths = DesktopPlatformPaths.resolve(
+                "Windows",
+                root.path,
+                mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
+            )
+            Site("large-neighbor").use { site ->
+                val seed = open(paths, resources)
+                try {
+                    seed.load(site.path("seed-large-neighbor"))
+                    withTimeout(10_000) { while (site.largeValueChecks.get() == 0) delay(20) }
+                } finally {
+                    seed.close()
+                }
+                val cleaning = assertInstanceOf(
+                    WindowsSourceBrowserHost.OpenResult.Opened::class.java,
+                    WindowsSourceBrowserHost.openCreativeComicClear(paths, resources),
+                ).host
+                try {
+                    assertEquals(0, probe.sb_test_site_storage_clear_origin(site.url.port))
+                    assertTrue(cleaning.clearCreativeComicAccountStorage { true })
+                    assertEquals(0, site.probeRequests.get())
+                } finally {
+                    cleaning.close()
+                }
+                val reopened = open(paths, resources)
+                try {
+                    reopened.load(site.path("verify-large-neighbor"))
+                    withTimeout(10_000) { while (site.largeValueChecks.get() < 2) delay(20) }
+                } finally {
+                    reopened.close()
+                }
+            }
+        }
+
     @ParameterizedTest
     @ValueSource(booleans = [false, true])
     fun `inert worker HTTPS and localhost exits respect explicit refusal`(
@@ -527,6 +572,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
         val probeRequests = AtomicInteger()
         val workerNetworkAttempts = AtomicInteger()
         val workerReady = AtomicInteger()
+        val largeValueChecks = AtomicInteger()
         val url: HttpUrl get() = "http://127.0.0.1:${server.address.port}/".toHttpUrl()
 
         init {
@@ -534,6 +580,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                 val path = exchange.requestURI.path
                 if (path == "/__mihon_storage_document") probeRequests.incrementAndGet()
                 if (path == "/worker-ready") workerReady.incrementAndGet()
+                if (path == "/large-value-intact") largeValueChecks.incrementAndGet()
                 if (path == "/worker-network-attempt") workerNetworkAttempts.incrementAndGet()
                 val body = when (path) {
                     "/seed", "/seed-with-frame" -> """<script>
@@ -548,6 +595,23 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                         localStorage.setItem('userId', 'id-$label');
                         localStorage.setItem('isTaskSign', 'true');
                         localStorage.setItem('keep', 'preserve-$label');
+                    </script>
+                    """.trimIndent()
+                    "/seed-large-neighbor" -> """<script>
+                        const neighbor = 'keep-neighbor'.repeat(8192);
+                        for (const key of ['accessToken', 'refreshToken', 'userId', 'isTaskSign']) {
+                            localStorage.setItem(key, 'fixture');
+                        }
+                        localStorage.setItem('largeNeighbor', neighbor);
+                        if (localStorage.getItem('largeNeighbor') === neighbor) fetch('/large-value-intact');
+                    </script>
+                    """.trimIndent()
+                    "/verify-large-neighbor" -> """<script>
+                        const keys = ['accessToken', 'refreshToken', 'userId', 'isTaskSign'];
+                        if (keys.every(key => localStorage.getItem(key) === null) &&
+                            localStorage.getItem('largeNeighbor') === 'keep-neighbor'.repeat(8192)) {
+                            fetch('/large-value-intact');
+                        }
                     </script>
                     """.trimIndent()
                     "/register-worker" -> """<script>

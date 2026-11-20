@@ -1099,6 +1099,37 @@ class StorageClearRun : public std::enable_shared_from_this<StorageClearRun> {
             self->frame = id; next();
         });
     }
+    void verifyKeysAbsent() {
+        auto self = shared_from_this();
+        call(L"Page.createIsolatedWorld",
+            L"{\"frameId\":\"" + frame + L"\",\"worldName\":\"mihon-declared-storage-v1\"}",
+            [self](const std::wstring& value) {
+                const auto contextId = storageContextId(value.c_str());
+                const auto found = self->host->storageContexts.find(contextId);
+                if (found == self->host->storageContexts.end() || found->second.frameId != self->frame ||
+                    found->second.generation != self->generation) throw std::runtime_error("Storage cleanup world");
+                const auto uniqueId = found->second.uniqueId;
+                // Evaluate only fixed names in the inert document and return one boolean.
+                std::wstring script = L"top===self&&location.origin==='" + self->host->storageClearOrigin + L"'";
+                for (const auto key : keys) script += std::wstring(L"&&localStorage.getItem('") + key + L"')===null";
+                const auto request = std::string("{\"uniqueContextId\":") + quote(utf8(uniqueId.c_str())) +
+                    ",\"expression\":" + quote(utf8(script.c_str())) + ",\"returnByValue\":true}";
+                self->call(L"Runtime.evaluate", std::wstring(request.begin(), request.end()),
+                    [self, contextId, uniqueId](const std::wstring& result) {
+                        const auto active = self->host->storageContexts.find(contextId);
+                        if (active == self->host->storageContexts.end() || active->second.uniqueId != uniqueId ||
+                            active->second.frameId != self->frame || active->second.generation != self->generation)
+                            throw std::runtime_error("Storage cleanup world changed");
+                        const auto root = StorageJson(result).object();
+                        const auto remote = StorageJson(root.at(L"result")).object();
+                        if (root.size() != 1 || StorageJson(remote.at(L"type")).stringValue() != L"boolean" ||
+                            remote.at(L"value") != L"true") throw std::runtime_error("Storage cleanup incomplete");
+                        self->verify([self] {
+                            if (!self->done) { self->done = true; self->reply->set_value("{\"cleared\":true}"); }
+                        });
+                    });
+            });
+    }
     std::wstring storage() const {
         return L"{\"storageId\":{\"securityOrigin\":\"" + host->storageClearOrigin + L"\",\"isLocalStorage\":true}";
     }
@@ -1111,19 +1142,7 @@ public:
         auto self = shared_from_this();
         verify([self] {
             if (self->step == 4) {
-                self->call(L"DOMStorage.getDOMStorageItems", self->storage() + L"}", [self](const std::wstring& value) {
-                    const auto root = StorageJson(value).object();
-                    const auto rows = StorageJson(root.at(L"entries")).array();
-                    for (const auto& row : rows) {
-                        const auto pair = StorageJson(row).array();
-                        if (pair.size() != 2) throw std::runtime_error("Storage cleanup entries");
-                        const auto name = StorageJson(pair[0]).stringValue();
-                        for (const auto key : keys) if (name == key) throw std::runtime_error("Storage cleanup incomplete");
-                    }
-                    self->verify([self] {
-                        if (!self->done) { self->done = true; self->reply->set_value("{\"cleared\":true}"); }
-                    });
-                });
+                self->verifyKeysAbsent();
                 return;
             }
             if (self->step > 4) throw std::runtime_error("Storage cleanup key");

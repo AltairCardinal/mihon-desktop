@@ -227,7 +227,9 @@ S3 隐藏宿主清除对照（2026-11-20）。复用同一独立 WebView2 存储
 
 S3 Windows 产品清除及冷恢复（2026-11-20）。已将 CCC 浏览器确认接到同一持久清除事务。仅在 Windows 上对固定签名扩展和精确声明 scope 执行。确认后清除受管 Cookie、CCC 安全存储令牌及官方 origin 的四个声明键，随后重载插件，使旧进程缓存失效。同源邻键及其他 origin 保留。按期结算失败时维持受保护请求门禁，冷重开沿原操作 ID 继续，且不依赖当前网页登录的代理模式。旧原生库缺少清除 ABI 时返回不可用。确认内容已明确该操作的本机范围。
 
-`s3-ccc-desktop-clear-lease-red` 复现归还与清除无法同时登记，`s3-ccc-clear-port-red-and-tls` 复现生产隔离宿主缺失。后一轮的 HTTPS 正负对照中，未隔离时回环 IP 与 localhost 的源站均收到 TLS 起始。启用拒绝代理后，代理收到两个精确 CONNECT 目标，源站零次 TLS 起始。`s3-ccc-product-clear-focused` 的格式检查及 24 项定向用例通过。用签名插件、实际隔离配置及 WebView2 测试库模拟删到第一键后中断，重开后由产品清除链沿原操作 ID 完成，验证了旧令牌失效、插件替换、目标键消失与邻键保留。该轮没有实际点击确认，也未登录公开站点。拒绝代理改用独占监听端口后，`s3-ccc-clear-exclusive-native` 重跑 11 项原生用例通过。原生读回超过解析上限时维持待恢复状态。独立复审覆盖归还与清除的恢复接线以及原生隔离所有权。真实账号的成组材料、刷新与 Android 同仓交换仍待验。
+`s3-ccc-desktop-clear-lease-red` 复现归还与清除无法同时登记，`s3-ccc-clear-port-red-and-tls` 复现生产隔离宿主缺失。后一轮的 HTTPS 正负对照中，未隔离时回环 IP 与 localhost 的源站均收到 TLS 起始。启用拒绝代理后，代理收到两个精确 CONNECT 目标，源站零次 TLS 起始。`s3-ccc-product-clear-focused` 的格式检查及 24 项定向用例通过。用签名插件、实际隔离配置及 WebView2 测试库模拟删到第一键后中断，重开后由产品清除链沿原操作 ID 完成，验证了旧令牌失效、插件替换、目标键消失与邻键保留。该轮没有实际点击确认，也未登录公开站点。拒绝代理改用独占监听端口后，`s3-ccc-clear-exclusive-native` 重跑 11 项原生用例通过。本轮原生清除仍需枚举同源存储，超过解析上限时会维持待恢复状态。独立复审覆盖归还与清除的恢复接线以及原生隔离所有权。真实账号的成组材料、刷新与 Android 同仓交换仍待验。
+
+S3 大邻键补验（2026-11-20）。`s3-ccc-large-neighbor-red-confirm` 复现同源大值使原生清除返回失败。现在以固定四键的布尔校验替代同源枚举，仍绑定受保护顶层文档的唯一隔离上下文。WebView2 重开后验证四个声明键均消失，同源 106,496 字符的邻值完整保留。沿用拒绝代理及禁用网页脚本的隔离设置。`s3-ccc-large-neighbor-formatted` 的格式和 12 项原生定向用例通过，独立审查通过。
 
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
