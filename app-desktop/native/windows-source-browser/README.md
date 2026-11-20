@@ -54,6 +54,8 @@ JVM `navigate` 的有限 `isCurrent` 准入回调在实际 IO/Host monitor 内�
 
 每次登记产生独立 lease，即使重用同一个 port 对象，旧 lease 的重复 close 也不能撤销新登记。`DesktopCookieProjectionPort.withLease` 把准入谓词传到真正的 native 执行点：在 IO/Host monitor 排队后、首次读写前复核，并在能力验证和枚举结束、首次用户 Cookie mutation 前再次复核，不能只在协程调度前或 COM 返回后检查。谓词只读 Atomic/volatile 状态，不取工作流、Jar 或文件锁，不调用 COM。该检查后已准入的有限批次可继续完成；同一 Host 后续批次由 monitor 排序。关闭/替换登记后尚未准入的旧批次零写入，投影完成后仍复核 resolver identity，旧结果不能解除新 owner 的屏障。
 
+`sb_storage_abi() = 1` 是可选的 CCC 站点存储读取能力。操作 9 取得已提交的顶层文档代次和有界框架元数据，操作 10 只接受来源、顶层框架 ID 和代次，执行固定的 `accessToken` 读取。正式 DLL 仅接受 `https://www.creative-comic.tw`，回环来源由测试 DLL 单独启用。原生等待对应隔离世界的唯一 Runtime 上下文 ID，并在异步前后复核文档、来源和上下文是否仍有效。脚本限制返回长度，Kotlin 再检查类型和 UTF-8 大小。明确的 JSON null 表示缺少键，失效、异常及超限均表示不可用。旧 DLL 继续提供原有 Cookie 和导航能力。该接口目前供 CCC 接线使用，整组归还、原生应用补偿与同步仍待实现。 [Chromium Runtime.evaluate 协议](https://chromedevtools.github.io/devtools-protocol/tot/Runtime/#method-evaluate)
+
 ## 网页历史与返回
 
 固定 `sb_call` 操作 8 不接收 URL 或脚本；在同一 STA 动作中查询 CanGoBack，存在历史时调用实际 GoBack，并返回该动作前的 HistoryChanged/文档导航基线。Host 的 `goBack` 返回 false 仅表示实际没有网页历史，不关闭引擎；Session 此时进入原有返回链，执行 capture/apply 或 Prepared 提交并等待结果，再关闭 native。历史操作失败不会伪装成历史为空并导入。

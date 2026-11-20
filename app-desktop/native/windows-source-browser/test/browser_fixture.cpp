@@ -1,4 +1,5 @@
 // Test-only augmentation of the actual bridge. Never built into production resources.
+#define MIHON_SOURCE_BROWSER_TEST
 #include "../source_browser.cpp"
 #include <algorithm>
 

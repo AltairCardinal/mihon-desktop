@@ -22,6 +22,10 @@ using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 using namespace std::chrono_literals;
 using Reply = std::shared_ptr<std::promise<std::string>>;
+struct StorageContext {
+    std::wstring uniqueId, frameId;
+    unsigned long long generation;
+};
 struct BrowserNetworkContext {
     std::wstring userAgent, arguments;
     std::vector<std::wstring> origins;
@@ -48,6 +52,15 @@ struct Host {
     HRESULT error = E_PENDING;
     unsigned pending = 1;
     unsigned navigations = 0;
+    unsigned long long storageGeneration = 0;
+    UINT64 storageNavigationId = 0;
+    bool storageCommitted = false;
+    std::wstring storageSource;
+    bool storageRuntimeReady = false;
+    bool storageRuntimeStarted = false;
+    bool storageLifecycleReady = false;
+    std::map<std::wstring, StorageContext> storageContexts;
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> storageCreatedReceiver, storageDestroyedReceiver, storageClearedReceiver;
     bool stopping = false;
     bool returnRequested = false;
     bool dialogActive = false;
@@ -69,6 +82,8 @@ struct Host {
     unsigned long long focusIntentGeneration = 0;
     unsigned long long focusIntentToken = 0;
     EventRegistrationToken navigationToken{}, historyToken{}, acceleratorToken{}, focusExitToken{};
+    EventRegistrationToken storageStartingToken{}, storageSourceToken{}, storageProcessToken{};
+    EventRegistrationToken storageCreatedToken{}, storageDestroyedToken{}, storageClearedToken{};
     EventRegistrationToken dialogOpeningToken{}, dialogClosedToken{};
     EventRegistrationToken networkToken{};
     std::promise<void> exited;
@@ -150,6 +165,191 @@ static std::wstring requestOrigin(const std::wstring& uri) {
 static std::wstring boundedWide(const wchar_t* value, size_t maximum) {
     if (!value || wcsnlen_s(value, maximum + 1) > maximum) throw std::runtime_error("Network context limit");
     return std::wstring(value);
+}
+// Bounded CDP metadata reader. Object fields are scoped and duplicates are rejected.
+class StorageJson {
+    const std::wstring& text;
+    size_t position = 0;
+    void space() { while (position < text.size() && std::wstring(L" \t\r\n").find(text[position]) != std::wstring::npos) ++position; }
+    bool consume(wchar_t c) { space(); if (position == text.size() || text[position] != c) return false; ++position; return true; }
+    void expect(wchar_t c) { if (!consume(c)) throw std::runtime_error("Storage JSON structure"); }
+    std::wstring string() {
+        space(); expect(L'"'); std::wstring value;
+        while (position < text.size()) {
+            wchar_t c = text[position++];
+            if (c == L'"') return value;
+            if (c < 32) throw std::runtime_error("Storage JSON string");
+            if (c == L'\\') {
+                if (position == text.size()) throw std::runtime_error("Storage JSON escape");
+                c = text[position++];
+                if (c == L'u') {
+                    unsigned code = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        if (position == text.size()) throw std::runtime_error("Storage JSON unicode");
+                        const auto digit = text[position++];
+                        const auto hex = digit >= L'0' && digit <= L'9' ? digit - L'0' :
+                            digit >= L'a' && digit <= L'f' ? digit - L'a' + 10 :
+                            digit >= L'A' && digit <= L'F' ? digit - L'A' + 10 : -1;
+                        if (hex < 0) throw std::runtime_error("Storage JSON unicode");
+                        code = code * 16 + hex;
+                    }
+                    c = static_cast<wchar_t>(code);
+                } else {
+                    const auto index = std::wstring(L"\"\\/bfnrt").find(c);
+                    if (index == std::wstring::npos) throw std::runtime_error("Storage JSON escape");
+                    c = std::wstring(L"\"\\/\b\f\n\r\t")[index];
+                }
+            }
+            value += c;
+        }
+        throw std::runtime_error("Storage JSON unterminated string");
+    }
+    void value(unsigned depth) {
+        space(); if (depth > 12 || position == text.size()) throw std::runtime_error("Storage JSON depth");
+        const auto c = text[position];
+        if (c == L'{') { fields(depth + 1); return; }
+        if (c == L'[') {
+            ++position; if (consume(L']')) return;
+            do { value(depth + 1); } while (consume(L',')); expect(L']'); return;
+        }
+        if (c == L'"') { string(); return; }
+        const auto begin = position;
+        while (position < text.size() && std::wstring(L",]} \t\r\n").find(text[position]) == std::wstring::npos) ++position;
+        const auto token = text.substr(begin, position - begin);
+        if (token.empty()) throw std::runtime_error("Storage JSON value");
+        if (token == L"true" || token == L"false" || token == L"null") return;
+        size_t number = token[0] == L'-' ? 1 : 0;
+        auto digits = [&] { const auto start = number; while (number < token.size() && token[number] >= L'0' && token[number] <= L'9') ++number; return number > start; };
+        if (number == token.size()) throw std::runtime_error("Storage JSON value");
+        if (token[number] == L'0') ++number;
+        else if (token[number] < L'1' || token[number] > L'9' || !digits()) throw std::runtime_error("Storage JSON number");
+        if (number < token.size() && token[number] == L'.') { ++number; if (!digits()) throw std::runtime_error("Storage JSON number"); }
+        if (number < token.size() && (token[number] == L'e' || token[number] == L'E')) {
+            ++number; if (number < token.size() && (token[number] == L'+' || token[number] == L'-')) ++number;
+            if (!digits()) throw std::runtime_error("Storage JSON exponent");
+        }
+        if (number != token.size()) throw std::runtime_error("Storage JSON value");
+    }
+    std::map<std::wstring, std::wstring> fields(unsigned depth) {
+        expect(L'{'); std::map<std::wstring, std::wstring> result;
+        if (consume(L'}')) return result;
+        do {
+            const auto key = string(); expect(L':'); space(); const auto begin = position;
+            value(depth); if (!result.emplace(key, text.substr(begin, position - begin)).second)
+                throw std::runtime_error("Storage JSON duplicate field");
+        } while (consume(L','));
+        expect(L'}'); return result;
+    }
+    void end() { space(); if (position != text.size()) throw std::runtime_error("Storage JSON trailing content"); }
+public:
+    explicit StorageJson(const std::wstring& value) : text(value) { if (text.empty() || text.size() > 65536) throw std::runtime_error("Storage JSON limit"); }
+    std::map<std::wstring, std::wstring> object() { auto result = fields(0); end(); return result; }
+    std::wstring stringValue() { auto result = string(); end(); return result; }
+};
+static std::wstring storageInteger(const std::wstring& value) {
+    if (value.empty() || value.size() > 10 || value.front() == L'0' ||
+        value.find_first_not_of(L"0123456789") != std::wstring::npos || std::stoull(value) > 2147483647ULL)
+        throw std::runtime_error("Storage context identity");
+    return value;
+}
+static std::wstring storageSource(const std::shared_ptr<Host>& host) {
+    LPWSTR source = nullptr;
+    const auto result = host->web->get_Source(&source);
+    try {
+        std::wstring value = SUCCEEDED(result) && source && wcsnlen_s(source, 8193) <= 8192 ? source : L"";
+        CoTaskMemFree(source); return value;
+    } catch (...) { CoTaskMemFree(source); throw; }
+}
+static bool storageCurrent(const std::shared_ptr<Host>& host, unsigned long long generation,
+    UINT32 pid, const std::wstring& source) {
+    UINT32 actualPid = 0;
+    return host->web && !host->stopping && host->storageRuntimeReady && !host->networkPolicyFailed && host->storageCommitted &&
+        host->storageGeneration == generation && host->storageSource == source &&
+        SUCCEEDED(host->web->get_BrowserProcessId(&actualPid)) && actualPid == pid &&
+        host->browserProcess && WaitForSingleObject(host->browserProcess, 0) == WAIT_TIMEOUT &&
+        storageSource(host) == source;
+}
+static bool storageOriginAllowed(const std::wstring& origin) {
+    if (origin == L"https://www.creative-comic.tw") return true;
+#ifdef MIHON_SOURCE_BROWSER_TEST
+    const std::wstring prefix = L"http://127.0.0.1:";
+    if (origin.rfind(prefix, 0) == 0) {
+        const auto port = origin.substr(prefix.size());
+        return !port.empty() && port.size() <= 5 && port[0] != L'0' &&
+            std::all_of(port.begin(), port.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }) &&
+            std::stoul(port) <= 65535;
+    }
+#endif
+    return false;
+}
+static std::wstring storageContextId(const wchar_t* response) {
+    if (!response || wcsnlen_s(response, 129) > 128) throw std::runtime_error("Storage context response");
+    const auto fields = StorageJson(std::wstring(response)).object();
+    if (fields.size() != 1) throw std::runtime_error("Storage context schema");
+    return storageInteger(fields.at(L"executionContextId"));
+}
+static void configureStorageRuntime(const std::shared_ptr<Host>& host) {
+    host->storageRuntimeStarted = true;
+    try {
+        checked(host->web->GetDevToolsProtocolEventReceiver(L"Runtime.executionContextCreated", &host->storageCreatedReceiver));
+        checked(host->web->GetDevToolsProtocolEventReceiver(L"Runtime.executionContextDestroyed", &host->storageDestroyedReceiver));
+        checked(host->web->GetDevToolsProtocolEventReceiver(L"Runtime.executionContextsCleared", &host->storageClearedReceiver));
+        checked(host->storageCreatedReceiver->add_DevToolsProtocolEventReceived(
+            Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+                [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) -> HRESULT {
+                    auto host = weak.lock(); if (!host || host->stopping) return S_OK;
+                    LPWSTR json = nullptr;
+                    try {
+                        checked(args->get_ParameterObjectAsJson(&json));
+                        if (!json || wcsnlen_s(json, 65537) > 65536) throw std::runtime_error("Storage event limit");
+                        const auto event = StorageJson(std::wstring(json)).object();
+                        const auto context = StorageJson(event.at(L"context")).object();
+                        const auto name = StorageJson(context.at(L"name")).stringValue();
+                        if (name == L"mihon-declared-storage-v1") {
+                            const auto id = storageInteger(context.at(L"id"));
+                            const auto unique = StorageJson(context.at(L"uniqueId")).stringValue();
+                            const auto auxiliary = StorageJson(context.at(L"auxData")).object();
+                            const auto frame = StorageJson(auxiliary.at(L"frameId")).stringValue();
+                            if (unique.empty() || unique.size() > 128 ||
+                                unique.find_first_not_of(L"0123456789.-") != std::wstring::npos ||
+                                frame.size() != 32 || frame.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos ||
+                                host->storageContexts.size() >= 64) throw std::runtime_error("Storage world identity");
+                            host->storageContexts[id] = StorageContext{unique, frame, host->storageGeneration};
+                        }
+                    } catch (...) { host->storageRuntimeReady = false; host->storageContexts.clear(); ++host->storageGeneration; }
+                    CoTaskMemFree(json); return S_OK;
+                }).Get(), &host->storageCreatedToken));
+        checked(host->storageDestroyedReceiver->add_DevToolsProtocolEventReceived(
+            Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+                [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) -> HRESULT {
+                    auto host = weak.lock(); if (!host || host->stopping) return S_OK;
+                    LPWSTR json = nullptr;
+                    try {
+                        checked(args->get_ParameterObjectAsJson(&json));
+                        if (!json || wcsnlen_s(json, 65537) > 65536) throw std::runtime_error("Storage event limit");
+                        const auto event = StorageJson(std::wstring(json)).object();
+                        const auto id = storageInteger(event.at(L"executionContextId"));
+                        const auto unique = StorageJson(event.at(L"executionContextUniqueId")).stringValue();
+                        const auto found = host->storageContexts.find(id);
+                        if (found != host->storageContexts.end() && found->second.uniqueId == unique)
+                            host->storageContexts.erase(found);
+                    } catch (...) { host->storageRuntimeReady = false; host->storageContexts.clear(); ++host->storageGeneration; }
+                    CoTaskMemFree(json); return S_OK;
+                }).Get(), &host->storageDestroyedToken));
+        checked(host->storageClearedReceiver->add_DevToolsProtocolEventReceived(
+            Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+                [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs*) -> HRESULT {
+                    auto host = weak.lock(); if (host) { host->storageContexts.clear(); ++host->storageGeneration; }
+                    return S_OK;
+                }).Get(), &host->storageClearedToken));
+        ++host->pending;
+        const auto hr = host->web->CallDevToolsProtocolMethod(L"Runtime.enable", L"{}",
+            Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                [host](HRESULT status, LPCWSTR) -> HRESULT {
+                    host->storageRuntimeReady = SUCCEEDED(status); host->finishPending(); return S_OK;
+                }).Get());
+        if (FAILED(hr)) { host->finishPending(); host->storageRuntimeReady = false; }
+    } catch (...) { host->storageRuntimeReady = false; }
 }
 static std::vector<std::wstring> lines(const std::wstring& value) {
     std::vector<std::wstring> result;
@@ -412,10 +612,48 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                 if (web2) host->error = web2->get_CookieManager(&host->cookies);
                                 configureNetwork(host);
                                 RECT bounds; GetClientRect(host->window, &bounds); controller->put_Bounds(bounds);
+                                try {
+                                checked(host->web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                                        auto host = weak.lock(); if (!host) return S_OK;
+                                        ++host->storageGeneration; host->storageCommitted = false;
+                                        host->storageSource.clear();
+                                        if (FAILED(args->get_NavigationId(&host->storageNavigationId))) host->storageNavigationId = 0;
+                                        return S_OK;
+                                    }).Get(), &host->storageStartingToken));
+                                checked(host->web->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2SourceChangedEventArgs* args) -> HRESULT {
+                                        auto host = weak.lock(); if (!host) return S_OK;
+                                        ++host->storageGeneration;
+                                        BOOL document = TRUE;
+                                        if (FAILED(args->get_IsNewDocument(&document)) || document) {
+                                            host->storageCommitted = false; host->storageSource.clear(); host->storageContexts.clear();
+                                        } else {
+                                            if (host->storageCommitted) host->storageSource = storageSource(host);
+                                            for (auto& context : host->storageContexts) context.second.generation = host->storageGeneration;
+                                        }
+                                        return S_OK;
+                                    }).Get(), &host->storageSourceToken));
+                                checked(host->web->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
+                                    [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs*) -> HRESULT {
+                                        auto host = weak.lock(); if (!host) return S_OK;
+                                        ++host->storageGeneration; host->storageCommitted = false;
+                                        host->storageNavigationId = 0; host->storageSource.clear(); host->storageContexts.clear();
+                                        return S_OK;
+                                    }).Get(), &host->storageProcessToken));
+                                host->storageLifecycleReady = true;
+                                } catch (...) { host->storageRuntimeReady = false; }
                                 host->web->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
                                     [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                                         auto host = weak.lock(); if (!host) return S_OK;
-                                        BOOL success; args->get_IsSuccess(&success);
+                                        BOOL success = FALSE; args->get_IsSuccess(&success);
+                                        UINT64 id = 0;
+                                        if (SUCCEEDED(args->get_NavigationId(&id)) && id != 0 && id == host->storageNavigationId && success) {
+                                            host->storageSource = storageSource(host);
+                                            host->storageCommitted = !host->storageSource.empty();
+                                            if (host->storageLifecycleReady && storageOriginAllowed(requestOrigin(host->storageSource)) && !host->storageRuntimeStarted)
+                                                configureStorageRuntime(host);
+                                        }
                                         if (success) ++host->navigations; return S_OK;
                                     }).Get(), &host->navigationToken);
                                 checked(host->web->add_HistoryChanged(Callback<ICoreWebView2HistoryChangedEventHandler>(
@@ -519,6 +757,13 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
     invalidateFocusIntent(host, true);
     { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; host->queue.clear(); }
         if (host->web) host->web->remove_NavigationCompleted(host->navigationToken);
+        if (host->web) host->web->remove_NavigationStarting(host->storageStartingToken);
+        if (host->web) host->web->remove_SourceChanged(host->storageSourceToken);
+        if (host->web) host->web->remove_ProcessFailed(host->storageProcessToken);
+        if (host->storageCreatedReceiver) host->storageCreatedReceiver->remove_DevToolsProtocolEventReceived(host->storageCreatedToken);
+        if (host->storageDestroyedReceiver) host->storageDestroyedReceiver->remove_DevToolsProtocolEventReceived(host->storageDestroyedToken);
+        if (host->storageClearedReceiver) host->storageClearedReceiver->remove_DevToolsProtocolEventReceived(host->storageClearedToken);
+        host->storageCreatedReceiver.Reset(); host->storageDestroyedReceiver.Reset(); host->storageClearedReceiver.Reset();
         if (host->web) host->web->remove_HistoryChanged(host->historyToken);
         if (host->web && host->networkHandler) host->web->remove_WebResourceRequested(host->networkToken);
         host->networkHandler.Reset();
@@ -553,6 +798,7 @@ static bool post(std::shared_ptr<Host> host, std::function<void()> action) {
     return true;
 }
 extern "C" __declspec(dllexport) int sb_abi() noexcept { return 80064; }
+extern "C" __declspec(dllexport) int sb_storage_abi() noexcept { return 1; }
 extern "C" __declspec(dllexport) int sb_attach(unsigned long long id, void* target) noexcept {
     try {
         auto host = findHost(id); if (!host) return -1;
@@ -694,6 +940,83 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                         ",\"browserPid\":" + std::to_string(pid) + "}"); return;
                 }
                 if (!host->cookies) { reply->set_value("!unavailable"); return; }
+                if (operation == 9 || operation == 10) {
+                    const auto generation = host->storageGeneration;
+                    const auto source = host->storageSource;
+                    UINT32 pid = 0;
+                    checked(host->web->get_BrowserProcessId(&pid));
+                    if (!storageCurrent(host, generation, pid, source)) throw std::runtime_error("Storage document unavailable");
+                    if (operation == 9) {
+                        if (!text.empty()) throw std::runtime_error("Storage proof input");
+                        ++host->pending;
+                        const auto hr = host->web->CallDevToolsProtocolMethod(L"Page.getFrameTree", L"{}",
+                            Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                                [host, reply, generation, pid, source](HRESULT status, LPCWSTR json) -> HRESULT {
+                                    try {
+                                        checked(status);
+                                        if (!storageCurrent(host, generation, pid, source) || !json ||
+                                            wcsnlen_s(json, 65537) > 65536) throw std::runtime_error("Storage proof changed");
+                                        const auto value = utf8(json);
+                                        if (value.empty() || value.size() > 65536) throw std::runtime_error("Storage proof limit");
+                                        reply->set_value(std::to_string(generation) + "\n" + value);
+                                    } catch (...) { reply->set_value("!storage-proof"); }
+                                    host->finishPending(); return S_OK;
+                                }).Get());
+                        if (FAILED(hr)) { host->finishPending(); reply->set_value("!storage-proof"); }
+                        return;
+                    }
+                    if (text.size() > 256) throw std::runtime_error("Storage capture limit");
+                    const auto fields = lines(text);
+                    if (fields.size() != 3 || !storageOriginAllowed(fields[0]) || requestOrigin(source) != fields[0] ||
+                        fields[1].size() != 32 || fields[1].find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos ||
+                        fields[2].empty() || fields[2].size() > 20 ||
+                        fields[2].find_first_not_of(L"0123456789") != std::wstring::npos ||
+                        std::stoull(fields[2]) != generation) throw std::runtime_error("Storage capture identity");
+                    const auto origin = fields[0];
+                    const auto parameters = L"{\"frameId\":\"" + fields[1] + L"\",\"worldName\":\"mihon-declared-storage-v1\"}";
+                    ++host->pending;
+                    const auto hr = host->web->CallDevToolsProtocolMethod(L"Page.createIsolatedWorld", parameters.c_str(),
+                        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                            [host, reply, generation, pid, source, origin, frame = fields[1]](HRESULT status, LPCWSTR json) -> HRESULT {
+                                try {
+                                    checked(status);
+                                    if (!storageCurrent(host, generation, pid, source)) throw std::runtime_error("Storage document changed");
+                                    const auto contextId = storageContextId(json);
+                                    const auto found = host->storageContexts.find(contextId);
+                                    if (found == host->storageContexts.end() || found->second.frameId != frame ||
+                                        found->second.generation != generation) throw std::runtime_error("Storage world unavailable");
+                                    const auto uniqueId = found->second.uniqueId;
+                                    // Only a committed top-level same-origin document may disclose the one declared key.
+                                    const auto script = L"(()=>{if(top!==self||location.origin!=='" + origin +
+                                        L"')throw Error('Storage origin unavailable');const value=localStorage.getItem('accessToken');"
+                                        L"if(value!==null&&value.length>8192)throw Error('Storage value limit');return value})()";
+                                    const auto expression = quote(utf8(script.c_str()));
+                                    const auto request = std::string("{\"uniqueContextId\":") + quote(utf8(uniqueId.c_str())) +
+                                        ",\"expression\":" + expression + ",\"returnByValue\":true}";
+                                    std::wstring wideRequest(request.begin(), request.end());
+                                    ++host->pending;
+                                    const auto evaluate = host->web->CallDevToolsProtocolMethod(L"Runtime.evaluate", wideRequest.c_str(),
+                                        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                                            [host, reply, generation, pid, source, contextId, uniqueId](HRESULT status, LPCWSTR value) -> HRESULT {
+                                                try {
+                                                    checked(status);
+                                                    const auto active = host->storageContexts.find(contextId);
+                                                    if (!storageCurrent(host, generation, pid, source) || active == host->storageContexts.end() ||
+                                                        active->second.uniqueId != uniqueId || active->second.generation != generation || !value ||
+                                                        wcsnlen_s(value, 16385) > 16384) throw std::runtime_error("Storage capture changed");
+                                                    auto result = utf8(value);
+                                                    if (result.empty() || result.size() > 16384) throw std::runtime_error("Storage capture limit");
+                                                    reply->set_value(std::move(result));
+                                                } catch (...) { reply->set_value("!storage-capture"); }
+                                                host->finishPending(); return S_OK;
+                                            }).Get());
+                                    if (FAILED(evaluate)) { host->finishPending(); reply->set_value("!storage-capture"); }
+                                } catch (...) { reply->set_value("!storage-context"); }
+                                host->finishPending(); return S_OK;
+                            }).Get());
+                    if (FAILED(hr)) { host->finishPending(); reply->set_value("!storage-context"); }
+                    return;
+                }
                 if (operation == 1) { checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return; }
                 if (operation == 8) {
                     if (!text.empty() || host->dialogActive) throw std::runtime_error("History navigation unavailable");

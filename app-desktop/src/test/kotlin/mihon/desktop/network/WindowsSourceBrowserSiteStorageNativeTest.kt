@@ -21,6 +21,8 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -32,6 +34,117 @@ import java.util.concurrent.atomic.AtomicInteger
 @Tag("native-window")
 @Isolated
 class WindowsSourceBrowserSiteStorageNativeTest {
+    @Test
+    fun `production capture reads a fixed key and rejects replaced document proof`(@TempDir root: File) =
+        runBlocking<Unit> {
+            val resources = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")), "browser")
+            val probe = Native.load(
+                resources.resolve("mihon-source-browser.dll").absolutePath,
+                StorageProbe::class.java,
+            )
+            val paths = DesktopPlatformPaths.resolve(
+                "Windows",
+                root.path,
+                mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
+            )
+            Site("declared").use { site ->
+                val host = open(paths, resources)
+                try {
+                    host.load(site.path("seed-with-frame"))
+                    val capture = host.awaitToken(site.url)
+                    assertEquals("synthetic-declared", capture.value)
+                    assertEquals("BrowserAccessTokenCapture.Present(<redacted>)", capture.toString())
+                    assertEquals(
+                        BrowserAccessTokenCapture.Unavailable,
+                        host.readCreativeComicAccessToken(site.url) { false },
+                    )
+                    val otherOrigin = site.url.newBuilder().port(if (site.url.port == 65535) 65534 else 65535).build()
+                    assertEquals(
+                        BrowserAccessTokenCapture.Unavailable,
+                        host.readCreativeComicAccessToken(otherOrigin) { true },
+                    )
+                    Memory(32_768).use { output ->
+                        assertTrue(probe.sb_test_site_storage_capture(site.url.port, 9, null, 0, output, 32_768) > 0)
+                        val proof = output.getString(0, "UTF-8").split('\n', limit = 2)
+                        val generation = proof[0].toLong()
+                        val tree = Json.parseToJsonElement(proof[1]).jsonObject.getValue("frameTree").jsonObject
+                        val frame = tree.getValue("frame").jsonObject.getValue("id").jsonPrimitive.content
+                        val child = tree.getValue("childFrames").jsonArray.first().jsonObject
+                            .getValue("frame").jsonObject.getValue("id").jsonPrimitive.content
+                        assertTrue(
+                            probe.sb_test_site_storage_capture(
+                                site.url.port,
+                                10,
+                                WString(frame),
+                                generation,
+                                output,
+                                32_768,
+                            ) > 0,
+                        )
+                        val result = Json.parseToJsonElement(output.getString(0, "UTF-8")).jsonObject
+                        assertEquals(
+                            "synthetic-declared",
+                            result.getValue("result").jsonObject.getValue("value").jsonPrimitive.content,
+                        )
+                        assertTrue(probe.sb_test_site_storage_unique(WString(frame), output, 32_768) > 0)
+                        val originalUniqueId = output.getString(0, "UTF-8")
+                        assertTrue(
+                            probe.sb_test_site_storage_capture(
+                                site.url.port,
+                                10,
+                                WString(child),
+                                generation,
+                                output,
+                                32_768,
+                            ) >
+                                0,
+                        )
+                        assertTrue(
+                            "exceptionDetails" in Json.parseToJsonElement(output.getString(0, "UTF-8")).jsonObject,
+                        )
+                        probe.call(site.url, 6)
+                        assertEquals("synthetic-declared", host.awaitToken(site.url).value)
+                        assertTrue(probe.sb_test_site_storage_unique(WString(frame), output, 32_768) > 0)
+                        assertEquals(
+                            originalUniqueId,
+                            output.getString(0, "UTF-8"),
+                            "SPA retains the same active context",
+                        )
+                        host.load(site.path("observe"))
+                        assertTrue(
+                            probe.sb_test_site_storage_capture(
+                                site.url.port,
+                                10,
+                                WString(frame),
+                                generation,
+                                output,
+                                32_768,
+                            ) < 0,
+                        )
+                        assertEquals("synthetic-declared", host.awaitToken(site.url).value)
+                        assertTrue(probe.sb_test_site_storage_capture(site.url.port, 9, null, 0, output, 32_768) > 0)
+                        val nextProof = output.getString(0, "UTF-8").substringAfter('\n')
+                        val nextFrame = Json.parseToJsonElement(nextProof).jsonObject.getValue("frameTree").jsonObject
+                            .getValue("frame").jsonObject.getValue("id").jsonPrimitive.content
+                        assertTrue(probe.sb_test_site_storage_unique(WString(nextFrame), output, 32_768) > 0)
+                        assertNotEquals(originalUniqueId, output.getString(0, "UTF-8"), "Replacement has a new context")
+                    }
+                    probe.call(site.url, 2)
+                    assertEquals(
+                        BrowserAccessTokenCapture.Absent,
+                        host.readCreativeComicAccessToken(site.url) { true },
+                    )
+                    probe.call(site.url, 5)
+                    assertEquals(
+                        BrowserAccessTokenCapture.Unavailable,
+                        host.readCreativeComicAccessToken(site.url) { true },
+                    )
+                } finally {
+                    host.close()
+                }
+            }
+        }
+
     @Test
     fun `native storage reads and mutations preserve other keys and origins`(@TempDir root: File) = runBlocking<Unit> {
         val resources = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")), "browser")
@@ -129,6 +242,16 @@ class WindowsSourceBrowserSiteStorageNativeTest {
         awaitNavigationAfter(before)
     }
 
+    private suspend fun WindowsSourceBrowserHost.awaitToken(origin: HttpUrl): BrowserAccessTokenCapture.Present =
+        withTimeout(10_000) {
+            var capture = readCreativeComicAccessToken(origin) { true }
+            while (capture !is BrowserAccessTokenCapture.Present) {
+                delay(20)
+                capture = readCreativeComicAccessToken(origin) { true }
+            }
+            capture
+        }
+
     private suspend fun WindowsSourceBrowserHost.awaitNavigationAfter(before: Int) {
         withTimeout(10_000) { while (state().navigations <= before) delay(20) }
     }
@@ -169,7 +292,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                 if (path == "/__mihon_storage_document") probeRequests.incrementAndGet()
                 if (path == "/worker-ready") workerReady.incrementAndGet()
                 val body = when (path) {
-                    "/seed" -> """<script>
+                    "/seed", "/seed-with-frame" -> """<script>
                             localStorage.setItem('accessToken', 'synthetic-$label');
                             localStorage.setItem('keep', 'preserve-$label');
                             Storage.prototype.getItem = () => 'page-substitute';
@@ -200,7 +323,8 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                     """.trimIndent()
                     else -> "<p>Observe without seeding</p>"
                 }
-                val bytes = body.toByteArray()
+                val document = if (path == "/seed-with-frame") "$body<iframe src='/child'></iframe>" else body
+                val bytes = document.toByteArray()
                 val mediaType = if (path == "/storage-worker.js") "application/javascript" else "text/html"
                 exchange.responseHeaders.add("Content-Type", "$mediaType; charset=utf-8")
                 exchange.responseHeaders.add("Cache-Control", "no-store")
@@ -217,6 +341,15 @@ class WindowsSourceBrowserSiteStorageNativeTest {
 
     @Suppress("ktlint:standard:function-naming") // Fixed test-only C export spelling.
     private interface StorageProbe : Library {
+        fun sb_test_site_storage_capture(
+            port: Int,
+            operation: Int,
+            frame: WString?,
+            generation: Long,
+            output: Pointer,
+            capacity: Int,
+        ): Int
+        fun sb_test_site_storage_unique(frame: WString, output: Pointer, capacity: Int): Int
         fun sb_test_site_storage(port: Int, operation: Int, output: Pointer, capacity: Int): Int
         fun sb_test_site_storage_document(port: Int): Int
         fun sb_test_site_storage_world(frame: WString, output: Pointer, capacity: Int): Int

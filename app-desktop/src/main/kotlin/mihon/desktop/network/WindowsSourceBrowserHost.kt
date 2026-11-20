@@ -25,6 +25,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
@@ -43,12 +44,22 @@ import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 
+internal sealed interface BrowserAccessTokenCapture {
+    data object Absent : BrowserAccessTokenCapture
+    data object Unavailable : BrowserAccessTokenCapture
+
+    class Present(val value: String) : BrowserAccessTokenCapture {
+        override fun toString() = "BrowserAccessTokenCapture.Present(<redacted>)"
+    }
+}
+
 /** Native platform port only. It does not interpret snapshots as complete source sessions or commit them. */
 class WindowsSourceBrowserHost private constructor(
     private val api: SourceBrowserNativeApi,
     @Volatile private var handle: Long,
     val profileDirectory: File,
     val runtimeVersion: String,
+    private val supportsCreativeComicStorage: Boolean,
 ) : DesktopSourceBrowserCookies {
     override fun projectionPort(): DesktopCookieProjectionPort = WindowsCookieProjectionPort(this)
 
@@ -56,6 +67,61 @@ class WindowsSourceBrowserHost private constructor(
         (captureCookies(base) as? CookieCaptureResult.Complete)?.snapshot
 
     override suspend fun requestPolicyFailed(): Boolean = state().policyFailed
+
+    /** Reads only the declared key from the currently committed top-level document. */
+    internal suspend fun readCreativeComicAccessToken(
+        expectedOrigin: HttpUrl,
+        isCurrent: () -> Boolean,
+    ): BrowserAccessTokenCapture = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        synchronized(this@WindowsSourceBrowserHost) {
+            context.ensureActive()
+            val current = { handle != 0L && runCatching(isCurrent).getOrDefault(false) }
+            if (!supportsCreativeComicStorage || !current() ||
+                expectedOrigin.username.isNotEmpty() || expectedOrigin.password.isNotEmpty() ||
+                expectedOrigin.encodedPath != "/" || expectedOrigin.query != null || expectedOrigin.fragment != null
+            ) {
+                return@synchronized BrowserAccessTokenCapture.Unavailable
+            }
+            val result = try {
+                val origin = expectedOrigin.toString().removeSuffix("/")
+                val document = call(9, outputCapacity = MAX_STORAGE_REPLY_BYTES)
+                val separator = document.indexOf('\n')
+                val epoch = document.substring(0, separator).toLong().also { require(it > 0) }
+                val frame = Json.parseToJsonElement(document.substring(separator + 1)).jsonObject
+                    .getValue("frameTree").jsonObject.getValue("frame").jsonObject
+                if (frame.getValue("securityOrigin").jsonPrimitive.content != origin || !current()) {
+                    return@synchronized BrowserAccessTokenCapture.Unavailable
+                }
+                val frameId = frame.getValue("id").jsonPrimitive.content
+                require(STORAGE_FRAME_ID.matches(frameId))
+                val response = Json.parseToJsonElement(
+                    call(10, "$origin\n$frameId\n$epoch", MAX_STORAGE_REPLY_BYTES),
+                ).jsonObject
+                require("exceptionDetails" !in response)
+                val remoteObject = response.getValue("result").jsonObject
+                val type = remoteObject.getValue("type").jsonPrimitive.content
+                val value = remoteObject.getValue("value")
+                if (value == JsonNull && type == "object" && remoteObject["subtype"] == JsonPrimitive("null")) {
+                    BrowserAccessTokenCapture.Absent
+                } else {
+                    require(value is JsonPrimitive && value.isString && type == "string")
+                    val text = value.content
+                    require(
+                        text.length in 1..MAX_ACCESS_TOKEN_BYTES &&
+                            text.encodeToByteArray().size <= MAX_ACCESS_TOKEN_BYTES && text.none(Char::isISOControl),
+                    )
+                    BrowserAccessTokenCapture.Present(text)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                BrowserAccessTokenCapture.Unavailable
+            }
+            context.ensureActive()
+            if (current()) result else BrowserAccessTokenCapture.Unavailable
+        }
+    }
 
     enum class FocusReason(val nativeValue: Int) { PROGRAMMATIC(0), NEXT(1), PREVIOUS(2) }
 
@@ -644,9 +710,9 @@ class WindowsSourceBrowserHost private constructor(
     }
 
     @Synchronized
-    private fun call(operation: Int, input: String = ""): String {
+    private fun call(operation: Int, input: String = "", outputCapacity: Int = 4 * 1024 * 1024): String {
         check(handle != 0L) { "Browser is closed" }
-        val output = ByteArray(4 * 1024 * 1024)
+        val output = ByteArray(outputCapacity)
         val length = api.sb_call(handle, operation, WString(input), output, output.size)
         check(length >= 0) { "Browser operation failed (code=$length)" }
         return output.decodeToString(0, length, throwOnInvalidSequence = true)
@@ -673,6 +739,10 @@ class WindowsSourceBrowserHost private constructor(
     }
 
     companion object {
+        private val STORAGE_FRAME_ID = Regex("[0-9a-fA-F]{32}")
+        private const val MAX_STORAGE_REPLY_BYTES = 64 * 1024
+        private const val MAX_ACCESS_TOKEN_BYTES = 8 * 1024
+
         /** Caller supplies the actual instance paths. No daily browser profile or global DLL search is used. */
         suspend fun open(
             paths: DesktopPlatformPaths,
@@ -746,6 +816,11 @@ class WindowsSourceBrowserHost private constructor(
                     val runtime = Memory(512L * Native.WCHAR_SIZE).use { buffer ->
                         if (api.sb_runtime(buffer, 512) < 0) null else buffer.getWideString(0)
                     } ?: return@withContext OpenResult.Unavailable(Reason.RuntimeMissing)
+                    val supportsStorage = try {
+                        native.getFunction("sb_storage_abi").invokeInt(emptyArray()) == 1
+                    } catch (_: LinkageError) {
+                        false
+                    }
                     val profile = paths.configDir.resolve("source-browser/webview2").canonicalFile
                     check(profile.mkdirs() || profile.isDirectory) { "Cannot create browser profile" }
                     if (networkContext?.isCurrent?.invoke() == false) {
@@ -765,7 +840,7 @@ class WindowsSourceBrowserHost private constructor(
                         )
                     }
                     if (handle == 0L) return@withContext OpenResult.Unavailable(Reason.ProfileBusy)
-                    val host = WindowsSourceBrowserHost(api, handle, profile, runtime)
+                    val host = WindowsSourceBrowserHost(api, handle, profile, runtime, supportsStorage)
                     acquired = host
                     try {
                         withTimeout(20_000) {
