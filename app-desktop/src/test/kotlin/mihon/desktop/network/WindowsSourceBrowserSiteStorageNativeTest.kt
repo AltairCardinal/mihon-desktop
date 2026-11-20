@@ -1,0 +1,225 @@
+package mihon.desktop.network
+
+import com.sun.jna.Library
+import com.sun.jna.Memory
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.WString
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mihon.desktop.platform.DesktopPlatformPaths
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.api.parallel.Isolated
+import java.io.File
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
+
+@Tag("native-window")
+@Isolated
+class WindowsSourceBrowserSiteStorageNativeTest {
+    @Test
+    fun `native storage reads and mutations preserve other keys and origins`(@TempDir root: File) = runBlocking<Unit> {
+        val resources = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")), "browser")
+        val probe = Native.load(resources.resolve("mihon-source-browser.dll").absolutePath, StorageProbe::class.java)
+        val paths = DesktopPlatformPaths.resolve(
+            "Windows",
+            root.path,
+            mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
+        )
+        Site("neighbor").use { neighbor ->
+            Site("declared").use { declared ->
+                val first = open(paths, resources)
+                try {
+                    first.load(neighbor.path("seed"))
+                    assertEquals("synthetic-neighbor", probe.items(neighbor.url)["accessToken"])
+                    first.load(declared.path("seed"))
+                    assertEquals(
+                        "page-substitute",
+                        probe.call(
+                            declared.url,
+                            3,
+                        ).getValue("result").jsonObject.getValue("value").jsonPrimitive.content,
+                    )
+                    assertEquals("synthetic-declared", probe.items(declared.url)["accessToken"])
+                    assertEquals("synthetic-declared", probe.isolatedKey(declared.url).jsonPrimitive.content)
+                    assertEquals(JsonNull, probe.isolatedKey(neighbor.url))
+                    probe.call(declared.url, 1)
+                    assertEquals("synthetic-applied", probe.items(declared.url)["accessToken"])
+                } finally {
+                    first.close()
+                }
+                val reopened = open(paths, resources)
+                try {
+                    reopened.load(declared.path("observe"))
+                    assertEquals("synthetic-applied", probe.items(declared.url)["accessToken"])
+                    probe.call(declared.url, 2)
+                    assertEquals(mapOf("keep" to "preserve-declared"), probe.items(declared.url))
+                    reopened.load(neighbor.path("observe"))
+                    assertEquals(
+                        mapOf("accessToken" to "synthetic-neighbor", "keep" to "preserve-neighbor"),
+                        probe.items(neighbor.url),
+                    )
+                } finally {
+                    reopened.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a registered worker can replace the local document after leaving the declared origin`(
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        val resources = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")), "browser")
+        val probe = Native.load(resources.resolve("mihon-source-browser.dll").absolutePath, StorageProbe::class.java)
+        val paths = DesktopPlatformPaths.resolve(
+            "Windows",
+            root.path,
+            mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
+        )
+        Site("neighbor").use { neighbor ->
+            Site("declared").use { declared ->
+                val host = open(paths, resources)
+                try {
+                    println("S3 site storage WebView2 runtime ${host.runtimeVersion}")
+                    host.load(declared.path("seed"))
+                    assertEquals("synthetic-declared", probe.items(declared.url)["accessToken"])
+                    host.load(declared.path("register-worker"))
+                    withTimeout(10_000) { while (declared.workerReady.get() == 0) delay(20) }
+                    host.load(neighbor.path("seed"))
+                    assertEquals("synthetic-neighbor", probe.items(neighbor.url)["accessToken"])
+                    Memory(1024L * Native.WCHAR_SIZE).use { output ->
+                        assertEquals(-4, probe.sb_test_site_storage(declared.url.port, 0, output, 1024))
+                    }
+                    val before = host.state().navigations
+                    assertEquals(0, probe.sb_test_site_storage_document(declared.url.port))
+                    host.awaitNavigationAfter(before)
+                    assertEquals("worker-substitute", probe.items(declared.url)["accessToken"])
+                    assertEquals(0, declared.probeRequests.get(), "The same-origin document must not reach the site")
+                } finally {
+                    host.close()
+                }
+            }
+        }
+    }
+
+    private suspend fun open(paths: DesktopPlatformPaths, resources: File): WindowsSourceBrowserHost = assertInstanceOf(
+        WindowsSourceBrowserHost.OpenResult.Opened::class.java,
+        WindowsSourceBrowserHost.open(paths, resourceDirectory = resources, visible = false),
+    ).host
+
+    private suspend fun WindowsSourceBrowserHost.load(url: HttpUrl) {
+        val before = state().navigations
+        navigate(url)
+        awaitNavigationAfter(before)
+    }
+
+    private suspend fun WindowsSourceBrowserHost.awaitNavigationAfter(before: Int) {
+        withTimeout(10_000) { while (state().navigations <= before) delay(20) }
+    }
+
+    private fun StorageProbe.call(origin: HttpUrl, operation: Int): JsonObject =
+        Memory(1024L * Native.WCHAR_SIZE).use { output ->
+            assertEquals(0, sb_test_site_storage(origin.port, operation, output, 1024), "storage operation $operation")
+            Json.parseToJsonElement(output.getWideString(0)).jsonObject
+        }
+
+    private fun StorageProbe.items(origin: HttpUrl): Map<String, String> =
+        call(origin, 0).getValue("entries").jsonArray.associate { row ->
+            row.jsonArray[0].jsonPrimitive.content to row.jsonArray[1].jsonPrimitive.content
+        }
+
+    private fun StorageProbe.isolatedKey(origin: HttpUrl): JsonElement {
+        val frame = call(origin, 4).getValue("frameTree").jsonObject.getValue("frame").jsonObject
+            .getValue("id").jsonPrimitive.content
+        return Memory(1024L * Native.WCHAR_SIZE).use { output ->
+            assertEquals(0, sb_test_site_storage_world(WString(frame), output, 1024))
+            val context = Json.parseToJsonElement(output.getWideString(0)).jsonObject
+                .getValue("executionContextId").jsonPrimitive.content.toInt()
+            output.clear()
+            assertEquals(0, sb_test_site_storage_key(origin.port, context, output, 1024))
+            Json.parseToJsonElement(output.getWideString(0)).jsonObject.getValue("result").jsonObject.getValue("value")
+        }
+    }
+
+    private class Site(label: String) : AutoCloseable {
+        private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val probeRequests = AtomicInteger()
+        val workerReady = AtomicInteger()
+        val url: HttpUrl get() = "http://127.0.0.1:${server.address.port}/".toHttpUrl()
+
+        init {
+            server.createContext("/") { exchange ->
+                val path = exchange.requestURI.path
+                if (path == "/__mihon_storage_document") probeRequests.incrementAndGet()
+                if (path == "/worker-ready") workerReady.incrementAndGet()
+                val body = when (path) {
+                    "/seed" -> """<script>
+                            localStorage.setItem('accessToken', 'synthetic-$label');
+                            localStorage.setItem('keep', 'preserve-$label');
+                            Storage.prototype.getItem = () => 'page-substitute';
+                        </script>
+                    """.trimIndent()
+                    "/register-worker" -> """<script>
+                            (async () => {
+                                await navigator.serviceWorker.register('/storage-worker.js');
+                                await navigator.serviceWorker.ready;
+                                if (!navigator.serviceWorker.controller) {
+                                    await new Promise(done => navigator.serviceWorker.addEventListener(
+                                        'controllerchange', done, {once: true}));
+                                }
+                                await fetch('/worker-ready');
+                            })();
+                        </script>
+                    """.trimIndent()
+                    "/storage-worker.js" -> """
+                        self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
+                        self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+                        self.addEventListener('fetch', event => {
+                            if (new URL(event.request.url).pathname === '/__mihon_storage_document') {
+                                event.respondWith(new Response(
+                                    "<script>localStorage.setItem('accessToken','worker-substitute');</script>",
+                                    {headers: {'Content-Type': 'text/html'}}));
+                            }
+                        });
+                    """.trimIndent()
+                    else -> "<p>Observe without seeding</p>"
+                }
+                val bytes = body.toByteArray()
+                val mediaType = if (path == "/storage-worker.js") "application/javascript" else "text/html"
+                exchange.responseHeaders.add("Content-Type", "$mediaType; charset=utf-8")
+                exchange.responseHeaders.add("Cache-Control", "no-store")
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            server.start()
+        }
+
+        fun path(value: String): HttpUrl = requireNotNull(url.resolve(value))
+
+        override fun close() = server.stop(0)
+    }
+
+    @Suppress("ktlint:standard:function-naming") // Fixed test-only C export spelling.
+    private interface StorageProbe : Library {
+        fun sb_test_site_storage(port: Int, operation: Int, output: Pointer, capacity: Int): Int
+        fun sb_test_site_storage_document(port: Int): Int
+        fun sb_test_site_storage_world(frame: WString, output: Pointer, capacity: Int): Int
+        fun sb_test_site_storage_key(port: Int, context: Int, output: Pointer, capacity: Int): Int
+    }
+}
