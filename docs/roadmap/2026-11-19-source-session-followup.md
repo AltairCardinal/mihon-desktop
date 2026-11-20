@@ -140,6 +140,8 @@ S1–S3 共用 B3 已验证的交换端口；日常热应用依赖 H2。每行�
 
 M 前置实测（2026-11-20）：已有 Mac 恢复连接，运行 macOS 14.8.4 x86_64 与 Xcode SDK 15.2。隔离探针用两个 WebKit UUID 存储完成直连／HTTP CONNECT、同名 Cookie 按域和路径发送、WebKit 枚举后替换 Cookie 的 HTTPS 请求，以及关闭后有界清理。确认初始请求头会随重定向跨 origin，而子资源与 XHR 没有继承它。公开 Cookie 枚举不足以判断分区材料。实施时先覆盖这些失败边界，再接入 Mihon 受管 HTTP 和项目原生验收入口。[设计与实测约束](../architecture/source-browser-and-session-sync.md#62-macos)
 
+M 产品红测（2026-11-20）：`mac-source-browser-login-aqua-red` 通过 LaunchServices 进入同一 Mac 的图形会话，执行一项 `MacSourceBrowserNativeTest`。本机受保护请求的初始响应为 401，调用生产浏览器控制器时返回 `Source browser unavailable`，尚未导航到登录页。此前 SSH 直接启动的 25 秒超时对应 AWT 无法访问 WindowServer，单独保留该环境失败。[窗口测试启动经验](../automation/MACOS_ACCEPTANCE.md#ssh-下的-jvm-窗口定向测试)
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
