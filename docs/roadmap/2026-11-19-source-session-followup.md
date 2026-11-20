@@ -231,6 +231,8 @@ S3 Windows 产品清除及冷恢复（2026-11-20）。已将 CCC 浏览器确认
 
 S3 大邻键补验（2026-11-20）。`s3-ccc-large-neighbor-red-confirm` 复现同源大值使原生清除返回失败。现在以固定四键的布尔校验替代同源枚举，仍绑定受保护顶层文档的唯一隔离上下文。WebView2 重开后验证四个声明键均消失，同源 106,496 字符的邻值完整保留。沿用拒绝代理及禁用网页脚本的隔离设置。`s3-ccc-large-neighbor-formatted` 的格式和 12 项原生定向用例通过，独立审查通过。
 
+S3 清除确认接线补验（2026-11-20）。在生产 DI 中注册固定签名 CCC 扩展，给真实控制器提供仅由本机拒绝转发代理回应的 HTTP 页面。隐藏原生宿主运行 WebView2，离屏 Compose 挂载生产清除控件并执行其点击动作。打开弹层显示 CCC 本机清除范围。取消后 Cookie、版本、代次、安全存储令牌和扩展实例均保留。再次打开并确认后，WebView2 专用清除宿主按生产 HTTPS origin 运行，活动会话关闭，受管 Cookie 和应用安全存储令牌清空，扩展实例替换，原代理仍只有首次页面请求。`s3-ccc-confirm-ui-focused` 的格式及 8 项控件、普通清除与 CCC 定向用例通过。这次使用合成页面并从真实控制器打开，公开 HTTPS 登录入口及前台物理鼠标另验。
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。
