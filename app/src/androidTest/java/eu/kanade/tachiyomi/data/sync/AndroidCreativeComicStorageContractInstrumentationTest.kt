@@ -37,6 +37,7 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -46,6 +47,7 @@ import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.Base64
@@ -177,6 +179,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     uninstall(original)
 
                     val changed = install()
+                    val retiredClient = changed.client
                     assertNotSame(original, changed)
                     changed.getPopularManga(1)
                     assertEquals("beta-key", changed.getImageUrl(Page(0, "fixture-page")).substringAfter('#'))
@@ -248,9 +251,13 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     anonymous.getPopularManga(1)
                     assertEquals(9, requests.size)
                     assertEquals(null, requests.last().headers["Authorization"])
-                    changed.getPopularManga(1)
-                    assertEquals(10, requests.size)
-                    assertEquals("Bearer $tokenB", requests.last().headers["Authorization"])
+                    val retiredSourceFailure = runCatching { changed.getPopularManga(1) }.exceptionOrNull()
+                    val retiredClientFailure = runCatching {
+                        retiredClient.newCall(Request.Builder().url(api.resolve("/book")!!).build()).execute().close()
+                    }.exceptionOrNull()
+                    assertEquals("A retired source and its cached client must send no requests", 9, requests.size)
+                    assertTrue(retiredSourceFailure is IOException)
+                    assertTrue(retiredClientFailure is IOException)
                     uninstall(anonymous)
 
                     val expiredToken = token("expired", -60)
@@ -263,7 +270,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     val expired = install()
                     val failure = runCatching { expired.getPopularManga(1) }.exceptionOrNull()
                     assertEquals("token过期，请到WebView重新登录", failure?.message)
-                    assertEquals(10, requests.size)
+                    assertEquals(9, requests.size)
                     assertTrue(loopback.deniedRoutes.none { it.startsWith("socket:") || it == "dns:${api.host}" })
                 } finally {
                     if (installedByTest) {

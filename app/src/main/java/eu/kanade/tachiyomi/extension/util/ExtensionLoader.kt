@@ -431,6 +431,21 @@ internal object ExtensionLoader {
             else -> "all"
         }
 
+        val currentSigner = getCurrentSigner(pkgInfo)
+        try {
+            CreativeComicAndroidClient.bindIfPinned(
+                pkgName,
+                versionCode,
+                currentSigner,
+                sessionArtifact,
+                classLoader,
+                sources,
+            )
+        } catch (error: Throwable) {
+            error.rethrowSourceControlFailure()
+            return failure(SourceCompatibilityException(error, SourceOperationPhase.CONSTRUCTION))
+        }
+
         val extension = Extension.Installed(
             name = extName,
             pkgName = pkgName,
@@ -443,7 +458,7 @@ internal object ExtensionLoader {
             pkgFactory = appInfo.metaData.getString(METADATA_SOURCE_FACTORY),
             icon = appInfo.loadIcon(pkgManager),
             isShared = extensionInfo.isShared,
-            authenticatedSignerSha256 = getCurrentSigner(pkgInfo),
+            authenticatedSignerSha256 = currentSigner,
             sourceSessionArtifactPath = sessionArtifact.absolutePath,
             sourceSessionArtifactLength = sessionArtifactLength,
             sourceSessionArtifactModifiedAt = sessionArtifactModifiedAt,
