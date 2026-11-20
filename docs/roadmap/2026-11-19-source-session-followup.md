@@ -193,6 +193,8 @@ S3 固定产物补查（2026-11-20）：官方发布资产 ID `723272881`、同�
 
 本机留存的发布元数据只列出同一条 CCC 1.6.4 APK 记录，字节数为 65,011。已知下载目录、应用扩展目录和本项目夹具的固定版本文件名查找未命中。
 
+S3 找到新发布的同版本配对产物（2026-11-20）：官方现用 gzip 压缩的 `index.pb`，其中 CCC 1.6.4 指向 `02402ef` 的 APK 和 JAR，两份均成功下载。APK 为 65,455 字节，SHA-256 `5e37b7e20b846e561de47dc9e0aaefd49949b3a4aefb9e84d4d589e88ced636e`。JAR 为 154,776 字节，SHA-256 `076e6e8ad393ca675baa7b8a797e3dfcedb15e11db21fa3f20f87b889f2f1976`。两份均匹配发布资产摘要和既有仓库签名。新旧源提交中的 `Creativecomic.kt` SHA-256 均为 `8a32de597f1881822044ad9228512dfca376853df122f0a1b74e6b8251d0a5f2`。`s3-ccc-load-red` 复现夹具未登记，`s3-ccc-load-green` 由生产签名校验及加载器在禁止联网的隔离进程验证官方配对，构造预期图源 ID `8346821279138091413`。这组新发布二进制已固定到项目夹具。真实登录、材料更新与跨端应用仍待验。[现用索引说明](https://github.com/keiyoushi/extensions/blob/repo/README.md#usage) [签名发布](https://github.com/keiyoushi/extensions/releases/tag/02402ef)
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。
@@ -282,6 +284,8 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 `f-input-timing-window` 在新的生产 Compose/WebView2 窗口记录同一 JVM 单调时钟。从启动窗口到服务收到网页 `ready` 为 1,528 ms。前置并观察后手动点击，首次收到可信的输入框聚焦为 23,882 ms，发送 N 后首次收到可信的 `input` 为 31,078 ms，同时观察到系统拼音候选。后两项包含工具观察和操作等待，为本次成功输入的上界；最早稳定可输入时间及物理显示扫描仍未测。记录保留首个合格事件，忽略非可信或非聚焦事件。五项夹具测试及原生场景通过，关停返回 200，窗口和 JVM 已退出。证据见 `.gradle-coordinator/f-input-timing-window-observation.json` 和同名日志。
 
 Windows 预览包网络模式前置（2026-11-20）：复算 `0.11.24.10.6c67159` 候选完整解包树摘要并匹配清单。新隔离配置从实际浏览页进入 RS02 图源，受管目录收到一次 401。原生点击登录后，主窗口显示网页无法使用图源当前网络设置；有界观测未出现网页窗口，夹具网页及登录请求均为零。此次使用新配置的默认网络模式，保留实际提示作为判据，没有采到首帧或可输入时间。外部工具随后报告输入干预，立即停止操作。通过精确 PID、包路径、profile 与端口核对身份后正常关停，包装器和应用进程均结束，测试端口释放。报告见 `.gradle-coordinator/f-packaged-visible-open.json`。
+
+Windows 预览网络设置补证（2026-11-20）：只读比较客户端使用的 HKCU 手动配置与 `WinHttpGetIEProxyConfigForCurrentUser`。手动代理开启，二者返回同一个未标注协议的端点，均有绕过规则；WinHTTP 无自动检测、无 PAC。这些形状分别触发浏览器快照已有的保守拒绝，和预览的“网页无法使用当前网络设置”一致。`f-windows-proxy-shape-and-host` 的 13 项定向测试通过，覆盖受管网络上下文、System 快照以及 WebView2 直连和 HTTPS CONNECT。真实预览的直连前台计时仍待验。本轮未写系统代理，也未操作桌面。脱敏配置形状见 `.gradle-coordinator/f-windows-proxy-config-shape.json`。
 
 ### F · macOS preview 对照
 

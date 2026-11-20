@@ -9,6 +9,22 @@
   "redistribution": "Artifacts are not committed; explicit immutable fetch only. Release body identifies the paired source commit.",
   "artifacts": [
     {
+      "name": "tachiyomi-zh.creativecomic-v1.6.4.apk",
+      "size": 65455,
+      "sha256": "5e37b7e20b846e561de47dc9e0aaefd49949b3a4aefb9e84d4d589e88ced636e",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/02402ef/tachiyomi-zh.creativecomic-v1.6.4.apk",
+      "releaseTag": "02402ef",
+      "sourceCommit": "02402ef9c33bcf23405cf6214c33ab160917a4c0"
+    },
+    {
+      "name": "tachiyomi-zh.creativecomic-v1.6.4.jar",
+      "size": 154776,
+      "sha256": "076e6e8ad393ca675baa7b8a797e3dfcedb15e11db21fa3f20f87b889f2f1976",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/02402ef/tachiyomi-zh.creativecomic-v1.6.4.jar",
+      "releaseTag": "02402ef",
+      "sourceCommit": "02402ef9c33bcf23405cf6214c33ab160917a4c0"
+    },
+    {
       "name": "tachiyomi-zh.hanabimanga-v1.6.7.apk",
       "size": 119715,
       "sha256": "0e6e9e58e40add19002d1927f986f14b5f014076eb4c265966be98e0dabaf32f",

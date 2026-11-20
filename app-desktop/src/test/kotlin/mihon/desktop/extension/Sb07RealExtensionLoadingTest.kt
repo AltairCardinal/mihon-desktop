@@ -73,7 +73,13 @@ class Sb07RealExtensionLoadingTest {
     fun `fixed paired artifacts authenticate and construct original source code`(
         slug: String,
         @TempDir directory: File,
-    ) = runBlocking<Unit> {
+    ) = checkPairedArtifacts(slug, directory)
+
+    @Test
+    fun `CCC official paired artifacts authenticate and load the original source`(@TempDir directory: File) =
+        checkPairedArtifacts("creativecomic", directory, expectedSourceId = 8_346_821_279_138_091_413L)
+
+    private fun checkPairedArtifacts(slug: String, directory: File, expectedSourceId: Long? = null) = runBlocking<Unit> {
         Sb07RealExtensionFixture.isolatePreferences()
         assertEquals("mihon.desktop.platform.IsolatedDesktopPreferences", Preferences.userRoot().javaClass.name)
         listOf("apk", "jar").forEach { kind ->
@@ -93,6 +99,9 @@ class Sb07RealExtensionLoadingTest {
             )
             val loaded = Sb07RealExtensionFixture.load(slug, File(directory, "extension"))
             try {
+                if (expectedSourceId != null) {
+                    assertEquals(listOf(expectedSourceId), loaded.map { it.source.id })
+                }
                 loaded.forEach { extension ->
                     assertNotSame(javaClass.classLoader, extension.source.javaClass.classLoader)
                     assertTrue(extension.source.id != 0L)

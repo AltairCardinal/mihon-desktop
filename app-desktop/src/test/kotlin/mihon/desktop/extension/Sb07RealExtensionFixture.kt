@@ -30,6 +30,7 @@ internal object Sb07RealExtensionFixture {
         "jinmantiantang" to "1.6.64",
         "picacomic" to "1.6.14",
         "noyacg" to "1.6.8",
+        "creativecomic" to "1.6.4",
     )
 
     val repositoryRoot: Path = generateSequence(Path.of("").toAbsolutePath()) { it.parent }
