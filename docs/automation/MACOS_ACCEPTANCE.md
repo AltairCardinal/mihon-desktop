@@ -85,6 +85,10 @@ flowchart TD
 
 同机做跨传输对照时，分别核对 HTTP CONNECT 目标和 SOCKSv5 CONNECT 目标。命名 HTTPS 夹具用于证明拒绝代理确实被使用，IPv4、IPv6 和 `localhost` 监听器用于证实是否发生直连。直接 URLSession 配对的结果只用于定位可复现层级。若观测窗口内两侧均未收到连接，保留 pending，不把它算作代理通过。2026-11-20 的两组探针与数据见[路线图](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)。
 
+比较 `connectionProxyDictionary` 与 `proxyConfigurations` 时，先用不含用户设置的合成字典确认代理选择，再用两侧实际连接确认出口。macOS 14.8.4 上，即使清空例外并关闭简单主机名排除，`CFNetworkCopyProxiesForURL` 仍对 IPv4、IPv6 回环和 `localhost` 返回 `kCFProxyTypeNone`。两条 URLSession 路径的回环目标均直接到达源站，命名 HTTPS 对照均经拒绝代理。将选择函数结果单独记录可定位代理配置层级，产品验收仍以真实 WKWebView 连接为准。
+
+对照其他浏览器引擎时，使用独立配置和仅拒绝的本地代理，并按夹具精确目标计数。Chrome headless 等待 DOM 输出在这台 Mac 上超时，改用 LaunchServices 后台包装器，核对 DevTools 端口文件已创建、在固定窗口采集两侧 TCP，以及所启动进程已退出。Chrome 150 首航应用 `--proxy-bypass-list=<-loopback>` 后，五个夹具目标到达代理、源站零 TCP。结果只用于筛选引擎，嵌入宿主和产品包仍需运行相应接线测试。[Chromium 回环代理规则](https://chromium.googlesource.com/chromium/src/+/main/net/docs/proxy.md#implicit-bypass-rules)
+
 该场景现用回环 CONNECT 和独立生成的 `.local` 测试 CA。对照中，同一 JVM 与原生桥接能够完成公开 CA 的 HTTPS 导航，但 `.test` 测试域通过逐次证书校验后仍被系统层拒绝，网络进程返回 `NSURLErrorDomain -1200`。`.local` 对照完成了登录和 Cookie 校验请求。测试动态库只信任固定夹具域的临时 CA，代理只转接本轮回环端口。应用资源构建不包含测试信任入口，验收过程无需写入钥匙串或修改 ATS 配置。[Apple ATS 与本机域名说明](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CocoaKeys.html)
 
 验收基础设施发生变化时，可复制已核对的既有正式包并使用全新 profile 验证启动/原生/关停链；报告必须写清使用的旧候选版本，不冒充本轮产品构建。构建空间预算只适用于实际构建，不是执行已有候选的硬门槛。不要因既有包可验证流程而跳过功能任务要求的当前候选构建。
