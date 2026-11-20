@@ -49,6 +49,12 @@
       "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.jinmantiantang-v1.6.64.jar"
     },
     {
+      "name": "tachiyomi-zh.komiic-v1.6.11.apk",
+      "size": 59263,
+      "sha256": "25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.komiic-v1.6.11.apk"
+    },
+    {
       "name": "tachiyomi-zh.noyacg-v1.6.8.apk",
       "size": 81807,
       "sha256": "4e858fd57d491577de35d7e9c5b95c0f435a5885c80838860fee1a3c2ccd7af8",

@@ -29,6 +29,7 @@ internal object Sb07RealExtensionFixture {
         "tongli" to "1.6.1",
         "jinmantiantang" to "1.6.64",
         "picacomic" to "1.6.14",
+        "komiic" to "1.6.11",
         "noyacg" to "1.6.8",
         "creativecomic" to "1.6.4",
     )

@@ -35,10 +35,8 @@ internal fun resolveDex2JarMethodName(
  * them with VerifyError on JVM 8+). This editor re-reads each class through ASM
  * with COMPUTE_FRAMES so all frame tables are recomputed from scratch.
  *
- * The ClassWriter uses a lenient getCommonSuperClass() that falls back to
- * java/lang/Object when a supertype is not on the classpath — which is safe
- * and avoids failures for classes that extend android.* types only present as
- * our stub layer.
+ * The ClassWriter resolves the converted archive's classes before consulting
+ * the host classpath, then falls back to java/lang/Object for unknown types.
  */
 object BytecodeEditor {
 
@@ -57,12 +55,15 @@ object BytecodeEditor {
                 .filterKeys { it.endsWith(".class") }
                 .mapKeys { (name) -> name.removeSuffix(".class") }
             val methodNameResolver = HostMethodNameResolver(inputClasses.keys)
+            val archiveParents = inputClasses.mapNotNull { (name, bytes) ->
+                runCatching { ClassReader(bytes).superName }.getOrNull()?.let { name to it }
+            }.toMap()
             val erasedAllocationRepair = Dex2JarErasedAllocationRepair(inputClasses)
             JarOutputStream(outputJar.outputStream()).use { out ->
                 entries.forEach { entry ->
                     val inputBytes = entryBytes.getValue(entry.name)
                     val outputBytes = if (entry.name.endsWith(".class")) {
-                        fixClass(inputBytes, methodNameResolver, erasedAllocationRepair)
+                        fixClass(inputBytes, methodNameResolver, erasedAllocationRepair, archiveParents)
                     } else {
                         inputBytes
                     }
@@ -83,13 +84,14 @@ object BytecodeEditor {
         bytes: ByteArray,
         methodNameResolver: HostMethodNameResolver,
         erasedAllocationRepair: Dex2JarErasedAllocationRepair,
+        archiveParents: Map<String, String>,
     ): ByteArray {
         return try {
             val reader = ClassReader(bytes)
             val classNode = ClassNode(Opcodes.ASM9)
             reader.accept(classNode, ClassReader.SKIP_FRAMES)
             erasedAllocationRepair.repair(classNode)
-            val writer = LenientClassWriter(reader, ClassWriter.COMPUTE_FRAMES)
+            val writer = LenientClassWriter(reader, ClassWriter.COMPUTE_FRAMES, archiveParents)
             val visitor = MethodCallRepairingClassVisitor(writer, methodNameResolver)
             // Existing frames were skipped while reading; let COMPUTE_FRAMES redo them.
             classNode.accept(visitor)
@@ -195,9 +197,21 @@ object BytecodeEditor {
     private class LenientClassWriter(
         reader: ClassReader,
         flags: Int,
+        private val archiveParents: Map<String, String>,
     ) : ClassWriter(reader, flags) {
 
+        private fun archiveHierarchy(type: String): Set<String> = buildSet {
+            var current: String? = type
+            while (current != null && add(current)) {
+                current = archiveParents[current]
+            }
+        }
+
         override fun getCommonSuperClass(type1: String, type2: String): String {
+            if (type1 in archiveParents || type2 in archiveParents) {
+                val secondHierarchy = archiveHierarchy(type2)
+                archiveHierarchy(type1).firstOrNull { it in secondHierarchy }?.let { return it }
+            }
             return try {
                 super.getCommonSuperClass(type1, type2)
             } catch (_: Exception) {

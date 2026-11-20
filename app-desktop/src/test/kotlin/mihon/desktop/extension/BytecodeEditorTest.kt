@@ -1,13 +1,14 @@
 package mihon.desktop.extension
 
-import io.kotest.matchers.shouldBe
 import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.Label
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
@@ -27,13 +28,13 @@ class BytecodeEditorTest {
     lateinit var tempDir: File
 
     /** Builds a minimal valid class bytecode via ASM. */
-    private fun buildSimpleClass(className: String = "TestClass"): ByteArray {
+    private fun buildSimpleClass(className: String = "TestClass", parent: String = "java/lang/Object"): ByteArray {
         val cw = ClassWriter(ClassWriter.COMPUTE_FRAMES)
-        cw.visit(Opcodes.V11, Opcodes.ACC_PUBLIC, className, null, "java/lang/Object", null)
+        cw.visit(Opcodes.V11, Opcodes.ACC_PUBLIC, className, null, parent, null)
         val mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null)
         mv.visitCode()
         mv.visitVarInsn(Opcodes.ALOAD, 0)
-        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false)
+        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, parent, "<init>", "()V", false)
         mv.visitInsn(Opcodes.RETURN)
         mv.visitMaxs(1, 1)
         mv.visitEnd()
@@ -94,6 +95,60 @@ class BytecodeEditorTest {
         java.net.URLClassLoader(arrayOf(output.toURI().toURL())).use { cl ->
             val cls = cl.loadClass("TestClass")
             cls.getDeclaredConstructor().newInstance() // must not throw
+        }
+    }
+
+    @Test
+    fun `fixBytecode uses a common parent that exists only in the archive`() {
+        val base = "fixture/ArchiveBase"
+        val left = "fixture/ArchiveLeft"
+        val right = "fixture/ArchiveRight"
+        val choose = "fixture/ArchiveChoose"
+        val code = ClassWriter(0)
+        code.visit(Opcodes.V11, Opcodes.ACC_PUBLIC, choose, null, "java/lang/Object", null)
+        code.visitMethod(
+            Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC,
+            "choose",
+            "(ZL$left;L$right;)Ljava/lang/Class;",
+            null,
+            null,
+        )
+            .apply {
+                visitCode()
+                val loadRight = Label()
+                val joined = Label()
+                visitVarInsn(Opcodes.ILOAD, 0)
+                visitJumpInsn(Opcodes.IFEQ, loadRight)
+                visitVarInsn(Opcodes.ALOAD, 1)
+                visitJumpInsn(Opcodes.GOTO, joined)
+                visitLabel(loadRight)
+                visitVarInsn(Opcodes.ALOAD, 2)
+                visitLabel(joined)
+                visitMethodInsn(Opcodes.INVOKEVIRTUAL, base, "getClass", "()Ljava/lang/Class;", false)
+                visitInsn(Opcodes.ARETURN)
+                visitMaxs(1, 3)
+                visitEnd()
+            }
+        code.visitEnd()
+        val input = buildJar(
+            "$base.class" to buildSimpleClass(base),
+            "$left.class" to buildSimpleClass(left, base),
+            "$right.class" to buildSimpleClass(right, base),
+            "$choose.class" to code.toByteArray(),
+        )
+        val output = File(tempDir, "output.jar")
+
+        BytecodeEditor.fixBytecode(input, output)
+
+        java.net.URLClassLoader(arrayOf(output.toURI().toURL())).use { loader ->
+            val leftClass = loader.loadClass(left.replace('/', '.'))
+            val rightClass = loader.loadClass(right.replace('/', '.'))
+            val method = loader.loadClass(choose.replace('/', '.'))
+                .getMethod("choose", Boolean::class.javaPrimitiveType, leftClass, rightClass)
+            val leftValue = leftClass.getDeclaredConstructor().newInstance()
+            val rightValue = rightClass.getDeclaredConstructor().newInstance()
+            method.invoke(null, true, leftValue, rightValue) shouldBe leftClass
+            method.invoke(null, false, leftValue, rightValue) shouldBe rightClass
         }
     }
 

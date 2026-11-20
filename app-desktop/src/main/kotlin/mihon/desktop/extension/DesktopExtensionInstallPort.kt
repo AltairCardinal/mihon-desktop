@@ -1,5 +1,7 @@
 package mihon.desktop.extension
 
+import com.android.apksig.apk.ApkUtils
+import com.android.apksig.util.DataSources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,6 +19,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -224,7 +227,8 @@ internal class DesktopExtensionInstallPort(
     ): ExtensionInstallRollbackToken = storageBoundary {
         val install = prepared[token.value] ?: failStorage("Unknown prepared extension token")
         val declared = install.artifact.declaredSha256
-        if (declared != null && !declared.equals(install.download.sha256(), ignoreCase = true)) {
+        val digest by lazy { install.download.sha256() }
+        if (declared != null && !declared.equals(digest, ignoreCase = true)) {
             failMalformed("Downloaded extension digest mismatch")
         }
 
@@ -262,7 +266,25 @@ internal class DesktopExtensionInstallPort(
                 install.extensionClass = ManifestClassExtractor.extractFromApk(install.download)
                     ?.takeIf(String::isNotBlank)
                     ?: failMalformed("APK manifest does not declare an extension provider")
-                validateDeclaredClass(install.artifact, install.extensionClass.orEmpty().split(':'))
+                if (install.extensionClass == KEIYOUSHI_GENERATED_PROVIDER && digest == KOMIIC_1_6_11_APK) {
+                    val packageName = try {
+                        RandomAccessFile(install.download, "r").use {
+                            val manifest = ApkUtils.getAndroidManifest(DataSources.asDataSource(it))
+                            ApkUtils.getPackageNameFromBinaryAndroidManifest(manifest)
+                        }
+                    } catch (error: Exception) {
+                        failMalformed("Invalid generated extension APK manifest", error)
+                    }
+                    if (packageName != install.artifact.packageName) {
+                        failMalformed("Extension APK manifest package does not match ${install.artifact.packageName}")
+                    }
+                    if (install.artifact.sources.isEmpty()) {
+                        failMalformed("Generated APK extension requires declared Source identities")
+                    }
+                    install.strictProvider = true
+                } else {
+                    validateDeclaredClass(install.artifact, install.extensionClass.orEmpty().split(':'))
+                }
                 val converted = when (
                     val conversion = apkConverter.convertDetailed(
                         install.download,
@@ -528,6 +550,10 @@ internal class DesktopExtensionInstallPort(
     )
 
     private companion object {
+        const val KEIYOUSHI_GENERATED_PROVIDER = "keiyoushi.source.Generated"
+
+        // This exact signed AXML and its shared entry were verified together.
+        const val KOMIIC_1_6_11_APK = "25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e"
         const val RECOVERY_MAGIC = 0x4D484E52
         const val MAX_RECOVERY_ENTRY_BYTES = 512 * 1024 * 1024
     }

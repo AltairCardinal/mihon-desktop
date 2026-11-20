@@ -39,6 +39,10 @@ Keiyoushi 当前同时发布 APK 与签名 JAR；Desktop 的全量兼容调查�
   sidecar 的 `strictProvider=true` 使安装校验与后续 reload 都只使用此入口，禁止
   ServiceLoader/扫描兜底。旧 sidecar 默认 false；没有 manifest 的旧 JVM JAR 继续沿用
   package-prefix 校验与原有发现流程，APK Legacy 安装边界保持不变。
+- Komiic 1.6.11 的固定签名 APK 可走 Legacy 安装路径。仅已核对的完整 APK SHA-256 与
+  单个 `keiyoushi.source.Generated` 同时匹配时，允许该共享入口。先通过仓库签名验证，
+  再核对二进制清单包名和非空目录图源 ID，转换后以 `strictProvider` 校验实际入口、
+  类加载器归属和图源 ID 集合。其他 APK 继续使用原包名前缀。JVM JAR 的选择优先级不变。
 - 签名验证必须先在下载的原始 JAR 上完成。若 Desktop 为平台 ABI 兼容而生成本地运行时
   派生 JAR，只允许执行文档化的窄范围字节码适配，并移除已经失效的原始签名元数据；
   派生 JAR 不得被当作仓库签名制品再次传播或建立新信任。
@@ -54,6 +58,9 @@ Keiyoushi 当前同时发布 APK 与签名 JAR；Desktop 的全量兼容调查�
   回滚到旧 JAR、sidecar 和 runtime snapshot。
 - APK→JAR 保留为 Legacy capability，但不承诺任意历史 APK 都能无损转换；不得继续为
   Keiyoushi 当前 JAR 已解决的问题增加 DEX 类型猜测或扩展特例。
+- 重算 JVM 栈帧时优先使用待转换归档内的父类链，允许分支合并到宿主类路径看不到的
+  归档父类。缺少已知共同父类时沿用宿主查找和原有回退。转换器只使用归档中的类头，
+  不推断中间类型，也不修改已安装 JAR。
 - APK→JAR 的失败必须保留“检查输入、准备工作区、DEX 转换、字节码重写、复制资源、发布
   输出、清理”阶段以及原始异常。仅文件被临时占用等可恢复的文件系统失败重试一次；确定性
   的格式、DEX 或字节码失败不得重试。转换失败与随后发生的 source discovery/runtime 加载
