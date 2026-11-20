@@ -7,6 +7,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import mihon.desktop.ui.browse.SourceBrowseTestModeBridge
 
 internal fun Route.sourceBrowserTestRoutes(fixture: () -> SourceBrowserTestFixture?) {
     post("/test/source-browser/prepare") {
@@ -21,6 +22,18 @@ internal fun Route.sourceBrowserTestRoutes(fixture: () -> SourceBrowserTestFixtu
                 call.respondText("{}", ContentType.Application.Json, HttpStatusCode.Forbidden)
             }
         }
+    }
+    post("/test/source-browser/reload") {
+        val owner = fixture()?.takeIf { it.active() }
+        val generation = call.request.queryParameters["generation"]?.toLongOrNull()
+        val port = SourceBrowseTestModeBridge.port
+        val status = when {
+            owner == null -> HttpStatusCode.ServiceUnavailable
+            generation == null || generation <= 0 -> HttpStatusCode.BadRequest
+            port?.reloadFixture(owner.source, generation, owner::active) == true -> HttpStatusCode.OK
+            else -> HttpStatusCode.Conflict
+        }
+        call.respondText("{}", ContentType.Application.Json, status)
     }
     get("/test/source-browser/state") {
         val owner = fixture()

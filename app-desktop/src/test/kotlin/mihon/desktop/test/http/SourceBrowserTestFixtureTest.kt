@@ -2,6 +2,10 @@ package mihon.desktop.test.http
 
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -9,7 +13,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopNetworkHelper
+import mihon.desktop.ui.browse.DesktopSourceLoginUiActions
 import mihon.desktop.ui.browse.SourceBrowseQueryCoordinator
+import mihon.desktop.ui.browse.SourceBrowseTestModeBridge
+import mihon.desktop.ui.browse.SourceBrowseTestModeObservationPort
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -89,6 +96,69 @@ class SourceBrowserTestFixtureTest {
     }
 
     @Test
+    fun `fixture reload advances the live page generation once and rejects stale or closed callers`(
+        @TempDir root: File,
+    ) = runBlocking {
+        val previous = Injekt
+        val context = initDesktopDIForTest(root, inMemoryDesktopPreferenceStore())
+        var fixture: SourceBrowserTestFixture? = null
+        var port: SourceBrowseTestModeObservationPort? = null
+        val server = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
+            testHttpServer(sourceBrowserFixture = { fixture })
+        }.start()
+        try {
+            val base = "http://127.0.0.1:${server.resolvedConnectors().single().port}"
+            fixture = SourceBrowserTestFixture(root, Injekt.get(), base, verifyProfile = {})
+            assertEquals(200, request(base, "/test/source-browser/prepare", post = true).statusCode())
+            val source = requireNotNull(Injekt.get<SourceManager>().get(SOURCE_ID))
+            val coordinator = SourceBrowseQueryCoordinator(SourceMangaSearchService())
+            coordinator.load(source, 1, SourceQuery.Popular)
+            val initial = requireNotNull(coordinator.state).request
+            val reload = "/test/source-browser/reload"
+            val route = "$reload?generation=${initial.generation}"
+            assertEquals(409, request(base, route, post = true).statusCode())
+
+            val livePort = SourceBrowseTestModeObservationPort(
+                sourceId = source.id,
+                coordinator = coordinator,
+                scope = CoroutineScope(Dispatchers.Default),
+                currentLogin = { null },
+                setLogin = {},
+                loginActions = DesktopSourceLoginUiActions({ _, _ -> false }, { false }),
+                pageSource = source,
+            )
+            port = livePort
+            SourceBrowseTestModeBridge.install(livePort)
+            assertEquals(400, request(base, reload, post = true).statusCode())
+            val competingCalls = List(2) {
+                async(Dispatchers.IO) { request(base, route, post = true).statusCode() }
+            }
+            assertEquals(listOf(200, 409), competingCalls.awaitAll().sorted())
+
+            val latest = requireNotNull(coordinator.state)
+            assertTrue(latest is SourceQueryState.Failure)
+            assertEquals(initial.copy(generation = initial.generation + 1), latest.request)
+            assertEquals(409, request(base, route, post = true).statusCode())
+
+            livePort.close()
+            val closedRoute = "$reload?generation=${latest.request.generation}"
+            assertEquals(409, request(base, closedRoute, post = true).statusCode())
+            assertSame(latest, coordinator.state)
+            val state = Json.parseToJsonElement(request(base, "/test/source-browser/state").body()).jsonObject
+            assertEquals("2", state.getValue("unauthorized").jsonPrimitive.content)
+        } finally {
+            port?.let {
+                it.close()
+                SourceBrowseTestModeBridge.clear(it)
+            }
+            fixture?.close()
+            server.stop(0, 0)
+            context.closeAndJoin()
+            Injekt = previous
+        }
+    }
+
+    @Test
     fun `ordinary profile cannot register or authenticate a fixture`(@TempDir root: File) = runBlocking {
         DesktopNetworkHelper(root.resolve("cache"), root.resolve("cookies.json")).use { helper ->
             var fixture: SourceBrowserTestFixture? = null
@@ -100,6 +170,7 @@ class SourceBrowserTestFixtureTest {
                 fixture = SourceBrowserTestFixture(root, helper, base)
                 assertEquals(403, request(base, "/test/source-browser/prepare", post = true).statusCode())
                 assertEquals(503, request(base, "/test/source-browser/site/login", post = true).statusCode())
+            assertEquals(503, request(base, "/test/source-browser/reload?generation=1", post = true).statusCode())
             } finally {
                 fixture?.close()
                 server.stop(0, 0)

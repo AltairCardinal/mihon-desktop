@@ -135,7 +135,10 @@ class SourceBrowseQueryCoordinator(
         page: Int,
         query: SourceQuery,
         onStarted: (SourceQueryState) -> Unit = {},
-    ): SourceQueryState = loadPrepared(source, page, query, null, onStarted)
+    ): SourceQueryState = checkNotNull(loadPrepared(source, page, query, null, onStarted))
+
+    internal suspend fun reloadFixture(source: Source, request: SourcePageRequest): Boolean =
+        loadPrepared(source, 1, request.query, null, {}, expectedRequest = request) != null
 
     internal suspend fun loadSearch(
         source: Source,
@@ -149,16 +152,18 @@ class SourceBrowseQueryCoordinator(
         }
         preparedMetadata.set(metadata)
         val prepared = metadata?.error?.let(SourceFilterResult::Failure) ?: prepareSourceFilters(source)
-        loadPrepared(
-            source,
-            1,
-            SourceQuery.Search(
-                query,
-                (prepared as? SourceFilterResult.Content)?.filters
-                    ?: eu.kanade.tachiyomi.source.model.FilterList(),
+        checkNotNull(
+            loadPrepared(
+                source,
+                1,
+                SourceQuery.Search(
+                    query,
+                    (prepared as? SourceFilterResult.Content)?.filters
+                        ?: eu.kanade.tachiyomi.source.model.FilterList(),
+                ),
+                (prepared as? SourceFilterResult.Failure)?.error,
+                onStarted,
             ),
-            (prepared as? SourceFilterResult.Failure)?.error,
-            onStarted,
         )
     }
 
@@ -168,7 +173,8 @@ class SourceBrowseQueryCoordinator(
         query: SourceQuery,
         preparationError: AppError?,
         onStarted: (SourceQueryState) -> Unit,
-    ): SourceQueryState {
+        expectedRequest: SourcePageRequest? = null,
+    ): SourceQueryState? {
         val pending = CompletableDeferred<SourceQueryState>()
         var shared: CompletableDeferred<SourceQueryState>? = null
         var previous: SourceQueryState? = null
@@ -176,6 +182,11 @@ class SourceBrowseQueryCoordinator(
         lateinit var key: SourceLoadKey
         val sourceId = failureIdentity?.sourceId ?: guardSourceOperation(SourceOperationPhase.METADATA) { source.id }
         val started = synchronized(lock) {
+            if (expectedRequest != null &&
+                (authoritativeState?.request != expectedRequest || authoritativeState?.isLoading != false)
+            ) {
+                return null
+            }
             if (page == 1) generation += 1
             request = SourcePageRequest(sourceId, page, generation, query)
             key = request.loadKey()

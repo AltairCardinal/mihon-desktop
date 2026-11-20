@@ -373,7 +373,7 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
         val loginCopy = remember { desktopSourceLoginCopy { it.localized() } }
         val initialLoginState = LocalSourceLoginDialogInitialState.current
         var sourceLoginUiState by remember { mutableStateOf(initialLoginState) }
-        val testModePort = remember(queryCoordinator, scope, loginUiActions) {
+        val testModePort = remember(queryCoordinator, scope, loginUiActions, source) {
             SourceBrowseTestModeObservationPort(
                 sourceId,
                 queryCoordinator,
@@ -381,6 +381,7 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
                 currentLogin = { sourceLoginUiState },
                 setLogin = { sourceLoginUiState = it },
                 loginActions = loginUiActions,
+                pageSource = source,
             )
         }
         DisposableEffect(testModePort) {

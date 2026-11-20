@@ -172,6 +172,12 @@ identity 仍匹配的队列项。
 
 读取控制仍按下文原有 owner／generation／范围及最长30秒约束设置；必须观察实际HOLDING，只有ARMED不能证明匹配被挂起。自动配对开关通过真实界面启用并读回当前状态，夹具不代替用户导航或设置输入。
 
+### 固定图源夹具的同页重载（Test Mode）
+
+`POST /test/source-browser/reload?generation=<当前代次>` 仅在固定回环夹具已准备、真实夹具图源页仍挂载时可用。由该页查询协调器用当前查询重新加载第一页，等待请求结束后返回 200。调用方用 `GET /test/state` 的 `source.request` 读取代次，以 `GET /test/source-browser/state` 核对真实目录计数。
+
+代次缺失或无效返回 400。页面离开、请求已变更或正在加载返回 409。同一代次的竞争调用至多启动一次。夹具未准备或已关闭返回 503。此路由不接收任意图源、查询、地址或会话材料，也不替代浏览器窗口的原生归还动作。
+
 ## Reader
 
 ### `GET /reader/state`

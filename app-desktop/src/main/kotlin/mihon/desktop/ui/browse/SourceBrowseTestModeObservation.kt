@@ -1,5 +1,6 @@
 package mihon.desktop.ui.browse
 
+import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
@@ -90,6 +91,7 @@ class SourceBrowseTestModeObservationPort(
         operation()
         true
     },
+    private val pageSource: Source? = null,
 ) {
     private val lock = Any()
     private val dispatcher = requireNotNull(scope.coroutineContext[ContinuationInterceptor]) as CoroutineDispatcher
@@ -177,6 +179,18 @@ class SourceBrowseTestModeObservationPort(
             if (current) requireNotNull(result) else failure(SourceBrowseTestFailureCode.STALE_GENERATION)
         }
     }
+
+    internal suspend fun reloadFixture(source: Source, generation: Long, fixtureActive: () -> Boolean): Boolean =
+        withContext(dispatcher) {
+            if (pageSource !== source || SourceBrowseTestModeBridge.port !== this@SourceBrowseTestModeObservationPort ||
+                synchronized(lock) { closed } || !fixtureActive()
+            ) {
+                return@withContext false
+            }
+            val request = coordinator.state?.request?.takeIf { it.generation == generation && it.sourceId == sourceId }
+                ?: return@withContext false
+            coordinator.reloadFixture(source, request)
+        }
 
     fun close() = synchronized(lock) {
         closed = true
