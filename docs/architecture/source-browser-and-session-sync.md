@@ -306,6 +306,8 @@ WKWebView + WKWebsiteDataStore/WKHTTPCookieStore，AppKit 主线程操作，复�
 
 同一台 macOS 14.8.4 的独立探针给首选 CONNECT 配置增加 `matchDomains`，明确匹配回环 IP 与 `localhost`，并禁用失败回退。回环的 HTTP 及 HTTPS 首航仍直达源站。域名匹配配置不能作为这两种目的地的代理强制依据。
 
+独立传输对照中，macOS 14.8.4 的 `WKWebView` 在禁用失败回退的 HTTP CONNECT 及 SOCKSv5 下，都对 IPv4、IPv6 回环和 `localhost` 发出直连。两个配置在命名 HTTPS 夹具上均由代理收到精确目标。直接使用临时 `URLSession` 和显式 CONNECT 也复现了回环直连。上游 WebKit 将数据存储的代理配置应用到 `NSURLSessionConfiguration`，但这组实测没有定位系统实现中具体选择直连的分支。 [Apple 代理配置](https://developer.apple.com/documentation/network/proxyconfiguration) [WebKit 的 URLSession 接线](https://raw.githubusercontent.com/WebKit/WebKit/main/Source/WebKit/NetworkProcess/cocoa/NetworkSessionCocoa.mm)
+
 同机的独立 WebKit 对照还发现，`WKContentRuleList` 能屏蔽已测的 HTTP 请求，但 HTTPS 首航和页面预连接仍能发出 TLS 起始，叠加导航 delegate 取消也不能阻止。代理出口治理须以实际 TCP/TLS 连接为验收边界，内容规则与导航取消只能作为页面层防护。 [Apple WebKit 内容规则](https://developer.apple.com/documentation/webkit/wkcontentruleliststore?language=objc)
 
 macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：

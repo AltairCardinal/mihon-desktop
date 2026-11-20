@@ -83,6 +83,8 @@ flowchart TD
 
 在已验证的 macOS 14.8.4 上，给优先的 CONNECT 配置增加 `ProxyConfiguration.matchDomains` 并禁用失败回退，回环 IP 与 `localhost` 的 HTTPS 仍直接向源站发出 TLS 起始。夹具域名的 HTTPS 走代理。验收 CONNECT 配置时应包含回环 IP 和 `localhost` 两组对照，域匹配本身不足以证明出口受控。
 
+同机做跨传输对照时，分别核对 HTTP CONNECT 目标和 SOCKSv5 CONNECT 目标。命名 HTTPS 夹具用于证明拒绝代理确实被使用，IPv4、IPv6 和 `localhost` 监听器用于证实是否发生直连。直接 URLSession 配对的结果只用于定位可复现层级。若观测窗口内两侧均未收到连接，保留 pending，不把它算作代理通过。2026-11-20 的两组探针与数据见[路线图](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)。
+
 该场景现用回环 CONNECT 和独立生成的 `.local` 测试 CA。对照中，同一 JVM 与原生桥接能够完成公开 CA 的 HTTPS 导航，但 `.test` 测试域通过逐次证书校验后仍被系统层拒绝，网络进程返回 `NSURLErrorDomain -1200`。`.local` 对照完成了登录和 Cookie 校验请求。测试动态库只信任固定夹具域的临时 CA，代理只转接本轮回环端口。应用资源构建不包含测试信任入口，验收过程无需写入钥匙串或修改 ATS 配置。[Apple ATS 与本机域名说明](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CocoaKeys.html)
 
 验收基础设施发生变化时，可复制已核对的既有正式包并使用全新 profile 验证启动/原生/关停链；报告必须写清使用的旧候选版本，不冒充本轮产品构建。构建空间预算只适用于实际构建，不是执行已有候选的硬门槛。不要因既有包可验证流程而跳过功能任务要求的当前候选构建。
