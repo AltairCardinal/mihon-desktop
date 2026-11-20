@@ -57,6 +57,31 @@ class SourceBrowserInputFixtureTest {
     }
 
     @Test
+    fun `timeline keeps the first trusted focused input separate from page readiness`() {
+        SourceBrowserInputFixture().use { fixture ->
+            fun timeline() = Json.parseToJsonElement(fixture.observations()).jsonObject
+                .getValue("firstObservedMicros").jsonObject
+            assertTrue(timeline().isEmpty())
+            assertEquals(204, post(fixture.eventsUrl, """{"kind":"ready"}"""))
+            val ready = timeline().getValue("ready").jsonPrimitive.content.toLong()
+            assertEquals(204, post(fixture.eventsUrl, """{"kind":"input","activeId":"words"}"""))
+            assertFalse(timeline().containsKey("input"))
+            fun focused(kind: String) = post(
+                fixture.eventsUrl,
+                """{"kind":"$kind","activeId":"words","activeTag":"INPUT","documentFocused":true,"trusted":true}""",
+            )
+            assertEquals(204, focused("focusin"))
+            assertEquals(204, focused("input"))
+            val first = timeline()
+            assertTrue(first.getValue("focusin").jsonPrimitive.content.toLong() >= ready)
+            assertTrue(first.getValue("input").jsonPrimitive.content.toLong() >=
+                first.getValue("focusin").jsonPrimitive.content.toLong())
+            assertEquals(204, focused("input"))
+            assertEquals(first, timeline())
+        }
+    }
+
+    @Test
     fun `invalid or over budget event bodies never count as input`() {
         SourceBrowserInputFixture().use { fixture ->
             assertEquals(400, post(fixture.eventsUrl, "not-json"))

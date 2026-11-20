@@ -279,6 +279,8 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 
 `f-windows-ime-visible-uia` 使用生产 Compose 浏览器窗口、WebView2 和新的中性回环夹具。Windows Graphics Capture 绑定 JVM PID 和 HWND 后获得一帧，690 个抽样像素中 502 个符合夹具背景，纯黑为零。外部工具首次画面未与目标匹配。使用返回的同一窗口对象前置并刷新一次后，截图同时显示真实网页及输入框。点击后，页面报告 `INPUT#words` 且已获得焦点，窗口线程语言 ID 为 `0x0804`。逐键发送 N、I 后出现系统中文候选，按空格提交“你”。实际 DOM 收到一次 compositionstart、三次 compositionupdate、一次 compositionend；截图确认提交后的汉字。回环关停返回 200，窗口闭合，测试 JVM 退出，定向任务通过。报告 `f-windows-ime-visible-uia-compositor.json`、`f-windows-ime-visible-uia-observation.json` 及日志位于 `.gradle-coordinator/`。实体输入法链路已验，可输入时间和物理显示扫描仍未测。
 
+`f-input-timing-window` 在新的生产 Compose/WebView2 窗口记录同一 JVM 单调时钟。从启动窗口到服务收到网页 `ready` 为 1,528 ms。前置并观察后手动点击，首次收到可信的输入框聚焦为 23,882 ms，发送 N 后首次收到可信的 `input` 为 31,078 ms，同时观察到系统拼音候选。后两项包含工具观察和操作等待，为本次成功输入的上界；最早稳定可输入时间及物理显示扫描仍未测。记录保留首个合格事件，忽略非可信或非聚焦事件。五项夹具测试及原生场景通过，关停返回 200，窗口和 JVM 已退出。证据见 `.gradle-coordinator/f-input-timing-window-observation.json` 和同名日志。
+
 ### F · macOS preview 对照
 
 同一台 macOS 14.8.4 x86_64 用项目 `preview` 构建路线图基线 `24ab8fc4e8` 和候选 `5f070be6bc`。两包的 Java 21.0.10、`libjvm.dylib` 和完整随包 JRE 树摘要一致，应用包树摘要分别复算并匹配清单。ZIP 比较采用相同的 Deflate 级别 6 和固定时间戳，两个归档均通过 CRC 核验。

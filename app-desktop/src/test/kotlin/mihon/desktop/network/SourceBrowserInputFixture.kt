@@ -7,6 +7,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -18,6 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** One local neutral page, shared by native host fixtures. Observations never claim an input was delivered. */
@@ -27,6 +29,8 @@ internal class SourceBrowserInputFixture(holdPageResponse: Boolean = false) : Au
     private val last = AtomicReference(JsonObject(emptyMap()))
     private val total = AtomicInteger()
     private val kinds = ConcurrentHashMap<String, AtomicInteger>()
+    private val timingStart = AtomicLong(System.nanoTime())
+    private val firstObservedMicros = ConcurrentHashMap<String, Long>()
     private val releasePage = if (holdPageResponse) CountDownLatch(1) else null
     private val pageRequested = AtomicBoolean()
     private val workers = releasePage?.let { Executors.newFixedThreadPool(2) }
@@ -95,7 +99,13 @@ internal class SourceBrowserInputFixture(holdPageResponse: Boolean = false) : Au
         server.start()
     }
 
+    fun markWindowOpenRequested() {
+        check(total.get() == 0)
+        timingStart.set(System.nanoTime())
+    }
+
     private fun receiveObservation(exchange: HttpExchange) {
+        val observedMicros = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - timingStart.get())
         val bytes = exchange.requestBody.use { it.readNBytes(4097) }
         if (bytes.size > 4096) {
             exchange.reply(413)
@@ -114,6 +124,13 @@ internal class SourceBrowserInputFixture(holdPageResponse: Boolean = false) : Au
             return
         }
         kinds.computeIfAbsent(checkNotNull(kind)) { AtomicInteger() }.incrementAndGet()
+        val trustedFocusedInput = (data["trusted"] as? JsonPrimitive)?.booleanOrNull == true &&
+            (data["documentFocused"] as? JsonPrimitive)?.booleanOrNull == true &&
+            (data["activeId"] as? JsonPrimitive)?.contentOrNull == "words" &&
+            (data["activeTag"] as? JsonPrimitive)?.contentOrNull == "INPUT"
+        if (kind == "ready" || (kind == "focusin" || kind == "input") && trustedFocusedInput) {
+            firstObservedMicros.merge(kind, observedMicros, ::minOf)
+        }
         total.incrementAndGet()
         last.set(data)
         exchange.reply(204)
@@ -123,6 +140,9 @@ internal class SourceBrowserInputFixture(holdPageResponse: Boolean = false) : Au
         put("accepted", total.get())
         put("kinds", buildJsonObject { kinds.toSortedMap().forEach { (name, count) -> put(name, count.get()) } })
         put("last", last.get())
+        put("firstObservedMicros", buildJsonObject {
+            firstObservedMicros.toSortedMap().forEach { (name, micros) -> put(name, micros) }
+        })
     }.toString()
 
     override fun close() {
@@ -163,7 +183,7 @@ internal class SourceBrowserInputFixture(holdPageResponse: Boolean = false) : Au
             function observe(kind,event){
               const active=document.activeElement;
               if(Object.hasOwn(counts,kind)) counts[kind]++;
-              const state={kind,activeId:active?.id||'',activeTag:active?.tagName||'',documentFocused:document.hasFocus(),key:event?.key||'',inputType:event?.inputType||''};
+              const state={kind,activeId:active?.id||'',activeTag:active?.tagName||'',documentFocused:document.hasFocus(),trusted:event?.isTrusted===true,key:event?.key||'',inputType:event?.inputType||''};
               document.querySelector('#focus-trace').textContent='网页焦点：'+state.activeTag+'#'+state.activeId+'；网页已聚焦：'+state.documentFocused+'；按键：'+counts.keydown+'；输入：'+counts.input+'；事件：'+kind;
               fetch('/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(state)}).catch(()=>{});
             }

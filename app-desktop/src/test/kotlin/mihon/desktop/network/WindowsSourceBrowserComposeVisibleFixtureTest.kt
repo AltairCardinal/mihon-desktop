@@ -81,6 +81,7 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
         val closed = CompletableDeferred<Unit>()
         val dependencies = DesktopUiDependencies.fromInjekt()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        fixture.markWindowOpenRequested()
         val app = scope.launchApplication {
             CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
                 DesktopSourceBrowserWindow(session) {
