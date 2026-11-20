@@ -21,6 +21,7 @@ data class CookieApplyRecord(
     val phase: CookieApplyPhase,
     val projectionId: String?,
     val committedRevision: Long? = null,
+    val materialParticipantId: String? = null,
 ) {
     override fun toString(): String = "CookieApplyRecord(phase=$phase, domainCount=${domains.size})"
 }
@@ -95,10 +96,21 @@ interface CookieApplyStore {
         base: CookieSnapshot,
         web: CookieSnapshot,
     ): CookieApplyPrepareResult
+    fun prepareWithMaterial(
+        operationId: String,
+        projectionId: String?,
+        base: CookieSnapshot,
+        web: CookieSnapshot,
+        materialParticipantId: String,
+    ): CookieApplyPrepareResult = CookieApplyPrepareResult.Rejected(CookieRejection.NeedsAdapter)
     fun commit(record: CookieApplyRecord): CookieApplyCommitResult
     fun inspect(operationId: String? = null): CookieApplyInspection
     fun finish(record: CookieApplyRecord, target: CookieSnapshot): Boolean
     fun repair(record: CookieApplyRecord?)
+}
+
+fun interface CookieApplyMaterialParticipant {
+    suspend fun settle(operationId: String, committed: Boolean): Boolean
 }
 
 enum class CookieProjectionResult { Applied, RetryableFailure, Unrepresentable }

@@ -107,7 +107,8 @@ class DesktopCookieApplyJournal(
 
     internal fun preflight(value: CookieApplyRecord): CookieRejection? {
         if (value.domains.size > 256 || value.scope.allowedHosts.size > 64 ||
-            value.operationId.length > 256 || value.scope.id.length > 256 || (value.projectionId?.length ?: 0) > 256
+            value.operationId.length > 256 || value.scope.id.length > 256 || (value.projectionId?.length ?: 0) > 256 ||
+            (value.materialParticipantId?.length ?: 0) > 256
         ) {
             return CookieRejection.BudgetExceeded
         }
@@ -134,6 +135,7 @@ class DesktopCookieApplyJournal(
         val reference = Regex("[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}")
         check(value.operationId.matches(reference) && value.scope.id.matches(reference))
         check(value.projectionId == null || value.projectionId.matches(reference))
+        check(value.materialParticipantId == null || value.materialParticipantId.matches(reference))
         check(value.committedRevision == null || value.committedRevision >= 0)
         check(value.scope.allowedHosts.size in 1..64 && value.domains.size in 1..256)
         check(value.scope.allowedHosts.all { SourceSessionMerge.canonicalCookieDomain(it) == it })

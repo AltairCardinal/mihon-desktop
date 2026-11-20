@@ -22,6 +22,83 @@ import kotlin.coroutines.CoroutineContext
 
 class CookieApplyTransactionTest {
     @Test
+    fun `material participant settles after native projection with the inspected commit proof`() = runTest {
+        for (committed in listOf(false, true)) {
+            val store = ControlledStore().also {
+                it.pending(committed)
+                it.active = it.active!!.copy(materialParticipantId = "material-owner")
+            }
+            val port = ControlledProjection()
+            val calls = mutableListOf<Pair<String, Boolean>>()
+            val participant = CookieApplyMaterialParticipant { operationId, proof ->
+                assertEquals(1, port.targets.size)
+                assertEquals(0, store.finishes)
+                assertInstanceOf(CookieApplyStatus.Blocked::class.java, store.status.value)
+                calls += operationId to proof
+                true
+            }
+            val transaction = CookieApplyTransaction(
+                store,
+                { port },
+                StandardTestDispatcher(testScheduler),
+                materialParticipantResolver = { participant },
+            )
+            val result = assertInstanceOf(CookieApplyResult.Applied::class.java, transaction.recover())
+            assertEquals(committed, result.committed)
+            assertEquals(listOf("attempt" to committed), calls)
+            assertEquals(1, store.finishes)
+        }
+    }
+
+    @Test
+    fun `missing and failing material participants preserve the pending gate`() = runTest {
+        val failures = listOf<CookieApplyMaterialParticipant?>(
+            null,
+            CookieApplyMaterialParticipant { _, _ -> false },
+            CookieApplyMaterialParticipant { _, _ -> error("Fixture settlement failure") },
+        )
+        for (participant in failures) {
+            val store = ControlledStore().also {
+                it.pending(committed = true)
+                it.active = it.active!!.copy(materialParticipantId = "material-owner")
+            }
+            val port = ControlledProjection()
+            val transaction = CookieApplyTransaction(
+                store,
+                { port },
+                StandardTestDispatcher(testScheduler),
+                materialParticipantResolver = { participant },
+            )
+            assertInstanceOf(CookieApplyResult.Pending::class.java, transaction.recover())
+            assertInstanceOf(CookieApplyStatus.Blocked::class.java, store.status.value)
+            assertEquals(0, store.finishes)
+        }
+    }
+
+    @Test
+    fun `replaced material participant cannot release the pending gate`() = runTest {
+        val store = ControlledStore().also {
+            it.pending(committed = true)
+            it.active = it.active!!.copy(materialParticipantId = "material-owner")
+        }
+        val replacement = CookieApplyMaterialParticipant { _, _ -> true }
+        lateinit var binding: CookieApplyMaterialParticipant
+        binding = CookieApplyMaterialParticipant { _, _ ->
+            binding = replacement
+            true
+        }
+        val port = ControlledProjection()
+        val transaction = CookieApplyTransaction(
+            store,
+            { port },
+            StandardTestDispatcher(testScheduler),
+            materialParticipantResolver = { binding },
+        )
+        assertInstanceOf(CookieApplyResult.Pending::class.java, transaction.recover())
+        assertEquals(0, store.finishes)
+    }
+
+    @Test
     fun `attempt claim is checked only after queued IO and rejects before preparation`() = runTest {
         val store = ControlledStore()
         val port = ControlledProjection()

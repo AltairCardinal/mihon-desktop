@@ -1,5 +1,11 @@
 package eu.kanade.tachiyomi.network
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.Cookie
@@ -21,6 +27,79 @@ import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 
 class DesktopCookieApplyStoreTest {
+    @Test
+    fun `material receipt survives marker loss and settles under the reopened participant`(@TempDir root: Path) =
+        runBlocking {
+            val file = root.resolve("cookies.json").toFile()
+            val url = okhttp3.HttpUrl.Builder().scheme("https").host("example.com").build()
+            val jar = DesktopCookieJar(file)
+            jar.receiveSetCookie(url, listOf("sid=before; Path=/; Max-Age=3600; SameSite=Strict"))
+            val base = jar.snapshot(CookieScope("material-scope", setOf(url.host)))
+            val web = base.copy(cookies = base.cookies.map { it.copy(value = "after") })
+            val prepared = assertInstanceOf(
+                CookieApplyPrepareResult.Prepared::class.java,
+                jar.prepareWithMaterial("material-op", null, base, web, "material-owner"),
+            )
+            assertInstanceOf(CookieApplyCommitResult.Committed::class.java, jar.commit(prepared.record))
+            assertEquals(
+                "3",
+                Json.parseToJsonElement(file.readText()).jsonObject.getValue("formatVersion").jsonPrimitive.content,
+            )
+            Files.delete(root.resolve("cookies.json.apply-journal/prepared.json"))
+            val reopened = DesktopCookieJar(file)
+            assertThrows(IOException::class.java) { reopened.get(url) }
+            val proof = assertInstanceOf(CookieApplyInspection.Target::class.java, reopened.inspect("material-op"))
+            assertEquals("material-owner", proof.record.materialParticipantId)
+            assertEquals(true, proof.committed)
+            val calls = mutableListOf<Pair<String, Boolean>>()
+            val participant = CookieApplyMaterialParticipant { operation, committed ->
+                calls += operation to committed
+                true
+            }
+            val transaction = CookieApplyTransaction(reopened, { null }, materialParticipantResolver = { participant })
+            assertInstanceOf(CookieApplyResult.Applied::class.java, transaction.recover())
+            assertEquals(listOf("material-op" to true), calls)
+            assertEquals("after", reopened.get(url).single().value)
+            assertEquals(
+                "2",
+                Json.parseToJsonElement(file.readText()).jsonObject.getValue("formatVersion").jsonPrimitive.content,
+            )
+        }
+
+    @Test
+    fun `material pending receipt with downgraded master format blocks actual HTTP`(@TempDir root: Path) {
+        MockWebServer().also { it.start() }.use { server ->
+            server.enqueue(MockResponse())
+            val url = server.url("/protected")
+            val file = root.resolve("cookies.json").toFile()
+            val jar = DesktopCookieJar(file)
+            jar.receiveSetCookie(url, listOf("sid=before; Path=/; Max-Age=3600; SameSite=Strict"))
+            val base = jar.snapshot(CookieScope("material-scope", setOf(url.host)))
+            val web = base.copy(cookies = base.cookies.map { it.copy(value = "after") })
+            val prepared = assertInstanceOf(
+                CookieApplyPrepareResult.Prepared::class.java,
+                jar.prepareWithMaterial("material-op", null, base, web, "material-owner"),
+            )
+            assertInstanceOf(CookieApplyCommitResult.Committed::class.java, jar.commit(prepared.record))
+            Files.delete(root.resolve("cookies.json.apply-journal/prepared.json"))
+            val original = Json.parseToJsonElement(file.readText()).jsonObject
+            file.writeText(
+                buildJsonObject {
+                    original.forEach { (key, value) -> if (key != "formatVersion") put(key, value) }
+                    put("formatVersion", 2)
+                }.toString(),
+                Charsets.UTF_8,
+            )
+            val reopened = DesktopCookieJar(file)
+            assertThrows(IOException::class.java) {
+                OkHttpClient.Builder().proxy(Proxy.NO_PROXY).cookieJar(reopened).build()
+                    .newCall(Request.Builder().url(url).build()).execute().close()
+            }
+            assertInstanceOf(CookieApplyStatus.RepairRequired::class.java, reopened.status.value)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
     @Test
     fun `restarted pending receipt restores current persistent authority without resurrecting session secrets`(
         @TempDir root: Path,

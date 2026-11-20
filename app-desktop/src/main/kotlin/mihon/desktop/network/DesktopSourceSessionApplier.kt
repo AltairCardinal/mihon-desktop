@@ -2,6 +2,7 @@ package mihon.desktop.network
 
 import com.sun.jna.Platform
 import eu.kanade.tachiyomi.network.CookieApplyDomain
+import eu.kanade.tachiyomi.network.CookieApplyMaterialParticipant
 import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookieApplyTransaction
 import eu.kanade.tachiyomi.network.CookieProjectionPort
@@ -26,6 +27,9 @@ class DesktopSourceSessionApplier(
         windowsCookieProjectionId(File(configDirectory, "source-browser/webview2"))
     }
     private val projection = AtomicReference<CookieProjectionPort?>()
+    private class MaterialBinding(val id: String, val participant: CookieApplyMaterialParticipant)
+
+    private val materialBinding = AtomicReference<MaterialBinding?>()
     private val bindingLock = Any()
 
     @Volatile private var active = true
@@ -33,6 +37,7 @@ class DesktopSourceSessionApplier(
         store = cookieJar,
         projectionResolver = { id -> projection.get()?.takeIf { it.id == id } },
         isOwnerActive = { active },
+        materialParticipantResolver = { id -> materialBinding.get()?.takeIf { it.id == id }?.participant },
     )
 
     fun bindProjection(port: DesktopCookieProjectionPort): AutoCloseable = synchronized(bindingLock) {
@@ -46,6 +51,40 @@ class DesktopSourceSessionApplier(
         }
         check(projection.compareAndSet(null, binding)) { "A Cookie projection is already registered" }
         AutoCloseable { projection.compareAndSet(binding, null) }
+    }
+
+    internal fun bindMaterialParticipant(id: String, port: CookieApplyMaterialParticipant): AutoCloseable =
+        synchronized(bindingLock) {
+            check(active) { "Cookie profile owner is closed" }
+            require(MATERIAL_PARTICIPANT_ID.matches(id)) { "Invalid session material participant" }
+            lateinit var binding: MaterialBinding
+            binding = MaterialBinding(
+                id,
+                CookieApplyMaterialParticipant { operationId, committed ->
+                    active && materialBinding.get() === binding && port.settle(operationId, committed)
+                },
+            )
+            check(materialBinding.compareAndSet(null, binding)) {
+                "A session material participant is already registered"
+            }
+            AutoCloseable { materialBinding.compareAndSet(binding, null) }
+        }
+
+    /** The caller must durably stage its materials under this same operation before applying. */
+    internal suspend fun applyWithMaterial(
+        operationId: String,
+        base: CookieSnapshot,
+        web: CookieSnapshot,
+        participantId: String,
+        tryClaim: () -> Boolean = { true },
+    ): CookieApplyResult {
+        if (!active) return CookieApplyResult.OwnerClosed
+        val binding = materialBinding.get()?.takeIf { it.id == participantId }
+            ?: return CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
+        val port = projection.get() ?: return CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
+        return transaction.applyWithMaterial(operationId, port.id, base, web, participantId) {
+            active && materialBinding.get() === binding && projection.get() === port && tryClaim()
+        }
     }
 
     suspend fun apply(
@@ -80,7 +119,12 @@ class DesktopSourceSessionApplier(
         synchronized(bindingLock) {
             active = false
             projection.set(null)
+            materialBinding.set(null)
         }
+    }
+
+    private companion object {
+        val MATERIAL_PARTICIPANT_ID = Regex("[a-z][a-z0-9.-]{0,63}")
     }
 }
 

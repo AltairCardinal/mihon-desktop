@@ -112,11 +112,29 @@ class DesktopCookieJar(
         projectionId: String?,
         base: CookieSnapshot,
         web: CookieSnapshot,
+    ): CookieApplyPrepareResult = prepareCookieApply(operationId, projectionId, base, web, null)
+
+    override fun prepareWithMaterial(
+        operationId: String,
+        projectionId: String?,
+        base: CookieSnapshot,
+        web: CookieSnapshot,
+        materialParticipantId: String,
+    ): CookieApplyPrepareResult = prepareCookieApply(operationId, projectionId, base, web, materialParticipantId)
+
+    private fun prepareCookieApply(
+        operationId: String,
+        projectionId: String?,
+        base: CookieSnapshot,
+        web: CookieSnapshot,
+        materialParticipantId: String?,
     ): CookieApplyPrepareResult = synchronized(
         mutationLock,
     ) {
         val journal = applyJournal ?: return@synchronized CookieApplyPrepareResult.StorageFailure
-        journal.preflight(makeRecord(operationId, projectionId, base.scope, base.cookies + web.cookies))?.let {
+        journal.preflight(
+            makeRecord(operationId, projectionId, base.scope, base.cookies + web.cookies, materialParticipantId),
+        )?.let {
             return@synchronized CookieApplyPrepareResult.Rejected(it)
         }
         try {
@@ -127,6 +145,11 @@ class DesktopCookieJar(
                     return@locked CookieApplyPrepareResult.RepairRequired
                 }
                 if (applyStatus.value != CookieApplyStatus.Ready) return@locked CookieApplyPrepareResult.Busy
+                if (materialParticipantId != null &&
+                    readAuthority()?.store?.applyReceipt?.record?.operationId == operationId
+                ) {
+                    return@locked CookieApplyPrepareResult.Rejected(CookieRejection.InvalidSnapshot)
+                }
                 val current = snapshotLocked(base.scope)
                 val merged = when (
                     val result = SourceSessionMerge.reconcile(
@@ -145,6 +168,7 @@ class DesktopCookieJar(
                     projectionId,
                     current.scope,
                     current.cookies + merged.cookies,
+                    materialParticipantId,
                 )
                 journal.preflight(proposedRecord)?.let { return@locked CookieApplyPrepareResult.Rejected(it) }
                 val record = journal.verified(proposedRecord)
@@ -296,7 +320,7 @@ class DesktopCookieJar(
                             CookieMutationOrigin.Clear
                         },
                         record,
-                        record.projectionId != null,
+                        record.projectionId != null || record.materialParticipantId != null,
                     ) {
                         if (prepared.clearHosts !=
                             null
@@ -348,10 +372,25 @@ class DesktopCookieJar(
                     return@locked CookieApplyInspection.Empty
                 }
                 if (authority == null ||
-                    (receipt?.pending == true && receipt.record.operationId != active.operationId)
+                    (
+                        receipt?.pending == true && (
+                            receipt.record.operationId != active.operationId ||
+                                receipt.record.materialParticipantId != active.materialParticipantId
+                            )
+                        )
                 ) {
                     applyStatus.value = CookieApplyStatus.RepairRequired(null)
                     return@locked CookieApplyInspection.RepairRequired(null)
+                }
+                if (receipt?.record?.operationId == active.operationId &&
+                    (active.materialParticipantId != null || receipt.record.materialParticipantId != null) &&
+                    (
+                        receipt.record.materialParticipantId != active.materialParticipantId ||
+                            receipt.record.scope != active.scope || receipt.record.projectionId != active.projectionId
+                        )
+                ) {
+                    applyStatus.value = CookieApplyStatus.RepairRequired(active)
+                    return@locked CookieApplyInspection.RepairRequired(active)
                 }
                 if (operationId != null &&
                     active.operationId != operationId
@@ -418,9 +457,17 @@ class DesktopCookieJar(
                 val authority = readAuthority() ?: return@locked false
                 if (marker != null && marker.operationId != record.operationId) return@locked false
                 val receipt = authority.store.applyReceipt
-                if (receipt?.pending == true && receipt.record.operationId != record.operationId) return@locked false
+                if (receipt?.pending == true &&
+                    (
+                        receipt.record.operationId != record.operationId ||
+                            receipt.record.materialParticipantId != record.materialParticipantId
+                        )
+                ) {
+                    return@locked false
+                }
                 val active = marker ?: receipt?.takeIf { it.pending }?.record ?: return@locked false
                 if (active.scope != record.scope || active.projectionId != record.projectionId ||
+                    active.materialParticipantId != record.materialParticipantId ||
                     target.scope != active.scope ||
                     !record.domains.containsAll(active.domains)
                 ) {
@@ -489,6 +536,7 @@ class DesktopCookieJar(
         projectionId: String?,
         scope: CookieScope,
         cookies: List<SessionCookie>,
+        materialParticipantId: String? = null,
     ) = CookieApplyRecord(
         id,
         scope,
@@ -496,6 +544,7 @@ class DesktopCookieJar(
             cookies.map { CookieApplyDomain(it.canonicalDomain, !it.hostOnly) },
         CookieApplyPhase.Prepared,
         projectionId,
+        materialParticipantId = materialParticipantId,
     )
 
     private fun replaceScope(scope: CookieScope, cookies: List<SessionCookie>) {
@@ -553,7 +602,10 @@ class DesktopCookieJar(
             val authority = readAuthority() ?: throw CookieApplyJournalException()
             val receipt = authority.store.applyReceipt?.takeIf { it.pending }
             if (marker != null && receipt != null &&
-                marker.operationId != receipt.record.operationId
+                (
+                    marker.operationId != receipt.record.operationId ||
+                        marker.materialParticipantId != receipt.record.materialParticipantId
+                    )
             ) {
                 throw CookieApplyJournalException()
             }
@@ -1455,7 +1507,10 @@ class DesktopCookieJar(
                 json.decodeFromString<Map<String, List<PersistedCookie>>>(text),
             )
         }
-        require(store.formatVersion == 2 && store.revision >= 0 && store.clearSequence >= 0)
+        val materialPending = store.applyReceipt?.let { it.pending && it.record.materialParticipantId != null } == true
+        require(
+            store.formatVersion == (if (materialPending) 3 else 2) && store.revision >= 0 && store.clearSequence >= 0,
+        )
         require(
             store.globalClearGeneration in 0..store.clearSequence &&
                 store.domainClearGenerations.values.all { it in 0..store.clearSequence },
@@ -1581,7 +1636,7 @@ class DesktopCookieJar(
                 }
         }.filterValues { it.isNotEmpty() }
         return PersistedCookieStore(
-            2,
+            if (applyReceipt?.let { it.pending && it.record.materialParticipantId != null } == true) 3 else 2,
             revision,
             clearSequence,
             globalClearGeneration,

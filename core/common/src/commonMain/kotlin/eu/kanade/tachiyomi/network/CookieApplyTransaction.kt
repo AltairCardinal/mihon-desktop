@@ -15,9 +15,21 @@ class CookieApplyTransaction(
     private val projectionResolver: (String) -> CookieProjectionPort?,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val isOwnerActive: () -> Boolean = { true },
+    private val materialParticipantResolver: (String) -> CookieApplyMaterialParticipant? = { null },
 ) {
     // One coordinator belongs to each profile. This serializes workflows, never a store mutation/file lock.
     private val workflow = Mutex()
+
+    suspend fun applyWithMaterial(
+        operationId: String,
+        projectionId: String?,
+        base: CookieSnapshot,
+        web: CookieSnapshot,
+        materialParticipantId: String,
+        tryClaim: () -> Boolean = { true },
+    ): CookieApplyResult = applyPrepared(operationId, tryClaim) {
+        store.prepareWithMaterial(operationId, projectionId, base, web, materialParticipantId)
+    }
 
     suspend fun apply(
         operationId: String,
@@ -25,11 +37,19 @@ class CookieApplyTransaction(
         base: CookieSnapshot,
         web: CookieSnapshot,
         tryClaim: () -> Boolean = { true },
+    ): CookieApplyResult = applyPrepared(operationId, tryClaim) {
+        store.prepare(operationId, projectionId, base, web)
+    }
+
+    private suspend fun applyPrepared(
+        operationId: String,
+        tryClaim: () -> Boolean,
+        prepare: () -> CookieApplyPrepareResult,
     ): CookieApplyResult = owned {
         if (!tryClaim()) return@owned CookieApplyResult.Cancelled
         var record: CookieApplyRecord? = null
         try {
-            when (val prepared = store.prepare(operationId, projectionId, base, web)) {
+            when (val prepared = prepare()) {
                 is CookieApplyPrepareResult.Prepared -> {
                     record = prepared.record
                     when (val committed = store.commit(prepared.record)) {
@@ -136,6 +156,7 @@ class CookieApplyTransaction(
             is CookieApplyInspection.Target -> {
                 val record = inspected.record
                 if (operationId != null && operationId != record.operationId) return CookieApplyResult.Busy
+                var settledProjection: CookieProjectionPort? = null
                 if (record.projectionId != null) {
                     val port = resolve(record.projectionId)
                         ?: return CookieApplyResult.Pending(record, CookieApplyPendingReason.AdapterUnavailable)
@@ -154,6 +175,22 @@ class CookieApplyTransaction(
                             return CookieApplyResult.Pending(record, CookieApplyPendingReason.Unrepresentable)
                         CookieProjectionResult.Applied -> Unit
                     }
+                    settledProjection = port
+                }
+                if (record.materialParticipantId != null) {
+                    val participant = materialParticipant(record.materialParticipantId)
+                        ?: return CookieApplyResult.Pending(record, CookieApplyPendingReason.AdapterUnavailable)
+                    val settled = try {
+                        participant.settle(record.operationId, inspected.committed)
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!isOwnerActive() || materialParticipant(record.materialParticipantId) !== participant ||
+                        (record.projectionId != null && resolve(record.projectionId) !== settledProjection)
+                    ) {
+                        return CookieApplyResult.Pending(record, CookieApplyPendingReason.AdapterUnavailable)
+                    }
+                    if (!settled) return CookieApplyResult.Pending(record, CookieApplyPendingReason.ProjectionFailed)
                 }
                 val finished = try {
                     store.finish(record, inspected.snapshot)
@@ -171,6 +208,12 @@ class CookieApplyTransaction(
 
     private fun resolve(id: String): CookieProjectionPort? = try {
         projectionResolver(id)?.takeIf { it.id == id }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun materialParticipant(id: String): CookieApplyMaterialParticipant? = try {
+        materialParticipantResolver(id)
     } catch (_: Exception) {
         null
     }

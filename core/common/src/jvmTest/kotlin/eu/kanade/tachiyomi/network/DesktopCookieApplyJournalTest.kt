@@ -14,6 +14,22 @@ import java.nio.file.StandardCopyOption
 
 class DesktopCookieApplyJournalTest {
     @Test
+    fun `material participant identity is persisted and invalid references preserve the prior marker`(
+        @TempDir root: Path,
+    ) {
+        val journal = DesktopCookieApplyJournal(root.toFile())
+        val before = record("material-op").copy(materialParticipantId = "material-owner")
+        assertTrue(journal.compareAndSet(null, before))
+        assertEquals(before, DesktopCookieApplyJournal(root.toFile()).read())
+        for (id in listOf("", "space reference", "x".repeat(257))) {
+            assertThrows(CookieApplyJournalException::class.java) {
+                journal.compareAndSet(before, before.copy(materialParticipantId = id))
+            }
+            assertEquals(before, journal.read())
+        }
+    }
+
+    @Test
     fun `prepared recovery metadata survives reopening the actual profile directory`(@TempDir root: Path) {
         val record = CookieApplyRecord(
             "operation-1",

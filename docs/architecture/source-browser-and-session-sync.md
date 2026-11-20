@@ -197,6 +197,8 @@ Desktop apply 恢复采用独立、有限大小的 Prepared marker 与主 Jar �
 
 `CookieApplyTransaction` 只串行一个 profile 的工作流；同步 store 操作退出 Jar/文件锁后才调用 suspend projection。Mutex 和 IO 排队都未 claim，必须在真正进入有限 prepare 前检查原 caller 取消与 owner 有效性；进入 prepare 后用不可取消的有限工作等真实结果。投影失败/能力不足保留待应用状态；finish 在短锁中复验当前 revision、epoch、operationId 与完整组，过时结果不能解除门禁。旧 complete-session 保持完整替换及单次主文件原子提交，明确 master-only 的 receipt 为 pending=false，随后只清 marker，不伪造 native 已应用。
 
+Desktop 的整组应用可以登记一个附加材料参与者。Cookie 恢复记录保存参与者 ID，附加材料由参与者按同一操作 ID 自行保管。原生 Cookie 投影成功后，事务仍保持受管 HTTP 门禁，根据 Cookie 主文件是否已提交通知参与者确认新材料或补偿旧材料。参与者必须从耐久暂存幂等结算，返回失败时保留恢复材料。缺少参与者、结算失败或结算期间参与者或原生投影换代时，当前结算不能解除门禁。重启后须登记同一 ID 的参与者才能完成恢复。带参与者的待应用主文件使用格式 3，防止旧版本忽略参与者后释放门禁。普通 Cookie 写入和已经结算的主文件继续使用格式 2。CCC 网页归还接入仍需绑定实际安全存储和插件实例更新。
+
 门禁覆盖实际 Jar 请求准入与相关共享父域，不追溯修改已经发出的请求。已在途响应可更新当前 authority；若新增共享父域，需在同一有限持久链扩展受影响域，不能漏掉 sibling。无关域回应仍须可更新，跨实例写入先在短 journal 锁中重读 authority 并保留 pending receipt，不可用旧 RAM 覆盖其他 scope。RAM/disk 漂移不是回放最初 proposal 的许可；特别不能复活已被 HTTP 更新/删除的 session，无法确定完整组时必须封闭并恢复。
 
 每个 `DesktopNetworkHelper` 只创建一个 `DesktopSourceSessionApplier`，DI 返回同一对象。仅登记已经打开的同 profile projection port，正常启动和读取 ID 不初始化引擎。每次登记的 lease 独立可撤销；原生实际执行准入和返回后的 resolver identity 均复核，关闭后未 claim 的旧任务零写入。当前 Windows port 精确替换/核验 scope，失败可能留下部分原生组，不能据逐项成功宣称原生原子事务；重试与重启恢复均在屏障内完成。
