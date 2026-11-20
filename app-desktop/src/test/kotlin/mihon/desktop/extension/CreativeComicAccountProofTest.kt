@@ -1,6 +1,7 @@
 package mihon.desktop.extension
 
 import kotlinx.coroutines.runBlocking
+import mihon.data.sync.session.CreativeComicAccountProof
 import okhttp3.Authenticator
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -166,6 +167,57 @@ class CreativeComicAccountProofTest {
                 "42",
                 assertInstanceOf(CreativeComicAccountProof.Result.Verified::class.java, result).accountId,
             )
+        }
+    }
+
+    @Test
+    fun `account and expiry must each have an unambiguous source`() = runBlocking {
+        val proof = CreativeComicAccountProof { now }
+        val base = OkHttpClient()
+        listOf(
+            """{"data":{"id":"first","id":"second"}}""",
+            """{"data":{"id":"first"},"data":{"id":"second"}}""",
+            """{"data":{"id":"first","\u0069d":"second"}}""",
+        ).forEach { response ->
+            Sb07LoopbackTransport(setOf("api.creative-comic.tw")) {
+                Sb07LoopbackTransport.Response(body = response)
+            }.use { transport ->
+                assertEquals(CreativeComicAccountProof.Result.Rejected, proof.verify(transport.client(base), token))
+                assertEquals(1, transport.arrivals.size)
+            }
+        }
+        Sb07LoopbackTransport(setOf("api.creative-comic.tw")) {
+            Sb07LoopbackTransport.Response(body = """{"data":{"id":"account"}}""")
+        }.use { transport ->
+            val duplicateExpiry = jwt("""{"exp":1,"exp":1800000060}""")
+            assertEquals(
+                CreativeComicAccountProof.Result.Rejected,
+                proof.verify(transport.client(base), duplicateExpiry),
+            )
+            assertTrue(transport.arrivals.isEmpty())
+        }
+    }
+
+    @Test
+    fun `streamed account response is bounded without a content length`() = runBlocking {
+        val identity = """{"data":{"id":"account"}}"""
+        val response = identity.padEnd(16_384)
+        val proof = CreativeComicAccountProof { now }
+        for (body in listOf(response, "$response ")) {
+            Sb07LoopbackTransport(setOf("api.creative-comic.tw")) {
+                Sb07LoopbackTransport.Response(body = body, chunked = true)
+            }.use { transport ->
+                val result = proof.verify(transport.client(OkHttpClient()), token)
+                if (body == response) {
+                    assertEquals(
+                        "account",
+                        assertInstanceOf(CreativeComicAccountProof.Result.Verified::class.java, result).accountId,
+                    )
+                } else {
+                    assertEquals(CreativeComicAccountProof.Result.Rejected, result)
+                }
+                assertEquals(1, transport.arrivals.size)
+            }
         }
     }
 

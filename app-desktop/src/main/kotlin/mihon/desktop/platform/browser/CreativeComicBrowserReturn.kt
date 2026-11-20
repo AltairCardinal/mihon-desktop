@@ -4,7 +4,7 @@ import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookieSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import mihon.desktop.extension.CreativeComicAccountProof
+import mihon.data.sync.session.CreativeComicAccountProof
 import mihon.desktop.extension.CreativeComicBrowserStorage
 import mihon.desktop.extension.CreativeComicMaterialSettlement
 import mihon.desktop.network.DesktopSourceSessionApplier

@@ -29,7 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import mihon.desktop.extension.CreativeComicAccountProof
+import mihon.data.sync.session.CreativeComicAccountProof
 import mihon.desktop.extension.CreativeComicBrowserStorage
 import mihon.desktop.extension.CreativeComicMaterialSettlement
 import mihon.desktop.extension.CreativeComicSessionRuntime

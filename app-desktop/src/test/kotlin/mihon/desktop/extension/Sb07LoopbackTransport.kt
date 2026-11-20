@@ -29,7 +29,12 @@ internal class Sb07LoopbackTransport(
     private val respond: (Request) -> Response,
 ) : AutoCloseable {
     data class Request(val method: String, val host: String, val path: String, val headers: Headers, val body: String)
-    data class Response(val code: Int = 200, val body: String = "{}", val headers: Headers = Headers.headersOf())
+    data class Response(
+        val code: Int = 200,
+        val body: String = "{}",
+        val headers: Headers = Headers.headersOf(),
+        val chunked: Boolean = false,
+    )
 
     data class Arrival(val method: String, val host: String, val path: String)
 
@@ -146,7 +151,7 @@ internal class Sb07LoopbackTransport(
             val response = respond(request)
             response.headers.forEach { (name, value) -> exchange.responseHeaders.add(name, value) }
             val body = response.body.toByteArray(Charsets.UTF_8)
-            exchange.sendResponseHeaders(response.code, body.size.toLong())
+            exchange.sendResponseHeaders(response.code, if (response.chunked) 0 else body.size.toLong())
             exchange.responseBody.write(body)
         }
     }

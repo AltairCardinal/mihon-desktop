@@ -1,8 +1,7 @@
-package mihon.desktop.extension
+package mihon.data.sync.session
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Authenticator
@@ -14,9 +13,8 @@ import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import tachiyomi.core.common.util.serialization.parseUniqueJsonObject
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -28,7 +26,7 @@ import kotlin.coroutines.resume
  * are deliberately excluded. A dynamic proxy selector or DNS implementation is not frozen by this class.
  * JWT expiry is an input bound, never an identity proof; identity comes only from the fixed HTTPS endpoint.
  */
-internal class CreativeComicAccountProof(private val clock: () -> Long = System::currentTimeMillis) {
+class CreativeComicAccountProof(private val clock: () -> Long = System::currentTimeMillis) {
     sealed interface Result {
         class Verified(val accountId: String, val expiresAtMillis: Long) : Result {
             override fun toString(): String = "CreativeComicAccountProof.Verified(<redacted>)"
@@ -106,9 +104,9 @@ internal class CreativeComicAccountProof(private val clock: () -> Long = System:
         if (response.code != 200) return Result.Rejected
         val body = response.body
         if (body.contentLength() > MAX_RESPONSE_BYTES) return Result.Rejected
-        val bytes = body.byteStream().readNBytes(MAX_RESPONSE_BYTES + 1)
-        if (bytes.size > MAX_RESPONSE_BYTES) return Result.Rejected
-        val root = parseObject(decodeUtf8(bytes)) ?: return Result.Rejected
+        val source = body.source()
+        if (source.request(MAX_RESPONSE_BYTES + 1L)) return Result.Rejected
+        val root = parseUniqueJsonObject(source.readByteArray(), MAX_RESPONSE_BYTES, MAX_JSON_DEPTH)
         val data = root["data"] as? JsonObject ?: return Result.Rejected
         val id = data["id"] as? JsonPrimitive ?: return Result.Rejected
         val identity = id.content
@@ -126,12 +124,12 @@ internal class CreativeComicAccountProof(private val clock: () -> Long = System:
 
     private fun expiresAt(token: String): Long? {
         return try {
-            if (token.length !in 1..8192) return null
+            if (token.length !in 1..MAX_TOKEN_CHARS) return null
             val segments = token.split('.')
             if (segments.size != 3 || segments.any { !base64Url.matches(it) }) return null
             val payloadBytes = Base64.getUrlDecoder().decode(segments[1])
             if (Base64.getUrlEncoder().withoutPadding().encodeToString(payloadBytes) != segments[1]) return null
-            val payload = parseObject(decodeUtf8(payloadBytes)) ?: return null
+            val payload = parseUniqueJsonObject(payloadBytes, MAX_TOKEN_CHARS, MAX_JSON_DEPTH)
             val exp = payload["exp"] as? JsonPrimitive ?: return null
             if (exp.isString || !positiveInteger.matches(exp.content)) return null
             val seconds = exp.content.toLongOrNull() ?: return null
@@ -146,42 +144,12 @@ internal class CreativeComicAccountProof(private val clock: () -> Long = System:
 
     private fun validHeader(value: String): Boolean = value.length in 1..2048 && value.all { it in ' '..'~' }
 
-    private fun decodeUtf8(bytes: ByteArray): String = Charsets.UTF_8.newDecoder()
-        .onMalformedInput(CodingErrorAction.REPORT)
-        .onUnmappableCharacter(CodingErrorAction.REPORT)
-        .decode(ByteBuffer.wrap(bytes)).toString()
-
-    /** Bound nesting before invoking the shared JSON decoder, including untrusted JWT payloads. */
-    private fun parseObject(raw: String): JsonObject? {
-        var depth = 0
-        var quoted = false
-        var escaped = false
-        raw.forEach { char ->
-            if (quoted) {
-                if (escaped) {
-                    escaped = false
-                } else {
-                    when (char) {
-                        '\\' -> escaped = true
-                        '"' -> quoted = false
-                    }
-                }
-            } else {
-                when (char) {
-                    '"' -> quoted = true
-                    '{', '[' -> if (++depth > 16) return null
-                    '}', ']' -> if (--depth < 0) return null
-                }
-            }
-        }
-        if (quoted || depth != 0) return null
-        return Json.parseToJsonElement(raw) as? JsonObject
-    }
-
     private companion object {
         const val MAX_CALL_MILLIS = 10_000
         const val MAX_RESPONSE_BYTES = 16_384
         const val MAX_ID_CHARS = 128
+        const val MAX_TOKEN_CHARS = 8192
+        const val MAX_JSON_DEPTH = 16
         val positiveInteger = Regex("[1-9][0-9]*")
         val base64Url = Regex("[A-Za-z0-9_-]+")
     }

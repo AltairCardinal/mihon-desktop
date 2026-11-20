@@ -26,6 +26,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import mihon.data.sync.session.CreativeComicAccountProof
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -71,6 +72,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
 
         val api = "https://api.creative-comic.tw/".toHttpUrl()
         val requests = CopyOnWriteArrayList<RecordedRequest>()
+        val accountRequests = CopyOnWriteArrayList<RecordedRequest>()
         val tokenA = token("alpha", 7200)
         val tokenB = token("beta", 7200)
         val encodedKeys = mapOf(
@@ -79,6 +81,14 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         )
         val dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.target == "/member") {
+                    accountRequests.add(request)
+                    return when (request.headers["Authorization"]) {
+                        "Bearer $tokenA" -> MockResponse(code = 200, body = """{"data":{"id":"account-a"}}""")
+                        "Bearer $tokenB" -> MockResponse(code = 200, body = """{"data":{"id":"account-b"}}""")
+                        else -> MockResponse(code = 401)
+                    }
+                }
                 requests.add(request)
                 return when (request.target.substringBefore('?')) {
                     "/book" -> MockResponse(code = 200, body = """{"data":{"total":0,"data":[]}}""")
@@ -164,9 +174,27 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     assertEquals("beta-key", changed.getImageUrl(Page(0, "fixture-page")).substringAfter('#'))
                     assertEquals(List(2) { "Bearer $tokenB" }, requests.takeLast(2).map { it.headers["Authorization"] })
                     assertEquals(List(6) { "sid=fixture" }, requests.map { it.headers["Cookie"] })
+                    val proof = CreativeComicAccountProof()
+                    val accounts = listOf(tokenA, tokenB).map { token ->
+                        proof.verify(network.nonCloudflareClient, token) as CreativeComicAccountProof.Result.Verified
+                    }
+                    assertEquals(listOf("account-a", "account-b"), accounts.map { it.accountId })
+                    assertEquals(
+                        listOf(tokenA, tokenB).map {
+                            "Bearer $it"
+                        },
+                        accountRequests.map { it.headers["Authorization"] },
+                    )
+                    assertEquals(listOf(null, null), accountRequests.map { it.headers["Cookie"] })
                     uninstall(changed)
 
-                    seedToken(context, token("expired", -60))
+                    val expiredToken = token("expired", -60)
+                    seedToken(context, expiredToken)
+                    assertEquals(
+                        CreativeComicAccountProof.Result.Rejected,
+                        proof.verify(network.nonCloudflareClient, expiredToken),
+                    )
+                    assertEquals(2, accountRequests.size)
                     val expired = install()
                     val failure = runCatching { expired.getPopularManga(1) }.exceptionOrNull()
                     assertEquals("token过期，请到WebView重新登录", failure?.message)
@@ -239,7 +267,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
     private fun token(account: String, secondsFromNow: Long): String {
         val expiry = System.currentTimeMillis() / 1000 + secondsFromNow
         val claims = """{"sub":"$account","exp":$expiry}"""
-        return "fixture.${Base64.getEncoder().withoutPadding().encodeToString(claims.encodeToByteArray())}.synthetic"
+        return "fixture.${Base64.getUrlEncoder().withoutPadding().encodeToString(claims.encodeToByteArray())}.synthetic"
     }
 
     private fun encryptedPageKey(token: String, value: String): String {

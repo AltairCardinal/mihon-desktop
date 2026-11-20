@@ -251,6 +251,10 @@ S3 Android 原插件站点存储（2026-11-20）。在全新 x86_64 API 36 模�
 
 首轮探针只删除扩展文件，等待 SourceManager 注销超时。改用生产管理器后，下一轮观察到一次 WebView 请求被本机的拒绝代理拦下，该代理不转发。最终轮 `s3-ccc-android-storage-apks-final` 的定向格式、Debug 主 APK 和测试 APK 构建及一项 ART 测试通过。两份 APK 的签名及安装摘要一致，模拟器已退出，专用 ADB 端口已释放。证据见 `.gradle-coordinator/s3-ccc-art-run-v3/`。这轮覆盖原 APK 在 Android 的实际读取、缓存和过期行为。公开站点的配套 Cookie 与刷新约定、Android 整组应用接线和同仓双向交换仍待验。
 
+S3 两端共享账户证明（2026-11-20）。`s3-shared-member-proof-red` 用固定 HTTPS `/member` 回环响应复现两个 `data.id` 仍返回已验证账户。Desktop 归还改用数据模块的共享验证器，复用同步格式已有的严格 JSON 解析。验证器只接受无歧义的服务端账户字段及 JWT 到期字段，保留单次发送和 Cookie 隔离。无 Content-Length 的响应在 16 KiB 边界按实读大小判断。Android 构建使用 Okio 有界读取。原同步描述符和加密载荷保留各自的字节与深度限制。
+
+`s3-shared-member-desktop-final` 的定向格式、8 项账户证明及 3 项签名 JAR 归还／恢复测试通过。`s3-shared-member-proof-green` 的 7 项同步格式回归和两份 Android Debug APK 构建通过。新 API 36 模拟器中的 ART 定向测试让同一验证器通过生产网络客户端对两个合成令牌实际发出两次 TLS `/member` 请求。响应分别证明两个账户，浏览器 Cookie 未发送，过期令牌未新增请求。原签名 APK 的目录、读图及缓存断言同时通过。已复核安装摘要、模拟器退出和专用 ADB 端口释放。结果见 `.gradle-coordinator/s3-ccc-art-run-proof/`。独立审查通过。Android 生产接线仍需确认写入的 WebView 与原插件读到的是同一个 profile，并在应用新组期间处理旧插件实例。
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。
