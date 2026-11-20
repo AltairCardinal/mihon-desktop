@@ -7,14 +7,23 @@ import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.network.CookieCommitResult
 import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.MangasPage
+import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -24,20 +33,33 @@ import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
+import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
 import mihon.desktop.security.DesktopAppLock
 import mihon.desktop.settings.DesktopAppPreferences
+import mihon.desktop.ui.browse.DesktopSourceLoginController
+import mihon.desktop.ui.browse.DesktopSourceRecoveryIntent
+import mihon.desktop.ui.browse.SourceBrowseQueryCoordinator
 import mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
+import tachiyomi.domain.source.service.SourceLoginState
+import tachiyomi.domain.source.service.SourceMangaSearchService
+import tachiyomi.domain.source.service.SourceQuery
+import tachiyomi.domain.source.service.SourceQueryState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
@@ -171,6 +193,9 @@ class MacSourceBrowserNativeTest {
             openAndObserve("/browser-check", "/browser-check 401")
             assertTrue(controller.cancel())
             awaitClosed()
+
+            verifyStaleRecovery(controller, helper.cookieJar, client, base, network, fixture)
+            awaitClosed()
         } finally {
             try {
                 controller.activeSession.value?.discardAndClose()
@@ -181,6 +206,89 @@ class MacSourceBrowserNativeTest {
                 owner.closeAndJoin()
             }
         }
+    }
+
+    private suspend fun verifyStaleRecovery(
+        controller: DesktopSourceBrowserController,
+        jar: DesktopCookieJar,
+        http: OkHttpClient,
+        origin: HttpUrl,
+        network: SourceBrowserNetworkContext,
+        fixture: MacLoginFixture,
+    ) = coroutineScope {
+        val source = object : HttpSource() {
+            override val id = 302L
+            override val name = "Mac recovery fixture"
+            override val baseUrl = checkNotNull(origin.resolve("/login")).toString()
+            override val lang = "en"
+            override val supportsLatest = false
+            override val client = http
+            override fun popularMangaRequest(page: Int) =
+                Request.Builder().url(checkNotNull(origin.resolve("/protected"))).build()
+
+            override fun searchMangaRequest(page: Int, query: String, filters: FilterList) =
+                popularMangaRequest(page)
+
+            override fun popularMangaParse(response: Response) = MangasPage(emptyList(), false)
+            override fun latestUpdatesRequest(page: Int) = popularMangaRequest(page)
+            override fun latestUpdatesParse(response: Response) = popularMangaParse(response)
+            override fun searchMangaParse(response: Response) = popularMangaParse(response)
+            override fun mangaDetailsParse(response: Response) = SManga.create()
+            override fun chapterListParse(response: Response) = emptyList<SChapter>()
+            override fun pageListParse(response: Response) = emptyList<Page>()
+            override fun chapterPageParse(response: Response) = SChapter.create()
+            override fun imageUrlParse(response: Response) = ""
+        }
+        val coordinator = SourceBrowseQueryCoordinator(SourceMangaSearchService())
+        val login = DesktopSourceLoginController(
+            DesktopSourceLoginSessionFactory(
+                DesktopAuthenticatedSessionCommitter(jar),
+                nativeBrowserOpener = DesktopNativeBrowserLoginOpener { context, request, ticket ->
+                    controller.open(
+                        context.sourceId,
+                        context.source,
+                        request.url,
+                        network,
+                        DesktopSourceBrowserPurpose.LoginRecovery,
+                        ticket,
+                    ).getOrThrow()
+                    true
+                },
+            ),
+            coordinator,
+            isCurrentSource = { id, current -> id == source.id && current === source },
+        )
+        val noSessionCount = fixture.eventCount("/protected 401")
+        val authCount = fixture.eventCount("/protected 200")
+        val browserCount = fixture.eventCount("/browser-check 200")
+        coordinator.load(source, 1, SourceQuery.Popular)
+        val intent = assertInstanceOf(
+            DesktopSourceRecoveryIntent.OpenLogin::class.java,
+            coordinator.recoveryIntent(source),
+        )
+        val opened = async { login.login(source, intent) }
+        withTimeout(10_000) {
+            while (fixture.eventCount("/browser-check 200") == browserCount) {
+                check(opened.isActive) { "Native browser did not complete the fixture login" }
+                delay(20)
+            }
+        }
+        coordinator.load(source, 1, SourceQuery.Search("replacement", FilterList()))
+        val replacement = assertInstanceOf(SourceQueryState.Failure::class.java, coordinator.state)
+        assertTrue(replacement.request.generation > intent.request.generation)
+        assertEquals(noSessionCount + 2, fixture.eventCount("/protected 401"))
+        assertEquals(authCount, fixture.eventCount("/protected 200"))
+
+        controller.returnToApp()
+        assertInstanceOf(SourceLoginState.Authenticated::class.java, withTimeout(10_000) { opened.await() })
+        assertSame(replacement, coordinator.state)
+        assertEquals(noSessionCount + 2, fixture.eventCount("/protected 401"))
+        assertEquals(authCount, fixture.eventCount("/protected 200"))
+
+        coordinator.load(source, 1, SourceQuery.Search("explicit", FilterList()))
+        val explicit = assertInstanceOf(SourceQueryState.Empty::class.java, coordinator.state)
+        assertTrue(explicit.request.generation > replacement.request.generation)
+        assertEquals(authCount + 1, fixture.eventCount("/protected 200"))
     }
 }
 
