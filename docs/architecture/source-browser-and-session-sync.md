@@ -278,7 +278,13 @@ WKWebView + WKWebsiteDataStore/WKHTTPCookieStore，AppKit 主线程操作，复�
 - macOS 14 的 Cookie 往返采用 `getAllCookies`、`setCookie`、`deleteCookie` 与变更观察。写删回调没有错误参数，回调后须重新读取存储并核对 WKWebView 和受管 HTTP 实际发送的 Cookie。夹具覆盖同名 Cookie 的 host-only、域及路径范围，验证 HttpOnly、Secure、SameSite 及分区状态。无法证明保真的会话材料沿用 `NeedsAdapter`，关闭时注销观察者。[WebKit Cookie 存储接口](https://raw.githubusercontent.com/WebKit/WebKit/main/Source/WebKit/UIProcess/API/Cocoa/WKHTTPCookieStore.h)
 - `setURLSchemeHandler` 注册内建 `https` scheme 会抛出异常，不能用它接管普通 HTTPS 的请求头。需要继承图源头的候选须实测主文档、子资源、XHR 和重定向，证明敏感头只发送给授权 origin。缺少等价能力时沿用明确不可用的反馈。[Apple URL scheme 注册接口](https://developer.apple.com/documentation/webkit/wkwebviewconfiguration/seturlschemehandler%28_%3Aforurlscheme%3A%29?language=objc)
 
-Mac 缺少当前任务机器或 binding 验证时状态为 NOT_RUN，不能通过 Windows 的结果勾选。外部浏览器 fallback 可用不等于 Mac 内置浏览器已完成。直接 JCEF 是实验失败后的重规划备选，不能自动引入大运行库和扩大成本。
+macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
+
+- 命名存储能隔离直连与 HTTP CONNECT。网页设置的同名 Cookie 保留 host-only、域、路径、Secure、HttpOnly 与 Strict/Lax，实际请求在子域仅发送匹配的域 Cookie。通过 Foundation 按原响应形状构造的替换 Cookie 写入 WebKit 后，原域的受保护请求使用新值。另一个带 `Partitioned; SameSite=None` 的 Cookie 可以从 WebKit 枚举并随请求发送，枚举没有提供可判定的分区信息，`sameSitePolicy` 为 nil。不能仅凭枚举或该次发送为它判定未分区，也不能把 nil 解释为已知的 SameSite 状态。
+- `customUserAgent` 覆盖当前夹具的主文档、子资源、XHR、重定向和脚本读取。挂在初始 `URLRequest` 的测试头缺席子资源与 XHR，同时被实际重定向带到了子域。Mac 适配器要在首航前拒绝不能等价实现的图源 header 策略，不应把这类头附加到初始请求就视为支持。
+- 释放网页视图后立即删除命名存储仍可能返回网络进程占用，第二轮在约 263 ms 后重试成功，并从标识符列表核实两份测试存储已经消失。另一次独立清理在未初始化 WKWebView 时于 WebKit 的删除回调中崩溃，先用非持久 WKWebView 初始化后完成补清。关闭、释放和确认删除须分别验证；失败保留所属存储与清理状态。
+
+上述探针范围为独立 WebKit 与本机 HTTPS 夹具。Mihon 入口、受管 HTTP 桥接、原生窗口、打包和同仓交换仍为 NOT_RUN。外部浏览器路径独立可用。JCEF 仍是实验失败后的重规划备选。
 
 ### 6.3 UA、headers 与代理
 
