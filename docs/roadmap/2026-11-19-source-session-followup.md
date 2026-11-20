@@ -182,6 +182,8 @@ M 原生策略反例（2026-11-20）：同一台 macOS 14.8.4 x86_64 的独立 W
 
 M 包内网页到 Android 冷接收（2026-11-20）：用 `aa0f8f6b93` 及仅存在于隔离工作树的合成接线构建 `20261120T061336Z-16660`，清单记录 `dirty=true` 及源码摘要。接线仅用于独立 Test Mode 配置，沿用生产签名安装、Cookie 声明匹配、浏览器归还和同步调度。通过固定测试动作打开回环网页，原生鼠标提交并归还。归还前网页已确认虚构账号，受管请求仍为 401，Git 会话路径写入为零。归还后签名源受保护请求为 200，生产调度自动写入索引和一份加密会话。首轮 Android 停在书架前置断言。新仓补执行一次普通书架同步后，API 36 模拟器的热排队及冷启动恢复两项均通过，实际受保护请求验证接收身份，停用后本机改账号未新增远端会话写入，最终仍为两次授权路径写入和一份会话。两份 APK 签名与安装摘要匹配。Mac 应用、夹具、两套转发、专用 ADB 和模拟器均已退出。报告见 `.gradle-coordinator/mac-source-wk-probe/` 的 `mac-packaged-browser-ordinary.json`、打包清单、host XML，以及 `.gradle-coordinator/b3-e2e-mac-packaged-forward-2/`。包内反向接收、冲突和撤销另验。
 
+M 包内同仓往返（2026-11-20）：同一个新 Git 夹具、一轮 Mac 和五个 Android 阶段。Mac 使用隔离验收包 `20261120T062357Z-17325`，清单固定 `aa0f8f6b93`、合成接线摘要及 `dirty=true`。原生鼠标提交网页并归还，固定 Test Mode 动作通过生产同步入口验证书架、冲突选择及撤销。归还前 Git 会话写入为零，归还后 Mac 自动发布一组，Android 先热排队再冷恢复。Android 停用同步后本机改账号，Mac 同步时收到书架变更且会话写入未增加。Android 重新启用后发布新账号。Mac 冲突选择前仍以原账号请求，选用远端后请求使用新账号，主题和同名不同路径的本机 Cookie 保留。Mac 发布撤销后两端均用受保护请求核实 401，Android 在另一进程冷恢复，最终授权路径累计写入 6 次、scope 树仍只有一项。两份 APK 签名及安装摘要一致，Mac 应用和包装器、夹具、模拟器、专用 ADB 和转发均已退出。证据见 `.gradle-coordinator/mac-source-wk-probe/` 的 `mac-packaged-browser-roundtrip.json`、清单和 `host-stopped-roundtrip.properties`，以及 `.gradle-coordinator/b3-e2e-mac-packaged-roundtrip-1/`。代理出口一致性和真实站点仍待验。
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
@@ -302,6 +304,6 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
 | Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。真实站点账号和实体设备路径待验。 |
-| macOS 14.8.4 x86_64 | 回环 HTTPS 定向测试覆盖经 CONNECT 登录、取消、清除重开、到期精度和同页旧代次零重试。预览包内通过实际图源页登录归还、详情普通返回、工具栏后退、取消、清除重开和离开图源零重试。受管 HTTP 和离屏 WKWebView 归还均与 Android 通过同仓双向交换、冲突与撤销。 | 当前入口只接受显式 HTTP CONNECT 配置。包内已验证同页替换代次后零重试。包内网页归还后已通过同仓向 Android 冷发送。包内反向接收、冲突、撤销和真实站点待验。 |
+| macOS 14.8.4 x86_64 | 回环 HTTPS 定向测试覆盖经 CONNECT 登录、取消、清除重开、到期精度和同页旧代次零重试。预览包内通过实际图源页登录归还、详情普通返回、工具栏后退、取消、清除重开和离开图源零重试。受管 HTTP 和离屏 WKWebView 归还均与 Android 通过同仓双向交换、冲突与撤销。 | 当前入口只接受显式 HTTP CONNECT 配置。包内已验证同页替换代次后零重试。包内网页归还与 Android 同仓双向交换、冲突选择及撤销均已通过合成夹具。实际代理出口一致性和真实站点待验。 |
 
 原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 的替代退役方案已更新专项预算，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。
