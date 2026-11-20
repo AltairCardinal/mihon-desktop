@@ -278,6 +278,8 @@ WKWebView + WKWebsiteDataStore/WKHTTPCookieStore，AppKit 主线程操作，复�
 - macOS 14 的 Cookie 往返采用 `getAllCookies`、`setCookie`、`deleteCookie` 与变更观察。写删回调没有错误参数，回调后须重新读取存储并核对 WKWebView 和受管 HTTP 实际发送的 Cookie。夹具覆盖同名 Cookie 的 host-only、域及路径范围，验证 HttpOnly、Secure、SameSite 及分区状态。无法证明保真的会话材料沿用 `NeedsAdapter`，关闭时注销观察者。[WebKit Cookie 存储接口](https://raw.githubusercontent.com/WebKit/WebKit/main/Source/WebKit/UIProcess/API/Cocoa/WKHTTPCookieStore.h)
 - `setURLSchemeHandler` 注册内建 `https` scheme 会抛出异常，不能用它接管普通 HTTPS 的请求头。需要继承图源头的候选须实测主文档、子资源、XHR 和重定向，证明敏感头只发送给授权 origin。缺少等价能力时沿用明确不可用的反馈。[Apple URL scheme 注册接口](https://developer.apple.com/documentation/webkit/wkwebviewconfiguration/seturlschemehandler%28_%3Aforurlscheme%3A%29?language=objc)
 
+直连策略在受管 HTTP 中使用 `Proxy.NO_PROXY`，浏览器也须在整段会话中独立于系统代理变化。WebKit 公共接口的空代理列表只清除自定义配置，无法证明严格直连，故当前继续拒绝直连和无法等价表达的系统配置。显式 CONNECT 也须验证实际出口。macOS 14.8.4 的应用预览中，代理拒绝回环 HTTP 登录 URL 时，受管目录经代理而网页表单仍由源站直接加载。已验证的 HTTPS CONNECT 与该回环 HTTP 结果按实际出口记录。 [WebKit 代理配置实现](https://raw.githubusercontent.com/WebKit/WebKit/main/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.mm) [Apple 网络代理配置](https://developer.apple.com/documentation/network/proxyconfiguration.md)
+
 macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
 
 - 命名存储能隔离直连与 HTTP CONNECT。网页设置的同名 Cookie 保留 host-only、域、路径、Secure、HttpOnly 与 Strict/Lax，实际请求在子域仅发送匹配的域 Cookie。通过 Foundation 按原响应形状构造的替换 Cookie 写入 WebKit 后，原域的受保护请求使用新值。分别设置带 `Partitioned; SameSite=None`、只带 `SameSite=None` 及省略 SameSite 的三个 Secure Cookie，三者在后续同站请求中均被发送，枚举的 `sameSitePolicy` 均为 nil，`properties` 也都没有分区或 SameSite 字段。要归还这类材料，需要枚举以外的来源证据。

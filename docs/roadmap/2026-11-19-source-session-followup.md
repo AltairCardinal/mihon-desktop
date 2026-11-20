@@ -172,6 +172,8 @@ M 包内原生后退（2026-11-20）：`source-history-preview` 在 `0.11.24.10.
 
 M 包内网络模式边界（2026-11-20）：同一预览用两份全新配置分别验证默认“跟随系统”与显式“直连”，读回隔离偏好分别为 `SYSTEM`、`DIRECT`。两组受管 HTTP 都以预期 UA 向回环目录发出一次请求并收到 401。原生点击登录后，界面均显示当前网络设置不可用于网页。两组站点页请求、登录及目录重试计数均为零，应用、包装器、辅助进程及端口正常退出。此 Mac 的系统配置同时有 HTTP、HTTPS、SOCKS 和绕过项，不能用单个无绕过的 CONNECT 端点表达。此轮未修改系统设置。证据见 `.gradle-coordinator/mac-source-wk-probe/source-system-preview.json`、`source-direct-preview.json` 及各自的控件报告。显式 CONNECT 的通过范围见上述 HTTPS 定向测试。
 
+M 包内代理拒绝对照（2026-11-20）：在 macOS 14.8.4 x86_64 使用 `0.11.24.10.5f070be` 的隔离配置，受管目录经显式代理到达回环源站并收到 401。随后代理对夹具登录 URL 返回 503，控制请求核实该状态。原生点击登录并聚焦网页区后仍出现夹具表单，源站收到一次带预期 UA 的网页请求，代理没有收到本次网页请求。取消后目录仍仅一次 401，零登录提交。首轮未聚焦网页区，无法观察表单，已保留该轮结果。第二轮补齐表单观测，两轮应用、包装器和端口均已退出或释放。报告位于 `.gradle-coordinator/mac-source-wk-probe/` 的 `source-proxy-denied.json` 和 `source-proxy-denied-focused.json` 及对应控件记录。显式代理配置下的出口一致性还缺这条回环 HTTP 路径。
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
