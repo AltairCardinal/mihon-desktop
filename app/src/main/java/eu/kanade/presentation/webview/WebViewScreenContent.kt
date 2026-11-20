@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.os.Message
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -48,6 +49,7 @@ import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.WarningBanner
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.network.AndroidCookieChanges
 import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases
@@ -59,6 +61,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
+import java.io.ByteArrayInputStream
 
 class WebViewWindow(webContent: WebContent, val navigator: WebViewNavigator) {
     var state by mutableStateOf(WebViewState(webContent))
@@ -83,7 +86,17 @@ fun WebViewScreenContent(
     onUrlChange: (String) -> Unit = {},
     nativeWebViewFactory: (Context) -> WebView = { WebView(it) },
 ) {
-    val profile = remember(url) { AndroidCookieSessions.browserProfile(url.toHttpUrlOrNull()?.host) }
+    val profile = remember(url) {
+        val target = url.toHttpUrlOrNull()
+        if (CreativeComicAndroidClient.allowsBrowserUrl(
+                target,
+            )
+        ) {
+            AndroidCookieSessions.browserProfile(target?.host)
+        } else {
+            null
+        }
+    }
     if (profile == null) {
         WarningBanner(textRes = MR.strings.source_session_recovery_pending)
         return
@@ -122,6 +135,11 @@ fun WebViewScreenContent(
     val webClient = remember {
         object : AccompanistWebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                if (!CreativeComicAndroidClient.allowsBrowserUrl(url?.toHttpUrlOrNull())) {
+                    view.stopLoading()
+                    profileUnavailable = true
+                    return
+                }
                 super.onPageStarted(view, url, favicon)
                 url?.let {
                     currentUrl = it
@@ -151,11 +169,29 @@ fun WebViewScreenContent(
                 }
             }
 
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (CreativeComicAndroidClient.allowsBrowserUrl(request.url.toString().toHttpUrlOrNull())) {
+                    return super.shouldInterceptRequest(view, request)
+                }
+                return WebResourceResponse(
+                    "text/plain",
+                    "UTF-8",
+                    403,
+                    "Forbidden",
+                    mapOf("Cache-Control" to "no-store"),
+                    ByteArrayInputStream(byteArrayOf()),
+                )
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?,
             ): Boolean {
                 val url = request?.url?.toString() ?: return false
+                if (!CreativeComicAndroidClient.allowsBrowserUrl(url.toHttpUrlOrNull())) {
+                    profileUnavailable = true
+                    return true
+                }
 
                 // Ignore intents urls
                 if (url.startsWith("intent://")) return true

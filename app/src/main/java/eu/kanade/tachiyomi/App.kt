@@ -40,6 +40,9 @@ import eu.kanade.tachiyomi.data.sync.AndroidSyncScheduler
 import eu.kanade.tachiyomi.di.AppModule
 import eu.kanade.tachiyomi.di.PreferenceModule
 import eu.kanade.tachiyomi.extension.permission.InstalledAppsPermissionController
+import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
+import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
@@ -143,26 +146,36 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
         // Avoid potential crashes
         eu.kanade.tachiyomi.data.sync.AndroidRecoveryProfile.configureWebView(this, currentProcessName() ?: packageName)
-        eu.kanade.tachiyomi.network.AndroidCookieSessions.beginInitialization()
+        AndroidCookieSessions.beginInitialization()
 
         Injekt.importModule(PreferenceModule(this))
         Injekt.importModule(AppModule(this))
         Injekt.importModule(DomainModule())
-        eu.kanade.tachiyomi.network.AndroidCookieSessions.initialize(
+        AndroidCookieSessions.initialize(
             eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal(Injekt.get()),
             eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal.activations(Injekt.get()),
+            beforeFirstReady = {
+                try {
+                    CreativeComicAndroidClient.initializeClearAdmission(Injekt.get()) {
+                        eu.kanade.tachiyomi.data.sync.AndroidCreativeComicSiteStorage.clear(this) {
+                            val phase = AndroidCookieSessions.status
+                            CreativeComicAndroidClient.clearAdmissionStatus ==
+                                CreativeComicAndroidClient.ClearAdmissionStatus.Reading &&
+                                (
+                                    phase == AndroidCookieSessionStatus.Initializing ||
+                                        phase == AndroidCookieSessionStatus.Applying
+                                    )
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A secure-store construction failure leaves CCC's default admission closed.
+                }
+            },
         )
 
         val scope = ProcessLifecycleOwner.get().lifecycleScope
-        scope.launch(Dispatchers.IO) {
-            try {
-                eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient.initializeClearAdmission(Injekt.get())
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // A secure-store construction failure leaves CCC's default unknown admission closed.
-            }
-        }
         eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases.install(scope)
         tachiyomi.core.common.feedback.DiagnosticEvents.install(
             Injekt.get<tachiyomi.core.common.feedback.DiagnosticStore>(),

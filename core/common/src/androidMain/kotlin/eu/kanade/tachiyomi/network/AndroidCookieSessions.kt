@@ -4,8 +4,10 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebView
+import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.HttpUrl
@@ -85,13 +87,27 @@ object AndroidCookieSessions {
 
     fun initialize(journal: AndroidCookieJournal) = initialize(journal, null)
 
-    fun initialize(journal: AndroidCookieJournal, activationJournal: AndroidCookieJournal?) {
+    /**
+     * The startup action runs after native Cookie recovery and before public Cookie or browser access.
+     * It must own its failure handling and use only its bounded, direct native operation.
+     */
+    fun initialize(
+        journal: AndroidCookieJournal,
+        activationJournal: AndroidCookieJournal?,
+        beforeFirstReady: suspend () -> Unit = {},
+    ) {
         val owner = synchronized(lock) {
             check(engine == null) { "Cookie recovery owner is already initialized" }
-            AndroidCookieImportEngine(journal, activationJournal).also { engine = it }
+            check(phase == AndroidCookieSessionStatus.Initializing) { "Cookie startup has not closed public access" }
+            AndroidCookieImportEngine(journal, activationJournal, beforeFirstReady).also { engine = it }
         }
         owner.initialize()
     }
+
+    /** A newly constructed native view used by the cold startup owner must not have a named profile. */
+    fun isDefaultNativeProfile(view: WebView): Boolean =
+        !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ||
+            WebViewCompat.getProfile(view).name == Profile.DEFAULT_PROFILE_NAME
 
     fun allowWebView(): Boolean = synchronized(lock) {
         if (phase != AndroidCookieSessionStatus.Ready ||
@@ -398,10 +414,18 @@ object AndroidCookieSessions {
         if (phase != AndroidCookieSessionStatus.Ready) throw IOException("Cookie recovery is pending")
     }
 
-    internal fun claim(recovery: Boolean = false): AndroidCookieImportResult? = synchronized(lock) {
+    internal fun claim(
+        recovery: Boolean = false,
+        startup: Boolean = false,
+    ): AndroidCookieImportResult? = synchronized(lock) {
+        val recoveryPhase = if (startup) {
+            AndroidCookieSessionStatus.Initializing
+        } else {
+            AndroidCookieSessionStatus.RepairRequired
+        }
         when {
             recovery && phase == AndroidCookieSessionStatus.Ready -> AndroidCookieImportResult.NothingPending
-            recovery && phase != AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.Busy
+            recovery && phase != recoveryPhase -> AndroidCookieImportResult.Busy
             !recovery && phase == AndroidCookieSessionStatus.RepairRequired -> AndroidCookieImportResult.RepairRequired
             !recovery && phase != AndroidCookieSessionStatus.Ready -> AndroidCookieImportResult.Busy
             hotApplying || retiring || calls.isNotEmpty() || readers != 0 || nativePending != 0 ->

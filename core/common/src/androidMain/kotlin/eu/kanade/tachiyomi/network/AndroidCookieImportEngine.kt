@@ -33,6 +33,7 @@ import kotlin.coroutines.resume
 internal class AndroidCookieImportEngine(
     private val journal: AndroidCookieJournal,
     private val activationJournal: AndroidCookieJournal?,
+    private var beforeFirstReady: (suspend () -> Unit)?,
 ) {
     private val gate = AndroidCookieSessions
     private val limits = CookieLimits(maxCookies = 16, maxCookieBytes = 1024, maxTotalBytes = 8192)
@@ -77,10 +78,9 @@ internal class AndroidCookieImportEngine(
                         gate.repair()
                         return@launch
                     }
-                    gate.finish(AndroidCookieImportResult.Applied)
+                    finishFirstRecovery(AndroidCookieImportResult.Applied)
                 } else {
-                    gate.repair()
-                    recover()
+                    recover(startup = true)
                 }
             } catch (_: Exception) {
                 gate.repair()
@@ -417,7 +417,9 @@ internal class AndroidCookieImportEngine(
             }
         }
 
-    suspend fun recover(): AndroidCookieImportResult = owned { caller ->
+    suspend fun recover(): AndroidCookieImportResult = recover(startup = false)
+
+    private suspend fun recover(startup: Boolean): AndroidCookieImportResult = owned { caller ->
         caller.ensureActive()
         if (!activationRead) {
             return@owned if (gate.status == AndroidCookieSessionStatus.Initializing) {
@@ -435,7 +437,7 @@ internal class AndroidCookieImportEngine(
                 gate.repair()
             }
         }
-        gate.claim(recovery = true)?.let { return@owned it }
+        gate.claim(recovery = true, startup = startup)?.let { return@owned it }
         AndroidCookieChanges.authorityBoundary()
         try {
             val raw = journal.read() ?: return@owned gate.repair()
@@ -452,13 +454,20 @@ internal class AndroidCookieImportEngine(
             if (write(record.keys, record.old, backend?.manager) &&
                 journal.compareAndSet(raw, null)
             ) {
-                gate.finish(AndroidCookieImportResult.Restored)
+                finishFirstRecovery(AndroidCookieImportResult.Restored)
             } else {
                 gate.repair()
             }
         } catch (_: Exception) {
             gate.repair()
         }
+    }
+
+    private suspend fun finishFirstRecovery(result: AndroidCookieImportResult): AndroidCookieImportResult {
+        // A failed startup rollback leaves this action installed for the first successful retry.
+        beforeFirstReady?.invoke()
+        beforeFirstReady = null
+        return gate.finish(result)
     }
 
     private fun supported(

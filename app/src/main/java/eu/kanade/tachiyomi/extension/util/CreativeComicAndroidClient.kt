@@ -9,32 +9,50 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import mihon.domain.sync.security.SyncSecureStore
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.DataInputStream
 import java.io.File
 import java.lang.reflect.Modifier
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
 /** The pinned Android CCC APK bypasses HttpSource's default client by constructing its own lazy client. */
 internal object CreativeComicAndroidClient {
     internal enum class ClearAdmissionStatus { AwaitingRead, Reading, Ready, Pending, Unavailable }
 
+    private const val WEB_HOST = "www.creative-comic.tw"
     private const val CLEAR_PENDING_KEY = "source-session.android.ccc-clear.v1"
+    private const val SITE_STORAGE_WORK = "site-storage:"
+    private const val SITE_STORAGE_DONE = "site-storage-cleared:"
     private val clearStartup = AtomicReference(ClearAdmissionStatus.AwaitingRead)
 
     internal val clearAdmissionStatus: ClearAdmissionStatus get() = clearStartup.get()
 
     internal val requestGate = SourceSessionRequestGate { clearAdmissionStatus != ClearAdmissionStatus.Ready }
 
-    /** Presence is sufficient to block; this admission check does not execute or settle a clear operation. */
-    internal suspend fun initializeClearAdmission(store: SyncSecureStore) {
+    internal fun allowsBrowserUrl(url: HttpUrl?): Boolean =
+        clearAdmissionStatus == ClearAdmissionStatus.Ready || url == null ||
+            url.scheme != "https" || url.host != WEB_HOST || url.port != 443
+
+    /** Called under native startup exclusion after generic Cookie recovery and before the first public access. */
+    internal suspend fun initializeClearAdmission(store: SyncSecureStore, clearSiteStorage: suspend () -> Boolean) {
         if (!clearStartup.compareAndSet(ClearAdmissionStatus.AwaitingRead, ClearAdmissionStatus.Reading)) return
         val next = try {
             val pending = store.read(CLEAR_PENDING_KEY)
             currentCoroutineContext().ensureActive()
-            if (pending == null) ClearAdmissionStatus.Ready else ClearAdmissionStatus.Pending
+            if (pending == null) {
+                ClearAdmissionStatus.Ready
+            } else {
+                val operation = siteStorageOperation(pending)
+                if (operation != null && clearSiteStorage()) {
+                    val verified = "$SITE_STORAGE_DONE$operation"
+                    if (pending != verified) store.compareAndSet(CLEAR_PENDING_KEY, pending, verified)
+                }
+                ClearAdmissionStatus.Pending
+            }
         } catch (cancelled: CancellationException) {
             clearStartup.compareAndSet(ClearAdmissionStatus.Reading, ClearAdmissionStatus.Unavailable)
             throw cancelled
@@ -42,6 +60,22 @@ internal object CreativeComicAndroidClient {
             ClearAdmissionStatus.Unavailable
         }
         clearStartup.compareAndSet(ClearAdmissionStatus.Reading, next)
+    }
+
+    private fun siteStorageOperation(record: String): UUID? {
+        // WebView has no localStorage fsync. A cold restart must recheck even a previously verified deletion.
+        val prefix = when {
+            record.startsWith(SITE_STORAGE_WORK) -> SITE_STORAGE_WORK
+            record.startsWith(SITE_STORAGE_DONE) -> SITE_STORAGE_DONE
+            else -> return null
+        }
+        if (record.length != prefix.length + 36) return null
+        val raw = record.removePrefix(prefix)
+        return try {
+            UUID.fromString(raw).takeIf { it.toString() == raw }
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
 
     private const val PACKAGE = "eu.kanade.tachiyomi.extension.zh.creativecomic"

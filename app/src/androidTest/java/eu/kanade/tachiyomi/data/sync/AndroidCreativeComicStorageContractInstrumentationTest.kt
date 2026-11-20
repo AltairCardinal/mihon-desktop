@@ -6,6 +6,10 @@ import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,12 +20,19 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.presentation.theme.TachiyomiPreviewTheme
+import eu.kanade.presentation.webview.WebViewScreenContent
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient.ClearAdmissionStatus
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
+import eu.kanade.tachiyomi.network.AndroidCookieImportResult
 import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.SessionCookie
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.webview.clearSourceBrowserCookies
@@ -32,6 +43,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import mihon.data.sync.session.CreativeComicAccountProof
 import mihon.domain.sync.security.SyncSecureStore
 import mockwebserver3.Dispatcher
@@ -48,8 +62,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
@@ -68,7 +84,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
     @Test
     fun pinnedCccReadsNativeWebStorageAndCachesTokenPerSourceInstance() = runBlocking<Unit> {
         awaitClearAdmission(ClearAdmissionStatus.Ready)
-        exerciseSignedFixture(pendingClear = false)
+        exerciseSignedFixture(pendingClear = null)
     }
 
     @Test
@@ -84,7 +100,134 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         assertEquals(CLEAR_RECORD, Injekt.get<SyncSecureStore>().read(CLEAR_RECORD_KEY))
         Log.i("CccStorageContract", "clear-recovery-pid=${android.os.Process.myPid()}")
         awaitClearAdmission(ClearAdmissionStatus.Pending)
-        exerciseSignedFixture(pendingClear = true)
+        exerciseSignedFixture(pendingClear = CLEAR_RECORD)
+    }
+
+    @Test
+    fun persistSiteStorageClearForTheNextProcess() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        MockWebServer().use { proxy ->
+            proxy.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                setWebProxy(context, proxy.port)
+                evaluateStorage(
+                    context,
+                    ORIGIN,
+                    expression = """
+                        (() => {
+                            for (const key of ['accessToken', 'refreshToken', 'userId', 'isTaskSign']) {
+                                localStorage.setItem(key, 'cold-clear-fixture');
+                            }
+                            localStorage.setItem('neighbor', 'persisted-neighbor');
+                            return localStorage.getItem('accessToken') === 'cold-clear-fixture';
+                        })()
+                    """.trimIndent(),
+                )
+                evaluateStorage(
+                    context,
+                    ADJACENT_ORIGIN,
+                    expression = """
+                        (() => {
+                            localStorage.setItem('accessToken', 'persisted-adjacent');
+                            return localStorage.getItem('accessToken') === 'persisted-adjacent';
+                        })()
+                    """.trimIndent(),
+                )
+                val store = Injekt.get<SyncSecureStore>()
+                assertTrue(store.compareAndSet(COOKIE_RECORD_KEY, null, BROKEN_COOKIE_RECORD))
+                assertTrue(store.compareAndSet(CLEAR_RECORD_KEY, null, SITE_STORAGE_WORK))
+                assertEquals(SITE_STORAGE_WORK, store.read(CLEAR_RECORD_KEY))
+                Log.i("CccStorageContract", "site-clear-preparation-pid=${android.os.Process.myPid()}")
+            } finally {
+                setWebProxy(context, null)
+            }
+        }
+    }
+
+    @Test
+    fun coldStartClearsTheDeclaredSiteKeysAndKeepsTheRemainingWorkPending() = runBlocking<Unit> {
+        Log.i("CccStorageContract", "site-clear-recovery-pid=${android.os.Process.myPid()}")
+        val network = Injekt.get<NetworkHelper>()
+        val store = Injekt.get<SyncSecureStore>()
+        if (store.read(COOKIE_RECORD_KEY) == BROKEN_COOKIE_RECORD) {
+            withTimeout(10_000) {
+                while (network.sessions.status != AndroidCookieSessionStatus.RepairRequired) delay(10)
+            }
+            assertEquals(ClearAdmissionStatus.AwaitingRead, CreativeComicAndroidClient.clearAdmissionStatus)
+            assertFalse(network.sessions.canOpenBrowser(ORIGIN.toHttpUrl().host))
+            assertTrue(store.compareAndSet(COOKIE_RECORD_KEY, BROKEN_COOKIE_RECORD, cookieRollbackFixture()))
+            assertEquals(AndroidCookieImportResult.Restored, network.sessions.recover())
+        }
+        awaitClearAdmission(ClearAdmissionStatus.Pending)
+        withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
+        assertEquals(null, store.read(COOKIE_RECORD_KEY))
+        assertEquals(
+            "The cold site deletion must be verified before reopening",
+            SITE_STORAGE_DONE,
+            store.read(CLEAR_RECORD_KEY),
+        )
+        assertTrue(
+            network.cookieJar.loadForRequest(ORIGIN.toHttpUrl()).any {
+                it.name == "fixture-cold-cookie" && it.value == "restored"
+            },
+        )
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        MockWebServer().use { proxy ->
+            proxy.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                setWebProxy(context, proxy.port)
+                evaluateStorage(
+                    context,
+                    ORIGIN,
+                    expression = """
+                        ['accessToken', 'refreshToken', 'userId', 'isTaskSign']
+                            .every(key => localStorage.getItem(key) === null)
+                    """.trimIndent(),
+                )
+                evaluateStorage(context, ORIGIN, expression = hasValue("neighbor", "persisted-neighbor"))
+                evaluateStorage(context, ADJACENT_ORIGIN, expression = hasValue("accessToken", "persisted-adjacent"))
+            } finally {
+                setWebProxy(context, null)
+            }
+        }
+    }
+
+    private fun cookieRollbackFixture(): String {
+        val cookie = SessionCookie(
+            name = "fixture-cold-cookie",
+            value = "restored",
+            canonicalDomain = ORIGIN.toHttpUrl().host,
+            hostOnly = true,
+            path = "/",
+            expiresAt = (System.currentTimeMillis() / 1_000 + 3_600) * 1_000,
+            secure = true,
+            httpOnly = true,
+            sameSite = SessionCookieSameSite.LAX,
+            partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
+        )
+        return buildJsonObject {
+            put("scope", Json.encodeToJsonElement(CookieScope("site-cold-fixture", setOf(cookie.canonicalDomain))))
+            put("keys", Json.encodeToJsonElement(setOf(cookie.key)))
+            put("old", Json.encodeToJsonElement(listOf(cookie)))
+            put("next", Json.encodeToJsonElement(emptyList<SessionCookie>()))
+        }.toString()
+    }
+
+    @Test
+    fun repopulateSiteKeyAfterCheckpointForTheNextProcess() = runBlocking<Unit> {
+        awaitClearAdmission(ClearAdmissionStatus.Pending)
+        assertEquals(SITE_STORAGE_DONE, Injekt.get<SyncSecureStore>().read(CLEAR_RECORD_KEY))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        MockWebServer().use { proxy ->
+            proxy.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                setWebProxy(context, proxy.port)
+                seedToken(context, "reappeared-after-checkpoint")
+                Log.i("CccStorageContract", "site-clear-residue-pid=${android.os.Process.myPid()}")
+            } finally {
+                setWebProxy(context, null)
+            }
+        }
     }
 
     private suspend fun awaitClearAdmission(expected: ClearAdmissionStatus) {
@@ -99,7 +242,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         assertEquals(expected, CreativeComicAndroidClient.clearAdmissionStatus)
     }
 
-    private suspend fun exerciseSignedFixture(pendingClear: Boolean) {
+    private suspend fun exerciseSignedFixture(pendingClear: String?) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val network = Injekt.get<NetworkHelper>()
         withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
@@ -214,14 +357,14 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     seedToken(context, tokenB, alternateProfile)
                     evaluateStorage(context, ORIGIN, alternateProfile, hasValue("accessToken", tokenB))
                     val original = install()
-                    if (pendingClear) {
+                    if (pendingClear != null) {
                         val failure = runCatching { original.getPopularManga(1) }.exceptionOrNull()
                         assertEquals("A durable clear must block CCC before its directory request", 0, requests.size)
                         assertTrue(failure is IOException)
                         val request = Request.Builder().url(checkNotNull(api.resolve("/fixture-drain"))).build()
                         network.nonCloudflareClient.newCall(request).execute().use { assertEquals(200, it.code) }
                         assertEquals(1, drainRequests.size)
-                        assertEquals(CLEAR_RECORD, Injekt.get<SyncSecureStore>().read(CLEAR_RECORD_KEY))
+                        assertEquals(pendingClear, Injekt.get<SyncSecureStore>().read(CLEAR_RECORD_KEY))
                         return
                     }
                     assertTrue(original.getPopularManga(1).mangas.isEmpty())
@@ -486,9 +629,43 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         const val SOURCE_ID = 8_346_821_279_138_091_413L
         const val APK_SHA256 = "5e37b7e20b846e561de47dc9e0aaefd49949b3a4aefb9e84d4d589e88ced636e"
         const val SIGNER = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2"
+        const val BROKEN_COOKIE_RECORD = "invalid-cookie-recovery-fixture"
+        const val COOKIE_RECORD_KEY = "source-session.android.pending.v1"
         const val CLEAR_RECORD_KEY = "source-session.android.ccc-clear.v1"
         const val CLEAR_RECORD = "prepared-test-clear"
+        const val SITE_STORAGE_WORK = "site-storage:145dee6a-384b-4b0b-a8da-43d2243fa2c3"
+        const val SITE_STORAGE_DONE = "site-storage-cleared:145dee6a-384b-4b0b-a8da-43d2243fa2c3"
         const val ORIGIN = "https://www.creative-comic.tw/"
         const val ADJACENT_ORIGIN = "https://www.creative-comic.tw:4443/"
+    }
+}
+
+class AndroidCreativeComicPendingBrowserInstrumentationTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun pendingClearStopsTheProductionBrowserEntryBeforeCreatingWebView() {
+        compose.waitUntil(10_000) {
+            CreativeComicAndroidClient.clearAdmissionStatus == ClearAdmissionStatus.Pending &&
+                Injekt.get<NetworkHelper>().sessions.status == AndroidCookieSessionStatus.Ready
+        }
+        val adjacentOrigin = "https://www.creative-comic.tw:4443/".toHttpUrl()
+        assertTrue(CreativeComicAndroidClient.allowsBrowserUrl(adjacentOrigin))
+        compose.setContent {
+            TachiyomiPreviewTheme {
+                WebViewScreenContent(
+                    onNavigateUp = {},
+                    initialTitle = "CCC",
+                    url = "https://www.creative-comic.tw/",
+                    onShare = {},
+                    onOpenInBrowser = {},
+                    onClearCookies = {},
+                    nativeWebViewFactory = { error("Pending CCC source created a native browser") },
+                )
+            }
+        }
+        compose.onNodeWithText(compose.activity.getString(MR.strings.source_session_recovery_pending.resourceId))
+            .assertIsDisplayed()
     }
 }

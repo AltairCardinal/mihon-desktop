@@ -1,0 +1,293 @@
+package eu.kanade.tachiyomi.data.sync
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.http.SslError
+import android.util.Log
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
+import eu.kanade.tachiyomi.util.system.WebViewUtil
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+
+/**
+ * Fixed default-profile primitive, called only by the owner of the durable CCC clear intent and request gate.
+ * It never navigates to the site or changes process-wide proxy/Worker settings. Existing Workers and other
+ * WebViews remain outside this instance's network policy; the caller must own cold-start browser admission.
+ * Fresh-owner readback verifies visibility, not a public API guarantee of localStorage disk fsync.
+ */
+internal object AndroidCreativeComicSiteStorage {
+    private const val ORIGIN = "https://www.creative-comic.tw/"
+    private const val MARKER_ID = "mihon-ccc-storage-document"
+    private const val KEY_ARRAY = "['accessToken','refreshToken','userId','isTaskSign']"
+    private val keys = listOf("accessToken", "refreshToken", "userId", "isTaskSign")
+
+    suspend fun clear(context: Context, isCurrent: () -> Boolean): Boolean {
+        if (!WebViewUtil.storageAccessible) return false
+        return try {
+            val cleared = withTimeoutOrNull(10_000) {
+                operate(context.applicationContext, isCurrent, delete = true) &&
+                    operate(context.applicationContext, isCurrent, delete = false)
+            } ?: false
+            currentCoroutineContext().ensureActive()
+            cleared && isCurrent()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun operate(context: Context, current: () -> Boolean, delete: Boolean): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            if (!current()) return@withContext false
+            val owner = Document(context, current)
+            var accepted = false
+            var cleaned = false
+            try {
+                if (owner.configure() && owner.load()) {
+                    var valid = true
+                    if (delete) {
+                        for (key in keys) {
+                            val quoted = JSONObject.quote(key)
+                            if (!owner.evaluate(
+                                    "localStorage.removeItem($quoted); return localStorage.getItem($quoted) === null;",
+                                )
+                            ) {
+                                valid = false
+                                break
+                            }
+                        }
+                    }
+                    accepted = valid && owner.evaluate(
+                        "return $KEY_ARRAY.every(key => localStorage.getItem(key) === null);",
+                    )
+                }
+            } finally {
+                // No renderer, network, or JavaScript acknowledgement is awaited during destruction.
+                cleaned = withContext(NonCancellable + Dispatchers.Main.immediate) { owner.close() }
+            }
+            accepted && cleaned && owner.completionCurrent()
+        }
+
+    private class Document(context: Context, private val isCurrent: () -> Boolean) {
+        private val view = WebView(context)
+        private val nonce = UUID.randomUUID().toString()
+        private val admittedDocument = AtomicBoolean()
+        private val csp = "default-src 'none'; script-src 'none'; connect-src 'none'; " +
+            "frame-src 'none'; form-action 'none'; base-uri 'none'"
+        private val document = "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" " +
+            "content=\"$csp\"><meta id=\"$MARKER_ID\" content=\"$nonce\"></head><body></body></html>"
+        private val active = AtomicBoolean(true)
+        private val failed = AtomicBoolean()
+        private val waiting = AtomicReference<CancellableContinuation<Boolean>?>()
+        private var started = false
+        private var finished = false
+
+        private fun complete(value: Boolean) {
+            waiting.getAndSet(null)?.let { if (it.isActive) it.resume(value) }
+        }
+
+        private fun fail(stage: String) {
+            if (failed.compareAndSet(false, true)) Log.w("CccSiteStorage", "Offline document rejected at $stage")
+            complete(false)
+        }
+
+        private fun callerCurrent(): Boolean = try {
+            isCurrent()
+        } catch (_: Exception) {
+            false
+        }
+
+        private fun current(): Boolean = active.get() && !failed.get() && callerCurrent()
+
+        fun completionCurrent(): Boolean = !failed.get() && callerCurrent()
+
+        private fun nativeLocationMatches(): Boolean = try {
+            view.url == ORIGIN
+        } catch (_: Exception) {
+            failed.set(true)
+            false
+        }
+
+        private fun currentDocument(): Boolean = current() && finished && nativeLocationMatches()
+
+        // Only native fixed expressions execute; document CSP denies page scripts.
+        @SuppressLint("SetJavaScriptEnabled")
+        fun configure(): Boolean {
+            if (!current()) return false
+            if (!AndroidCookieSessions.isDefaultNativeProfile(view)) {
+                return false
+            }
+            with(view.settings) {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                blockNetworkLoads = true
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                loadsImagesAutomatically = false
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+            }
+            view.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(peer: WebView, url: String?, favicon: Bitmap?) {
+                    if (peer !== view || url != ORIGIN || started ||
+                        finished
+                    ) {
+                        fail("navigation start")
+                    } else {
+                        started = true
+                    }
+                }
+
+                override fun onPageFinished(peer: WebView, url: String?) {
+                    if (peer !== view || url != ORIGIN || !nativeLocationMatches() || finished || !current()) {
+                        fail(
+                            "navigation finish (callback: ${url == ORIGIN}, view: ${nativeLocationMatches()}, " +
+                                "first: ${!finished}, current: ${current()})",
+                        )
+                    } else {
+                        // loadDataWithBaseURL need not emit onPageStarted on every supported provider.
+                        finished = true
+                        complete(true)
+                    }
+                }
+
+                override fun shouldOverrideUrlLoading(peer: WebView, request: WebResourceRequest): Boolean {
+                    fail("navigation")
+                    return true
+                }
+
+                @Deprecated("Compatibility callback")
+                override fun shouldOverrideUrlLoading(peer: WebView, url: String?): Boolean {
+                    fail("navigation")
+                    return true
+                }
+
+                override fun shouldInterceptRequest(
+                    peer: WebView,
+                    request: WebResourceRequest,
+                ): WebResourceResponse? {
+                    // loadDataWithBaseURL builds a local data request. Only that document can pass.
+                    // The exact committed origin and the private marker are checked before any storage access.
+                    if (peer === view && request.isForMainFrame && !request.isRedirect &&
+                        request.method == "GET" && request.url.scheme == "data" &&
+                        current() && admittedDocument.compareAndSet(false, true)
+                    ) {
+                        return null
+                    }
+                    return denied()
+                }
+
+                @Deprecated("Compatibility callback")
+                override fun shouldInterceptRequest(peer: WebView, url: String?): WebResourceResponse = denied()
+
+                override fun onReceivedError(
+                    peer: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceError,
+                ) {
+                    if (request.isForMainFrame) fail("document load")
+                }
+
+                override fun onReceivedHttpError(
+                    peer: WebView,
+                    request: WebResourceRequest,
+                    response: WebResourceResponse,
+                ) {
+                    if (request.isForMainFrame) fail("document HTTP")
+                }
+
+                override fun onReceivedSslError(peer: WebView, handler: SslErrorHandler, error: SslError) {
+                    handler.cancel()
+                    fail("TLS")
+                }
+
+                override fun onRenderProcessGone(peer: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    fail("navigation")
+                    return true
+                }
+            }
+            return current()
+        }
+
+        // Resource attempts cannot leave this view. A denied optional asset does not replace the main document.
+        private fun denied(): WebResourceResponse = WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            403,
+            "Forbidden",
+            mapOf("Cache-Control" to "no-store"),
+            ByteArrayInputStream(byteArrayOf()),
+        )
+
+        suspend fun load(): Boolean = suspendCancellableCoroutine { continuation ->
+            waiting.set(continuation)
+            continuation.invokeOnCancellation { active.set(false) }
+            if (!current()) {
+                complete(false)
+            } else {
+                view.loadDataWithBaseURL(ORIGIN, document, "text/html", "UTF-8", ORIGIN)
+            }
+        }
+
+        suspend fun evaluate(body: String): Boolean = suspendCancellableCoroutine { continuation ->
+            waiting.set(continuation)
+            continuation.invokeOnCancellation { active.set(false) }
+            if (!currentDocument()) {
+                complete(false)
+            } else {
+                val script = "(() => { const marker = document.getElementById('$MARKER_ID');" +
+                    "if (top !== self || location.origin !== 'https://www.creative-comic.tw' || " +
+                    "!marker || marker.content !== '$nonce') return false; $body })()"
+                view.evaluateJavascript(script) { result ->
+                    if (waiting.compareAndSet(continuation, null) && continuation.isActive) {
+                        val verified = currentDocument() && result == "true"
+                        if (!verified) fail("script verification")
+                        continuation.resume(verified)
+                    }
+                }
+            }
+        }
+
+        fun close(): Boolean {
+            active.set(false)
+            complete(false)
+            var clean = true
+            try {
+                view.stopLoading()
+            } catch (_: Exception) {
+                clean = false
+            }
+            try {
+                view.destroy()
+            } catch (_: Exception) {
+                clean = false
+            }
+            return clean
+        }
+    }
+}

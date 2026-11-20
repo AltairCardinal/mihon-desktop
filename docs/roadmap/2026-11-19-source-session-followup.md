@@ -275,6 +275,10 @@ S3 Android 冷启动清除准入（2026-11-20）。`s3-android-clear-admission-r
 
 `s3-android-clear-admission-final` 的定向格式、两份 Debug APK 构建和三段 ART 场景通过。普通路径先确认 Ready，原签名 APK 的目录、读图及在途排空均通过。另一个进程写入合成记录后退出，随后以不同 PID 重开，确认应用已读到 Pending，再验证原签名插件目录零 HTTP 到达。同主机普通客户端照常请求，加密标记仍在。安装签名和摘要一致，模拟器与专用 ADB 已退出。证据见 `.gradle-coordinator/s3-ccc-art-run-clear-admission-v2/`，独立审查及复审通过。当前仅验证冷启动请求准入。生产写入清除意图、实际删 Cookie 和声明键、换代及恢复重试仍待接入。
 
+S3 Android 冷启动清除声明键（2026-11-20）。`s3-android-site-cold-red` 在不同进程重开后仍读到已声明的键。API 36 的 WebView 会将 `loadDataWithBaseURL` 的本地主文档送入拦截回调。生产宿主只放行所属视图的一次本地 `data:` 主文档，显式固定历史 URL；校验原生 URL、顶层来源及私有文档标记后执行四键删除。通用 Cookie 日志恢复先于清除。首次日志读取失败且之后走公开重试时，回滚成功后仍执行该步骤。新视图确认四键缺失才写入同一操作的阶段记录。阶段记录存在时，下次冷启动再次删除和读回。整组清除待续做时，签名插件仍拒绝请求，实际内置网页入口显示恢复提示。
+
+`s3-android-site-cold-verified-v6-b` 的定向格式、两份 Debug APK 构建及六段 ART 场景通过。正常路径使用固定签名插件。跨四个独立应用进程验证写入夹具、Cookie 恢复重试、清除、模拟重新出现的残留键及再次清除。旧 Cookie 的回滚值、同源邻键和同主机相邻端口均保留。实际 Compose 入口在创建 WebView 前停止。两份 APK 的安装摘要及签名一致，模拟器与专用 ADB 已退出。证据见 `.gradle-coordinator/s3-ccc-art-run-site-cold-v6/`，启动所有权和离线文档边界完成独立审查。本批跨越 Cookie 启动、原生清除和浏览器准入，三处需在同一运行验证。WebView 读回确认当前可见状态，清除确认入口、生产写入意图、Cookie 删除、插件换代和整组双向交换仍待接入。
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。
