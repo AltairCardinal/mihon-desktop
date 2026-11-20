@@ -219,6 +219,12 @@ S3 Windows 网页归还准入（2026-11-20）。固定签名扩展经实际 Desk
 
 `s3-ccc-return-final-pass` 的 22 项定向用例和格式通过，独立审查通过。生产配置中的固定插件经过回环 HTTPS 身份证明和真实加密结算，激活合成令牌并发布新插件实例，Cookie 保持原值。该整合场景以受控捕获端替代网页，隐藏 WebView2 另外验证原生捕获与旧文档拒绝。此批次同时覆盖网络入口、原生身份、HTTP 证明与本机事务，四者是同一次归还的必要条件。
 
+S3 站点清除材料（2026-11-20）。通过既有代理取回固定公开脚本 `app.3733dbea.js`，280668 字节，SHA-256 `bcd4a5d2bfec9be1c3f9cac0288e42f16f11faf4f6840b72248274e7356621aa`。代码在登录时保存访问与刷新令牌，在 401 路径可用后者重新获取令牌。站点退出会请求 API 撤销，并从本地删除 `accessToken`、`refreshToken`、`userId`、`isTaskSign`。公开脚本没有直接读写 `document.cookie`，这个观察无法核实服务端登录、刷新或边缘网络的 Cookie。此轮只读取公开静态资产，未执行站点退出或进行真实登录。 [固定网页脚本](https://www.creative-comic.tw/js/app.3733dbea.js)
+
+S3 整组清除事务（2026-11-20）。`s3-clean-group-core-red` 上原清除提交了 Cookie 删除却绕过附加材料暂存及结算。现在整组清除沿用真实删除栅栏，持久化参与者并共享原生投影后结算。5 项真实 Jar 用例覆盖顺序、主存和暂存故障补偿、冷重试、陈旧确认与取消。生产浏览器清除入口仍需接入原生声明键删除。
+
+S3 隐藏宿主清除对照（2026-11-20）。复用同一独立 WebView2 存储，新宿主未导航时，DOMStorage 无法枚举目标来源。禁用文档脚本、监听所有请求来源并启用绕过 Service Worker 后，宿主能删除四个声明键，但 `s3-clean-native-confrontation` 仍看到已注册 Worker 向源站发出一次 HTTP 请求。另用明确拒绝转发的回环代理重开同一独立配置，代理收到精确的 Worker 请求 URL，源站登录页和 Worker 请求计数均为零。两组清除后冷重开，目标四键消失，同源邻键及相邻来源五键均保留。探针只在测试 DLL 中使用。HTTPS、其他底层连接、部分删除后的产品冷恢复及清除按钮接线仍待验。`s3-clean-group-and-proxy-confirmed` 的 49 项定向用例、格式及独立审查通过。 [WebView2 文档脚本设置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2settings) [请求来源过滤接口](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_22)
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。

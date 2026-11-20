@@ -91,6 +91,28 @@ class CookieApplyTransaction(
 
     suspend fun retry(operationId: String? = null): CookieApplyResult = owned { settle(operationId) }
 
+    suspend fun clearWithMaterial(
+        operationId: String,
+        projectionId: String,
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain> = emptySet(),
+        materialParticipantId: String,
+        stage: suspend () -> Boolean,
+        tryClaim: () -> Boolean = { true },
+    ): CookieApplyResult = applyPrepared(operationId, tryClaim, stage) {
+        store.prepareClearWithMaterial(
+            operationId,
+            projectionId,
+            scope,
+            expectedRevision,
+            expectedEpoch,
+            nativeDomains,
+            materialParticipantId,
+        )
+    }
+
     suspend fun clear(
         operationId: String,
         projectionId: String,

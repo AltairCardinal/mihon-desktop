@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mihon.desktop.platform.DesktopPlatformPaths
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -28,9 +29,12 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @Tag("native-window")
 @Isolated
@@ -234,9 +238,111 @@ class WindowsSourceBrowserSiteStorageNativeTest {
         }
     }
 
-    private suspend fun open(paths: DesktopPlatformPaths, resources: File): WindowsSourceBrowserHost = assertInstanceOf(
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `fresh inert document deletes account keys and compares worker routing`(
+        refuseWorkerNetwork: Boolean,
+        @TempDir root: File,
+    ) =
+        runBlocking<Unit> {
+            val resources = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")), "browser")
+            val probe = Native.load(
+                resources.resolve("mihon-source-browser.dll").absolutePath,
+                StorageProbe::class.java,
+            )
+            val paths = DesktopPlatformPaths.resolve(
+                "Windows",
+                root.path,
+                mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
+            )
+            Site("clear").use { site ->
+                Site("adjacent").use { adjacent ->
+                    val first = open(paths, resources)
+                    try {
+                        first.load(adjacent.path("seed-account"))
+                        first.load(site.path("seed-account"))
+                        first.load(site.path("register-worker"))
+                        withTimeout(10_000) {
+                            while (site.workerReady.get() == 0) delay(20)
+                        }
+                        assertEquals("synthetic-clear", probe.items(site.url)["accessToken"])
+                    } finally {
+                        first.close()
+                    }
+                    DenialProxy().use { proxy ->
+                        val context = if (refuseWorkerNetwork) {
+                            SourceBrowserNetworkContext(
+                                "Mihon native storage test",
+                                Headers.headersOf(),
+                                setOf(site.url),
+                                SourceBrowserRoute.HttpProxy("127.0.0.1", proxy.port),
+                            )
+                        } else {
+                            null
+                        }
+                        open(paths, resources, context).let { cleaning ->
+                            try {
+                                Memory(1024L * Native.WCHAR_SIZE).use { output ->
+                                    assertEquals(-4, probe.sb_test_site_storage(site.url.port, 0, output, 1024))
+                                }
+                                val before = cleaning.state().navigations
+                                assertEquals(0, probe.sb_test_site_storage_inert_document(site.url.port))
+                                cleaning.awaitNavigationAfter(before)
+                                assertEquals("synthetic-clear", probe.items(site.url)["accessToken"])
+                                for (operation in listOf(2, 7, 8, 9)) probe.call(site.url, operation)
+                                assertEquals(mapOf("keep" to "preserve-clear"), probe.items(site.url))
+                                assertEquals(0, site.probeRequests.get())
+                                withTimeout(5_000) {
+                                    while (if (refuseWorkerNetwork) {
+                                            proxy.workerTarget.get() == null
+                                        } else {
+                                            site.workerNetworkAttempts.get() == 0
+                                        }
+                                    ) {
+                                        delay(20)
+                                    }
+                                }
+                            } finally {
+                                cleaning.close()
+                            }
+                        }
+                        if (refuseWorkerNetwork) {
+                            assertEquals(0, site.workerNetworkAttempts.get())
+                            assertEquals(site.path("worker-network-attempt").toString(), proxy.workerTarget.get())
+                        } else {
+                            assertEquals(1, site.workerNetworkAttempts.get())
+                            assertEquals(null, proxy.workerTarget.get())
+                        }
+                    }
+                    val reopened = open(paths, resources)
+                    try {
+                        reopened.load(site.path("observe"))
+                        assertEquals(mapOf("keep" to "preserve-clear"), probe.items(site.url))
+                        reopened.load(adjacent.path("observe"))
+                        assertEquals(
+                            mapOf(
+                                "accessToken" to "synthetic-adjacent",
+                                "refreshToken" to "refresh-adjacent",
+                                "userId" to "id-adjacent",
+                                "isTaskSign" to "true",
+                                "keep" to "preserve-adjacent",
+                            ),
+                            probe.items(adjacent.url),
+                        )
+                    } finally {
+                        reopened.close()
+                    }
+                }
+            }
+        }
+
+    private suspend fun open(
+        paths: DesktopPlatformPaths,
+        resources: File,
+        context: SourceBrowserNetworkContext? = null,
+    ): WindowsSourceBrowserHost = assertInstanceOf(
         WindowsSourceBrowserHost.OpenResult.Opened::class.java,
-        WindowsSourceBrowserHost.open(paths, resourceDirectory = resources, visible = false),
+        WindowsSourceBrowserHost.open(paths, resourceDirectory = resources, visible = false, networkContext = context),
     ).host
 
     private suspend fun WindowsSourceBrowserHost.load(url: HttpUrl) {
@@ -286,6 +392,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
     private class Site(label: String) : AutoCloseable {
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val probeRequests = AtomicInteger()
+        val workerNetworkAttempts = AtomicInteger()
         val workerReady = AtomicInteger()
         val url: HttpUrl get() = "http://127.0.0.1:${server.address.port}/".toHttpUrl()
 
@@ -294,12 +401,21 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                 val path = exchange.requestURI.path
                 if (path == "/__mihon_storage_document") probeRequests.incrementAndGet()
                 if (path == "/worker-ready") workerReady.incrementAndGet()
+                if (path == "/worker-network-attempt") workerNetworkAttempts.incrementAndGet()
                 val body = when (path) {
                     "/seed", "/seed-with-frame" -> """<script>
                             localStorage.setItem('accessToken', 'synthetic-$label');
                             localStorage.setItem('keep', 'preserve-$label');
                             Storage.prototype.getItem = () => 'page-substitute';
                         </script>
+                    """.trimIndent()
+                    "/seed-account" -> """<script>
+                        localStorage.setItem('accessToken', 'synthetic-$label');
+                        localStorage.setItem('refreshToken', 'refresh-$label');
+                        localStorage.setItem('userId', 'id-$label');
+                        localStorage.setItem('isTaskSign', 'true');
+                        localStorage.setItem('keep', 'preserve-$label');
+                    </script>
                     """.trimIndent()
                     "/register-worker" -> """<script>
                             (async () => {
@@ -318,6 +434,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
                         self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
                         self.addEventListener('fetch', event => {
                             if (new URL(event.request.url).pathname === '/__mihon_storage_document') {
+                                event.waitUntil(fetch('/worker-network-attempt').catch(() => {}));
                                 event.respondWith(new Response(
                                     "<script>localStorage.setItem('accessToken','worker-substitute');</script>",
                                     {headers: {'Content-Type': 'text/html'}}));
@@ -342,6 +459,25 @@ class WindowsSourceBrowserSiteStorageNativeTest {
         override fun close() = server.stop(0)
     }
 
+    private class DenialProxy : AutoCloseable {
+        private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port get() = server.address.port
+        val workerTarget = AtomicReference<String?>()
+
+        init {
+            server.createContext("/") { exchange ->
+                if (exchange.requestURI.path == "/worker-network-attempt") {
+                    workerTarget.set(exchange.requestURI.toString())
+                }
+                exchange.sendResponseHeaders(503, -1)
+                exchange.close()
+            }
+            server.start()
+        }
+
+        override fun close() = server.stop(0)
+    }
+
     @Suppress("ktlint:standard:function-naming") // Fixed test-only C export spelling.
     private interface StorageProbe : Library {
         fun sb_test_site_storage_capture(
@@ -355,6 +491,7 @@ class WindowsSourceBrowserSiteStorageNativeTest {
         fun sb_test_site_storage_unique(frame: WString, output: Pointer, capacity: Int): Int
         fun sb_test_site_storage(port: Int, operation: Int, output: Pointer, capacity: Int): Int
         fun sb_test_site_storage_document(port: Int): Int
+        fun sb_test_site_storage_inert_document(port: Int): Int
         fun sb_test_site_storage_world(frame: WString, output: Pointer, capacity: Int): Int
         fun sb_test_site_storage_key(port: Int, context: Int, output: Pointer, capacity: Int): Int
     }

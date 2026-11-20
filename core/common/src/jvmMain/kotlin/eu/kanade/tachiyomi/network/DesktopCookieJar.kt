@@ -199,11 +199,47 @@ class DesktopCookieJar(
         expectedRevision: Long,
         expectedEpoch: String,
         nativeDomains: Set<CookieApplyDomain>,
+    ): CookieApplyPrepareResult = prepareCookieClear(
+        operationId,
+        projectionId,
+        scope,
+        expectedRevision,
+        expectedEpoch,
+        nativeDomains,
+        null,
+    )
+
+    override fun prepareClearWithMaterial(
+        operationId: String,
+        projectionId: String,
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain>,
+        materialParticipantId: String,
+    ): CookieApplyPrepareResult = prepareCookieClear(
+        operationId,
+        projectionId,
+        scope,
+        expectedRevision,
+        expectedEpoch,
+        nativeDomains,
+        materialParticipantId,
+    )
+
+    private fun prepareCookieClear(
+        operationId: String,
+        projectionId: String,
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain>,
+        materialParticipantId: String?,
     ): CookieApplyPrepareResult = synchronized(mutationLock) {
         val journal = applyJournal ?: return@synchronized CookieApplyPrepareResult.StorageFailure
         val frozenScope = scope.copy(allowedHosts = scope.allowedHosts.toSet())
         val observed = nativeDomains.toSet()
-        val preflight = makeRecord(operationId, projectionId, frozenScope, emptyList())
+        val preflight = makeRecord(operationId, projectionId, frozenScope, emptyList(), materialParticipantId)
         journal.preflight(preflight)?.let { return@synchronized CookieApplyPrepareResult.Rejected(it) }
         if (observed.size > 256) return@synchronized CookieApplyPrepareResult.Rejected(CookieRejection.BudgetExceeded)
         if (observed.any {
@@ -234,6 +270,11 @@ class DesktopCookieJar(
                     return@locked CookieApplyPrepareResult.RepairRequired
                 }
                 if (applyStatus.value != CookieApplyStatus.Ready) return@locked CookieApplyPrepareResult.Busy
+                if (materialParticipantId != null &&
+                    readAuthority()?.store?.applyReceipt?.record?.operationId == operationId
+                ) {
+                    return@locked CookieApplyPrepareResult.Rejected(CookieRejection.InvalidSnapshot)
+                }
                 val current = snapshotLocked(frozenScope)
                 SourceSessionMerge.validate(current)?.let { return@locked CookieApplyPrepareResult.Rejected(it) }
                 if (current.revision != expectedRevision || current.epoch != expectedEpoch) {
@@ -260,6 +301,7 @@ class DesktopCookieJar(
                     domains + frozenScope.allowedHosts.map { CookieApplyDomain(it, true) },
                     CookieApplyPhase.Prepared,
                     projectionId,
+                    materialParticipantId = materialParticipantId,
                 )
                 journal.preflight(record)?.let { return@locked CookieApplyPrepareResult.Rejected(it) }
                 journal.verified(record)

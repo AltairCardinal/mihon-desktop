@@ -211,6 +211,10 @@ Windows CCC 网页归还要求源对象仍是当前固定签名登记，网页�
 
 账户检查前不写入安全存储。检查返回后及事务实际暂存前，用原宿主、frame、文档代次复验键值。复验不能证明同一文档内键值曾改变后又恢复。当前准入只接受初始网页、本机和提交前再次采集的 Cookie 整组均与打开时一致的情况。站点材料组的必要 Cookie 和刷新机制验证后再扩展。待应用恢复只认本次操作，旧组补偿不会触发登录成功。CCC 的站点清除和跨设备导入需完整材料契约，目前不开放此用法。
 
+CCC 固定网页脚本使用 `refreshToken` 刷新 `accessToken`。站点退出同时清理 `accessToken`、`refreshToken`、`userId` 和 `isTaskSign`。实现本机清除时须删去这四个声明键，保留同源邻键及其它来源。脚本证据可以界定这四个本机键，真实登录的响应 Cookie 和服务端撤销范围需另取证。 [CCC 固定网页脚本](https://www.creative-comic.tw/js/app.3733dbea.js)
+
+含附加材料的 Cookie 清除复用原有确认快照与清除栅栏。领取提交权后，先持久化带参与者标识的清除意图，再暂存附加材料。主存提交后完成原生投影和参与者结算。主存提交失败时按旧组补偿，提交后的中断按同一操作续做。恢复之前保持受管请求门禁，不用普通空快照覆盖清除策略。
+
 门禁覆盖实际 Jar 请求准入与相关共享父域，不追溯修改已经发出的请求。已在途响应可更新当前 authority；若新增共享父域，需在同一有限持久链扩展受影响域，不能漏掉 sibling。无关域回应仍须可更新，跨实例写入先在短 journal 锁中重读 authority 并保留 pending receipt，不可用旧 RAM 覆盖其他 scope。RAM/disk 漂移不是回放最初 proposal 的许可；特别不能复活已被 HTTP 更新/删除的 session，无法确定完整组时必须封闭并恢复。
 
 每个 `DesktopNetworkHelper` 只创建一个 `DesktopSourceSessionApplier`，DI 返回同一对象。仅登记已经打开的同 profile projection port，正常启动和读取 ID 不初始化引擎。每次登记的 lease 独立可撤销；原生实际执行准入和返回后的 resolver identity 均复核，关闭后未 claim 的旧任务零写入。当前 Windows port 精确替换/核验 scope，失败可能留下部分原生组，不能据逐项成功宣称原生原子事务；重试与重启恢复均在屏障内完成。

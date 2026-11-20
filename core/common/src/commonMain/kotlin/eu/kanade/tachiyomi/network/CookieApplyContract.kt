@@ -90,6 +90,16 @@ interface CookieApplyStore {
         nativeDomains: Set<CookieApplyDomain> = emptySet(),
     ): CookieApplyPrepareResult = CookieApplyPrepareResult.Rejected(CookieRejection.NeedsAdapter)
 
+    fun prepareClearWithMaterial(
+        operationId: String,
+        projectionId: String,
+        scope: CookieScope,
+        expectedRevision: Long,
+        expectedEpoch: String,
+        nativeDomains: Set<CookieApplyDomain> = emptySet(),
+        materialParticipantId: String,
+    ): CookieApplyPrepareResult = CookieApplyPrepareResult.Rejected(CookieRejection.NeedsAdapter)
+
     fun prepare(
         operationId: String,
         projectionId: String?,

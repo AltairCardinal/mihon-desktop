@@ -68,17 +68,27 @@ static int siteStorageCall(const wchar_t* method, const std::wstring& parameters
     return 0;
 }
 
-extern "C" __declspec(dllexport) int sb_test_site_storage_document(unsigned port) noexcept {
+static int siteStorageDocument(unsigned port, bool inert) noexcept {
     try {
         auto host = onlyTestHost();
         if (!host || port == 0 || port > 65535) return -1;
         const auto url = siteStorageOrigin(port) + L"/__mihon_storage_document";
         auto reply = std::make_shared<std::promise<HRESULT>>();
         auto result = reply->get_future();
-        if (!post(host, [host, url, reply] {
+        if (!post(host, [host, url, inert, reply] {
             try {
                 if (!host->web || host->stopping) { reply->set_value(E_ABORT); return; }
-                checked(host->web->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL));
+                if (inert) {
+                    ComPtr<ICoreWebView2Settings> settings;
+                    ComPtr<ICoreWebView2_22> filtered;
+                    checked(host->web->get_Settings(&settings));
+                    checked(settings->put_IsScriptEnabled(FALSE));
+                    checked(host->web.As(&filtered));
+                    checked(filtered->AddWebResourceRequestedFilterWithRequestSourceKinds(
+                        L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL));
+                } else {
+                    checked(host->web->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL));
+                }
                 EventRegistrationToken token{};
                 checked(host->web->add_WebResourceRequested(
                     Callback<ICoreWebView2WebResourceRequestedEventHandler>(
@@ -115,6 +125,14 @@ extern "C" __declspec(dllexport) int sb_test_site_storage_document(unsigned port
         if (result.wait_for(5s) != std::future_status::ready) return -3;
         return SUCCEEDED(result.get()) ? 0 : -4;
     } catch (...) { return -5; }
+}
+
+extern "C" __declspec(dllexport) int sb_test_site_storage_document(unsigned port) noexcept {
+    return siteStorageDocument(port, false);
+}
+
+extern "C" __declspec(dllexport) int sb_test_site_storage_inert_document(unsigned port) noexcept {
+    return siteStorageDocument(port, true);
 }
 
 extern "C" __declspec(dllexport) int sb_test_site_storage(
@@ -154,6 +172,14 @@ extern "C" __declspec(dllexport) int sb_test_site_storage(
                 method = L"Runtime.evaluate";
                 parameters = LR"json({"expression":"history.pushState({},'', '#storage-history')","returnByValue":true})json";
                 break;
+            case 7:
+            case 8:
+            case 9: {
+                constexpr const wchar_t* extra[] = {L"refreshToken", L"userId", L"isTaskSign"};
+                method = L"DOMStorage.removeDOMStorageItem";
+                parameters = storage + L",\"key\":\"" + extra[operation - 7] + L"\"}";
+                break;
+            }
             default:
                 return -1;
         }
