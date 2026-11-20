@@ -153,6 +153,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal(Injekt.get()),
             eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal.activations(Injekt.get()),
             beforeFirstReady = {
+                eu.kanade.tachiyomi.data.sync.AndroidCreativeComicCandidate.recover(it)
                 try {
                     eu.kanade.tachiyomi.data.sync.AndroidCreativeComicClear.recover(this, it)
                 } catch (cancelled: CancellationException) {

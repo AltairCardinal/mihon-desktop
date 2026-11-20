@@ -24,7 +24,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,9 +40,73 @@ import kotlin.coroutines.resume
  * Fresh-owner readback verifies visibility, not a public API guarantee of localStorage disk fsync.
  */
 internal object AndroidCreativeComicSiteStorage {
+    internal interface ReadProfile {
+        fun bind(view: WebView): Boolean
+        fun verify(view: WebView): Boolean
+    }
+
+    internal sealed interface ReadResult {
+        class Value internal constructor(val value: String, private val lease: () -> Boolean) : ReadResult {
+            fun isCurrent(): Boolean = try {
+                lease()
+            } catch (_: Exception) {
+                false
+            }
+
+            override fun toString(): String = "CreativeComicAccessToken(<redacted>)"
+        }
+
+        data object Absent : ReadResult
+        data object Unavailable : ReadResult
+    }
+
+    /** Default-profile baseline only; a safe return transaction must capture an isolated candidate profile. */
+    suspend fun readAccessToken(context: Context, isCurrent: () -> Boolean): ReadResult =
+        readToken(context, null, null, isCurrent)
+
+    suspend fun readAccessToken(
+        context: Context,
+        profile: ReadProfile,
+        release: ((WebView) -> Boolean)? = null,
+        isCurrent: () -> Boolean,
+    ): ReadResult = readToken(context, profile, release, isCurrent)
+
+    private suspend fun readToken(
+        context: Context,
+        profile: ReadProfile?,
+        release: ((WebView) -> Boolean)?,
+        isCurrent: () -> Boolean,
+    ): ReadResult {
+        if (!WebViewUtil.storageAccessible) return ReadResult.Unavailable
+        return try {
+            val result = withTimeoutOrNull(10_000) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isCurrent()) return@withContext ReadResult.Unavailable
+                    val owner = Document(context.applicationContext, isCurrent, profile)
+                    var captured: ReadResult = ReadResult.Unavailable
+                    var cleaned = false
+                    try {
+                        if (owner.configure() && owner.load()) captured = owner.readAccessToken()
+                    } finally {
+                        cleaned = withContext(NonCancellable + Dispatchers.Main.immediate) { owner.close(release) }
+                    }
+                    if (cleaned && owner.completionCurrent()) captured else ReadResult.Unavailable
+                }
+            } ?: ReadResult.Unavailable
+            currentCoroutineContext().ensureActive()
+            if (isCurrent()) result else ReadResult.Unavailable
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            ReadResult.Unavailable
+        }
+    }
+
     private const val ORIGIN = "https://www.creative-comic.tw/"
     private const val MARKER_ID = "mihon-ccc-storage-document"
     private const val KEY_ARRAY = "['accessToken','refreshToken','userId','isTaskSign']"
+    private const val MAX_TOKEN_BYTES = 8192
+    private const val MAX_READ_REPLY_CHARS = 65_536
     private val keys = listOf("accessToken", "refreshToken", "userId", "isTaskSign")
 
     suspend fun clear(
@@ -101,7 +167,11 @@ internal object AndroidCreativeComicSiteStorage {
             accepted && cleaned && owner.completionCurrent()
         }
 
-    private class Document(context: Context, private val isCurrent: () -> Boolean) {
+    private class Document(
+        context: Context,
+        private val isCurrent: () -> Boolean,
+        private val readProfile: ReadProfile? = null,
+    ) {
         private val view = WebView(context)
         private val nonce = UUID.randomUUID().toString()
         private val admittedDocument = AtomicBoolean()
@@ -112,6 +182,7 @@ internal object AndroidCreativeComicSiteStorage {
         private val active = AtomicBoolean(true)
         private val failed = AtomicBoolean()
         private val waiting = AtomicReference<CancellableContinuation<Boolean>?>()
+        private val waitingRead = AtomicReference<CancellableContinuation<ReadResult>?>()
         private var started = false
         private var finished = false
 
@@ -122,6 +193,11 @@ internal object AndroidCreativeComicSiteStorage {
         private fun fail(stage: String) {
             if (failed.compareAndSet(false, true)) Log.w("CccSiteStorage", "Offline document rejected at $stage")
             complete(false)
+            completeRead(ReadResult.Unavailable)
+        }
+
+        private fun completeRead(result: ReadResult) {
+            waitingRead.getAndSet(null)?.let { if (it.isActive) it.resume(result) }
         }
 
         private fun callerCurrent(): Boolean = try {
@@ -141,13 +217,24 @@ internal object AndroidCreativeComicSiteStorage {
             false
         }
 
-        private fun currentDocument(): Boolean = current() && finished && nativeLocationMatches()
+        private fun profileMatches(): Boolean = try {
+            if (readProfile == null) {
+                AndroidCookieSessions.isDefaultNativeProfile(view)
+            } else {
+                !AndroidCookieSessions.isDefaultNativeProfile(view) && readProfile.verify(view)
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        private fun currentDocument(): Boolean = current() && finished && nativeLocationMatches() && profileMatches()
 
         // Only native fixed expressions execute; document CSP denies page scripts.
         @SuppressLint("SetJavaScriptEnabled")
         fun configure(): Boolean {
             if (!current()) return false
-            if (!AndroidCookieSessions.isDefaultNativeProfile(view)) {
+            // Binding must precede all profile inspection, and a named request may never read default storage.
+            if ((readProfile != null && !readProfile.bind(view)) || !profileMatches()) {
                 return false
             }
             with(view.settings) {
@@ -291,9 +378,58 @@ internal object AndroidCreativeComicSiteStorage {
                 }
             }
 
-        fun close(): Boolean {
+        suspend fun readAccessToken(): ReadResult = suspendCancellableCoroutine { continuation ->
+            waitingRead.set(continuation)
+            continuation.invokeOnCancellation { active.set(false) }
+            if (!currentDocument()) {
+                completeRead(ReadResult.Unavailable)
+            } else {
+                val script = "(() => { const marker = document.getElementById('$MARKER_ID');" +
+                    "if (top !== self || location.origin !== 'https://www.creative-comic.tw' || " +
+                    "!marker || marker.content !== '$nonce') return JSON.stringify(['unavailable']);" +
+                    "const value = localStorage.getItem('accessToken');" +
+                    "if (value === null) return JSON.stringify(['absent']);" +
+                    "if (value.length < 1 || value.length > $MAX_TOKEN_BYTES || " +
+                    "/[\\u0000-\\u001f\\u007f-\\u009f]/.test(value)) return JSON.stringify(['unavailable']);" +
+                    "return JSON.stringify(['value',value]); })()"
+                view.evaluateJavascript(script) { raw ->
+                    if (waitingRead.compareAndSet(continuation, null) && continuation.isActive) {
+                        val result = try {
+                            if (!currentDocument() || raw == null || raw.length > MAX_READ_REPLY_CHARS) {
+                                ReadResult.Unavailable
+                            } else {
+                                val encoded = JSONTokener(raw).nextValue() as? String
+                                val reply = encoded?.let(::JSONArray)
+                                when {
+                                    reply?.length() == 1 && reply.get(0) == "absent" -> ReadResult.Absent
+                                    reply?.length() == 2 && reply.get(0) == "value" -> {
+                                        val value = reply.get(1) as? String
+                                        if (value != null && value.length in 1..MAX_TOKEN_BYTES &&
+                                            value.encodeToByteArray().size <= MAX_TOKEN_BYTES &&
+                                            value.none(Char::isISOControl)
+                                        ) {
+                                            ReadResult.Value(value, isCurrent)
+                                        } else {
+                                            ReadResult.Unavailable
+                                        }
+                                    }
+                                    else -> ReadResult.Unavailable
+                                }
+                            }
+                        } catch (_: Exception) {
+                            ReadResult.Unavailable
+                        }
+                        continuation.resume(result)
+                    }
+                }
+            }
+        }
+
+        fun close(release: ((WebView) -> Boolean)? = null): Boolean {
             active.set(false)
             complete(false)
+            completeRead(ReadResult.Unavailable)
+            if (release != null) return release(view)
             var clean = true
             try {
                 view.stopLoading()

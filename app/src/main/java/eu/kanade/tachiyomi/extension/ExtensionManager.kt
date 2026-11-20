@@ -212,6 +212,18 @@ class ExtensionManager internal constructor(
 
     internal fun hasPinnedCreativeComic(): Boolean = currentPinnedCreativeComic() != null
 
+    internal fun pinCreativeComicPublication(source: eu.kanade.tachiyomi.source.Source): (() -> Boolean)? {
+        val owner = currentPinnedCreativeComic() ?: return null
+        if (owner.sources.single() !== source) return null
+        val pkgName = owner.pkgName
+        val token = synchronized(installationStateLock) { loadTokens[pkgName] } ?: return null
+        fun current(): Boolean = synchronized(installationStateLock) {
+            installationEventsLive && loadTokens[pkgName] === token &&
+                installedExtensionMapFlow.value[pkgName] === owner && pkgName !in sourceSessionBlockedLoads
+        }
+        return if (current()) ::current else null
+    }
+
     private fun currentPinnedCreativeComic(): Extension.Installed? {
         val installed = installedExtensionMapFlow.value[CreativeComicAndroidClient.PACKAGE] ?: return null
         return installed.takeIf {

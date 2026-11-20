@@ -8,6 +8,9 @@ import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import eu.kanade.tachiyomi.util.system.WebViewUtil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.HttpUrl
@@ -112,6 +115,17 @@ object AndroidCookieSessions {
 
         fun ownsDefaultRoute(host: String): Boolean = active.get() && allowsDefaultHost(host)
 
+        /** Recovery must inspect the registry without loading the profile whose name it owns. */
+        suspend fun deleteUnloadedIsolatedProfile(name: String): Boolean = withContext(Dispatchers.Main.immediate) {
+            if (!active.get() || !validIsolatedName(name)) return@withContext false
+            runCatching {
+                val store = isolatedProfileStore() ?: return@runCatching false
+                // A missing registry entry cannot prove that WebView discarded its numbered directory.
+                name in store.allProfileNames && store.deleteProfile(name) &&
+                    active.get() && name !in store.allProfileNames
+            }.getOrDefault(false)
+        }
+
         suspend fun clearHostOnlyCookies(
             page: HttpUrl,
             isCurrent: () -> Boolean,
@@ -133,6 +147,54 @@ object AndroidCookieSessions {
     fun isDefaultNativeProfile(view: WebView): Boolean =
         !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ||
             WebViewCompat.getProfile(view).name == Profile.DEFAULT_PROFILE_NAME
+
+    /** This profile is never registered as the active Cookie route. */
+    class IsolatedProfile internal constructor(private val profile: Profile) {
+        fun bind(view: WebView): Boolean = runCatching {
+            if (status != AndroidCookieSessionStatus.Ready ||
+                profile.name !in isolatedProfileStore()?.allProfileNames.orEmpty()
+            ) {
+                return@runCatching false
+            }
+            WebViewCompat.setProfile(view, profile.name)
+            matches(view)
+        }.getOrDefault(false)
+
+        fun matches(view: WebView): Boolean = runCatching {
+            val actual = WebViewCompat.getProfile(view)
+            actual.name == profile.name && actual.cookieManager === profile.cookieManager
+        }.getOrDefault(false)
+    }
+
+    suspend fun isUnusedIsolatedProfileName(name: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        if (!validIsolatedName(name) || status != AndroidCookieSessionStatus.Ready) return@withContext false
+        runCatching {
+            val store = isolatedProfileStore() ?: return@runCatching false
+            name !in store.allProfileNames
+        }.getOrDefault(false)
+    }
+
+    suspend fun createIsolatedProfile(name: String): IsolatedProfile? = withContext(Dispatchers.Main.immediate) {
+        if (!validIsolatedName(name) || status != AndroidCookieSessionStatus.Ready) return@withContext null
+        runCatching {
+            val store = isolatedProfileStore() ?: return@runCatching null
+            if (name in store.allProfileNames) return@runCatching null
+            val profile = store.getOrCreateProfile(name)
+            if (profile.name != name || profile.cookieManager === CookieManager.getInstance()) return@runCatching null
+            IsolatedProfile(profile)
+        }.getOrNull()
+    }
+
+    private fun isolatedProfileStore(): ProfileStore? =
+        if (WebViewUtil.storageAccessible && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            ProfileStore.getInstance()
+        } else {
+            null
+        }
+
+    private fun validIsolatedName(name: String): Boolean =
+        name.length in 1..96 && name != Profile.DEFAULT_PROFILE_NAME &&
+            name.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }
 
     fun allowWebView(): Boolean = synchronized(lock) {
         if (phase != AndroidCookieSessionStatus.Ready ||
