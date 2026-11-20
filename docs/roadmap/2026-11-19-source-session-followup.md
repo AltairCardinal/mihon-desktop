@@ -170,6 +170,8 @@ M 同页新代次（2026-11-20）：`scope-mac-stale-recovery-final` 在 Mac 图
 
 M 包内原生后退（2026-11-20）：`source-history-preview` 在 `0.11.24.10.5f070be` 的全新配置完成实际图源登录与表单跳转。原生鼠标第一次点击宿主“后退”，网页窗口保留，目录计数仍为一次 401、零次 200。第二次点击后窗口关闭，原目录恢复一项结果，计数为一次 401、一次 200。LaunchServices 实例、包装器、辅助进程和回环测试端口均已退出。报告与控件记录位于 `.gradle-coordinator/mac-source-wk-probe/source-history-preview.json` 和同名 `.controls.json`。本次使用同源表单跳转验证工具栏，键盘后退与跨源历史另验。
 
+M 包内网络模式边界（2026-11-20）：同一预览用两份全新配置分别验证默认“跟随系统”与显式“直连”，读回隔离偏好分别为 `SYSTEM`、`DIRECT`。两组受管 HTTP 都以预期 UA 向回环目录发出一次请求并收到 401。原生点击登录后，界面均显示当前网络设置不可用于网页。两组站点页请求、登录及目录重试计数均为零，应用、包装器、辅助进程及端口正常退出。此 Mac 的系统配置同时有 HTTP、HTTPS、SOCKS 和绕过项，不能用单个无绕过的 CONNECT 端点表达。此轮未修改系统设置。证据见 `.gradle-coordinator/mac-source-wk-probe/source-system-preview.json`、`source-direct-preview.json` 及各自的控件报告。显式 CONNECT 的通过范围见上述 HTTPS 定向测试。
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
