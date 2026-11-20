@@ -17,6 +17,7 @@ import androidx.webkit.WebViewFeature
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
 import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -36,10 +37,13 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.Cookie
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -80,6 +84,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         val api = "https://api.creative-comic.tw/".toHttpUrl()
         val requests = CopyOnWriteArrayList<RecordedRequest>()
         val accountRequests = CopyOnWriteArrayList<RecordedRequest>()
+        val drainRequests = CopyOnWriteArrayList<RecordedRequest>()
         val tokenA = token("alpha", 7200)
         val tokenB = token("beta", 7200)
         val encodedKeys = mapOf(
@@ -88,6 +93,10 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
         )
         val dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.target == "/fixture-drain") {
+                    drainRequests.add(request)
+                    return MockResponse(code = 200, body = "drain-body")
+                }
                 if (request.target == "/member") {
                     accountRequests.add(request)
                     return when (request.headers["Authorization"]) {
@@ -197,6 +206,7 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                         accountRequests.map { it.headers["Authorization"] },
                     )
                     assertEquals(listOf(null, null), accountRequests.map { it.headers["Cookie"] })
+                    verifyRequestDrain(api, retiredClient, network.nonCloudflareClient, drainRequests)
 
                     val site = ORIGIN.toHttpUrl()
                     val siteCookie = checkNotNull(Cookie.parse(site, "site=fixture; Max-Age=3600; Secure; Path=/"))
@@ -285,6 +295,39 @@ class AndroidCreativeComicStorageContractInstrumentationTest {
                     setWebProxy(context, null)
                 }
             }
+        }
+    }
+
+    private suspend fun verifyRequestDrain(
+        api: HttpUrl,
+        sourceClient: OkHttpClient,
+        controlClient: OkHttpClient,
+        arrivals: List<RecordedRequest>,
+    ) {
+        val gate = CreativeComicAndroidClient.requestGate
+        val request = Request.Builder().url(checkNotNull(api.resolve("/fixture-drain"))).build()
+        try {
+            sourceClient.newCall(request).execute().use { open ->
+                assertEquals(200, open.code)
+                assertEquals(1, arrivals.size)
+                assertFalse("Response headers cannot release the request lease", gate.closeAndAwait(0))
+                assertFalse(gate.reopen())
+                val denied = runCatching { sourceClient.newCall(request).execute().close() }.exceptionOrNull()
+                assertTrue(denied is IOException)
+                assertEquals(1, arrivals.size)
+                controlClient.newCall(request).execute().use { assertEquals(200, it.code) }
+                assertEquals(2, arrivals.size)
+            }
+            assertTrue("Closing the response body must release the lease", gate.closeAndAwait(1_000))
+            assertTrue(gate.reopen())
+
+            sourceClient.newCall(request).execute().use { open ->
+                assertEquals("drain-body", open.body.source().readUtf8())
+                assertTrue("Reading to EOF must release the lease", gate.closeAndAwait(1_000))
+                assertEquals(3, arrivals.size)
+            }
+        } finally {
+            gate.reopen()
         }
     }
 

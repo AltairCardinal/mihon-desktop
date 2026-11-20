@@ -263,6 +263,10 @@ S3 Android 旧插件请求准入（2026-11-20）。`s3-android-retired-red` 使�
 
 `s3-android-retired-green` 的格式检查、Debug 主包和测试包构建及一项 API 36 ART 场景均通过。旧对象与缓存客户端都得到 I/O 错误，API 计数保持为 9。新实例的匿名请求、原插件的令牌及读图解析、账号证明和过期拦截一并通过。独立审查通过，两份 APK 的安装签名及摘要已核验，模拟器和专用 ADB 已退出。报告见 `.gradle-coordinator/s3-ccc-art-run-retired-red/` 和 `.gradle-coordinator/s3-ccc-art-run-retired-green/`。 `s3-android-retired-loader-final` 的 10 项 Release JVM 定向回归通过。首轮元数据夹具缺少系统当前签名字段，补齐该字段，并断言可信加载结果记录当前签名。此处关闭旧实例的新请求；在途响应排空、生产清除和会话恢复仍待接入。
 
+S3 CCC 在途请求排空（2026-11-20）。`s3-android-request-drain-red` 通过原签名 APK 请求回环 TLS，收到响应头后保持响应体打开，旧 Android 接线仍报告可排空。`s3-desktop-request-drain-cancel-red` 确认 Desktop 已进入条件等待后取消，等待任务未在 2 秒内退出。两端现在共享请求和响应体计数。门禁先取得计数，再在锁外查验当前扩展实例。Android 固定 APK 沿原签名装载路径接进进程门禁。关闭期间拒绝新请求，超时或取消后保持关闭。取消不再等待原条件超时，事务拥有者可以重试。
+
+`s3-android-request-drain-green` 的格式、9 项 Desktop 定向测试、两份 Android Debug APK 构建及一项 API 36 ART 场景通过。原签名 APK 收到响应头且响应体未关闭时仍无法排空，关闭门禁后回环 API 无新增受管请求。同主机的未绑定对照客户端仍可请求。关闭正文或读到 EOF 后均可排空及恢复准入，退休的缓存客户端继续被拒绝。独立审查通过，安装签名与摘要已核对，隔离模拟器和专用 ADB 已退出。ART 证据见 `.gradle-coordinator/s3-ccc-art-run-drain-green/`。此批覆盖进程内的准入及正文所有权。Android 清除、应用和恢复的事务所有权、持久 pending 状态仍待接线。
+
 S2 前置证据（2026-11-20）：本地已核对历史发布 `b035310-3` 的再漫画 1.6.2 配对产物。APK 63311 字节，SHA-256 `dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3`。Desktop JAR 158787 字节，SHA-256 `e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f`。`Sb07RealExtensionLoadingTest` 已覆盖配对签名与生产加载，`SourceAccountChangeIntegrationTest` 的当前版本分支使用这对产物。插件从自身 `source_<sourceId>` 偏好读取 `TOKEN`，原账号设置回调会清空它。B2 实测匹配登录响应、原偏好、受管章节与当前安装实例。现有 Android 和 Windows 证据使用固定真实插件、受控合成 HTTPS 响应。S2 仍需核验访问令牌实际到期、设备绑定、刷新与退出行为，确认后才配置跨端声明。[配对来源与摘要](../../app-desktop/src/test/resources/extensions/real/sb07-account-artifacts.provenance.json)
 
 S2 Windows 本地契约补验：`s2-desktop-zaimanhua-recovery` 通过定向格式及一项 1.6.2 真实扩展测试。由生产加载器打开签名产物，使用原账号设置回调清除 `TOKEN`，通过图源客户端向 `/app/v1/comic/chapter/...` 发请求，由插件登录并写回合成 JWT。将 `exp` 已过期的 JWT 放回原偏好后，图源客户端在章节请求前再次登录并发出登录响应里的令牌。另一个章节请求收到 401 后，原密码回调清除令牌，下次请求重新登录并返回 200。允许域仅映射到本地 TLS 服务。站点真实账号、令牌轮换与跨端导入仍待核验。

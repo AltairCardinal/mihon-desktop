@@ -6,11 +6,6 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
-import okhttp3.Response
-import okhttp3.ResponseBody
-import okio.Buffer
-import okio.ForwardingSource
-import okio.buffer
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
@@ -99,56 +94,7 @@ internal object CreativeComicBrowserStorage {
 
         fun requestInterceptor(): Interceptor = managedInterceptor
 
-        private val managedInterceptor = Interceptor { chain ->
-            val lease = requestGate.enter(::isOpen)
-            var received: Response? = null
-            try {
-                val response = chain.proceed(chain.request())
-                received = response
-                val body = response.body
-                if (body.contentLength() == 0L) {
-                    lease.close()
-                    response
-                } else {
-                    val source = object : ForwardingSource(body.source()) {
-                        override fun read(sink: Buffer, byteCount: Long): Long = try {
-                            super.read(sink, byteCount).also { if (it == -1L) lease.close() }
-                        } catch (failure: Throwable) {
-                            try {
-                                close()
-                            } catch (closeFailure: Throwable) {
-                                failure.addSuppressed(closeFailure)
-                            }
-                            throw failure
-                        }
-
-                        override fun close() {
-                            try {
-                                super.close()
-                            } finally {
-                                lease.close()
-                            }
-                        }
-                    }.buffer()
-                    response.newBuilder().body(
-                        object : ResponseBody() {
-                            override fun contentType() = body.contentType()
-                            override fun contentLength() = body.contentLength()
-                            override fun source() = source
-                        },
-                    ).build()
-                }
-            } catch (failure: Throwable) {
-                try {
-                    received?.close()
-                } catch (closeFailure: Throwable) {
-                    failure.addSuppressed(closeFailure)
-                } finally {
-                    lease.close()
-                }
-                throw failure
-            }
-        }
+        private val managedInterceptor = requestGate.interceptor(::isOpen)
 
         suspend fun read(): String? = mutex.withLock {
             when (val current = state.get()) {

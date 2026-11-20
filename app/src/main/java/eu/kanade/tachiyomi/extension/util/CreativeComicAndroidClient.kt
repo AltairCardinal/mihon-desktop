@@ -1,20 +1,21 @@
 package eu.kanade.tachiyomi.extension.util
 
 import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.network.SourceSessionRequestGate
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.lang.Hash
-import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.DataInputStream
 import java.io.File
-import java.io.IOException
 import java.lang.reflect.Modifier
 
 /** The pinned Android CCC APK bypasses HttpSource's default client by constructing its own lazy client. */
 internal object CreativeComicAndroidClient {
+    internal val requestGate = SourceSessionRequestGate()
+
     private const val PACKAGE = "eu.kanade.tachiyomi.extension.zh.creativecomic"
     private const val VERSION = 106004L
     private const val SIGNER = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2"
@@ -52,15 +53,13 @@ internal object CreativeComicAndroidClient {
         field.isAccessible = true
         val original = field.get(source) as Lazy<*>
         check(!original.isInitialized())
-        val admission = Interceptor { chain ->
-            val current = try {
+        val admission = requestGate.interceptor {
+            try {
                 val trust = Injekt.get<ExtensionManager>().sourceSessionTrust(source)
                 trust.trusted && trust.identity.ownerPackage == PACKAGE && trust.identity.signerSha256 == SIGNER
             } catch (_: Exception) {
                 false
             }
-            if (!current) throw IOException("CCC source registration is no longer current")
-            chain.proceed(chain.request())
         }
         val guarded = lazy {
             (original.value as OkHttpClient).newBuilder()
