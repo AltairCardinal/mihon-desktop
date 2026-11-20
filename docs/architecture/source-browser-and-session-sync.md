@@ -280,11 +280,15 @@ WKWebView + WKWebsiteDataStore/WKHTTPCookieStore，AppKit 主线程操作，复�
 
 macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
 
-- 命名存储能隔离直连与 HTTP CONNECT。网页设置的同名 Cookie 保留 host-only、域、路径、Secure、HttpOnly 与 Strict/Lax，实际请求在子域仅发送匹配的域 Cookie。通过 Foundation 按原响应形状构造的替换 Cookie 写入 WebKit 后，原域的受保护请求使用新值。另一个带 `Partitioned; SameSite=None` 的 Cookie 可以从 WebKit 枚举并随请求发送，枚举没有提供可判定的分区信息，`sameSitePolicy` 为 nil。不能仅凭枚举或该次发送为它判定未分区，也不能把 nil 解释为已知的 SameSite 状态。
+- 命名存储能隔离直连与 HTTP CONNECT。网页设置的同名 Cookie 保留 host-only、域、路径、Secure、HttpOnly 与 Strict/Lax，实际请求在子域仅发送匹配的域 Cookie。通过 Foundation 按原响应形状构造的替换 Cookie 写入 WebKit 后，原域的受保护请求使用新值。分别设置带 `Partitioned; SameSite=None`、只带 `SameSite=None` 及省略 SameSite 的三个 Secure Cookie，三者在后续同站请求中均被发送，枚举的 `sameSitePolicy` 均为 nil，`properties` 也都没有分区或 SameSite 字段。要归还这类材料，需要枚举以外的来源证据。
 - `customUserAgent` 覆盖当前夹具的主文档、子资源、XHR、重定向和脚本读取。挂在初始 `URLRequest` 的测试头缺席子资源与 XHR，同时被实际重定向带到了子域。Mac 适配器要在首航前拒绝不能等价实现的图源 header 策略，不应把这类头附加到初始请求就视为支持。
 - 释放网页视图后立即删除命名存储仍可能返回网络进程占用，第二轮在约 263 ms 后重试成功，并从标识符列表核实两份测试存储已经消失。另一次独立清理在未初始化 WKWebView 时于 WebKit 的删除回调中崩溃，先用非持久 WKWebView 初始化后完成补清。关闭、释放和确认删除须分别验证；失败保留所属存储与清理状态。
 
 上述探针范围为独立 WebKit 与本机 HTTPS 夹具。Mihon 入口、受管 HTTP 桥接、原生窗口、打包和同仓交换仍为 NOT_RUN。外部浏览器路径独立可用。JCEF 仍是实验失败后的重规划备选。
+
+嵌入视图探针在同一台 Mac 上从 LaunchServices 启动 JDK 21。通过 JAWT 的 `JAWT_SurfaceLayers.windowLayer` 找到 `contentView.layer` 与它一致的 AppKit 窗口，再在 AppKit 主线程装入和移除 WKWebView。真实返回值确认视图属于该窗口和内容容器。窗口层是 `MTLLayer`，其 delegate 为空。实现时按当前窗口层的唯一匹配定位，在进入主线程前释放 JAWT surface lock，找不到匹配时返回明确的打开失败。探针使用不可见的 Swing 窗口，仍须在 Mihon Compose 宿主验证几何、焦点、隐私遮挡及关停顺序。
+
+桌面图源控制器透过当前原生宿主的 Cookie 接口获取投影端口、完整返回快照和请求策略失败状态。原生 adapter 负责读回、保真及执行时 lease，投影、归还冲突合并、清除和有效请求恢复继续使用共享控制器。
 
 ### 6.3 UA、headers 与代理
 

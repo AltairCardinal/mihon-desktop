@@ -29,10 +29,10 @@ import kotlinx.coroutines.withTimeout
 import mihon.desktop.network.BrowserUserAgentProjectionPort
 import mihon.desktop.network.DesktopBrowserLoginTicket
 import mihon.desktop.network.DesktopPreparedBrowserCommit
+import mihon.desktop.network.DesktopSourceBrowserCookies
 import mihon.desktop.network.SourceBrowserNetworkContext
 import mihon.desktop.network.SourceBrowserOpenException
 import mihon.desktop.network.SourceBrowserOpenFailure
-import mihon.desktop.network.WindowsCookieProjectionPort
 import mihon.desktop.network.WindowsSourceBrowserHost
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
@@ -382,11 +382,11 @@ class DesktopSourceBrowserController(
         }
     }
 
-    private suspend fun prepare(owned: Active, native: WindowsSourceBrowserHost) = withContext(Dispatchers.IO) {
+    private suspend fun prepare(owned: Active, native: DesktopSourceBrowserCookies) = withContext(Dispatchers.IO) {
         if (!sourceCurrent(owned) || owned.cancelled.get()) throw WorkFailure(DesktopSourceBrowserFailure.InvalidSource)
         owned.lease?.close()
         val port =
-            BrowserUserAgentProjectionPort(WindowsCookieProjectionPort(native), onApplied = { target, leaseCurrent ->
+            BrowserUserAgentProjectionPort(native.projectionPort(), onApplied = { target, leaseCurrent ->
                 val web = owned.webProof
                 val base = owned.base
                 if (web == null || base == null) {
@@ -419,7 +419,7 @@ class DesktopSourceBrowserController(
         owned.base = base
     }
 
-    private suspend fun returned(owned: Active, native: WindowsSourceBrowserHost) {
+    private suspend fun returned(owned: Active, native: DesktopSourceBrowserCookies) {
         synchronized(owned) {
             if (owned.clearAttempt != null || owned.cancelling ||
                 owned.returning
@@ -436,7 +436,7 @@ class DesktopSourceBrowserController(
         }
     }
 
-    private suspend fun returnedWork(owned: Active, native: WindowsSourceBrowserHost) {
+    private suspend fun returnedWork(owned: Active, native: DesktopSourceBrowserCookies) {
         if (owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.Cancelled)
         if (helper.cookieJar.status.value != CookieApplyStatus.Ready) {
             // A prior claimed commit has a durable result. Retrying its projection is not a new import.
@@ -455,20 +455,20 @@ class DesktopSourceBrowserController(
             }
         }
         val base = owned.base ?: throw failWork(DesktopSourceBrowserFailure.SnapshotIncomplete)
-        val captured = native.captureCookies(base) as? WindowsSourceBrowserHost.CookieCaptureResult.Complete
+        val captured = native.captureForReturn(base)
             ?: throw failWork(DesktopSourceBrowserFailure.SnapshotIncomplete)
         if (!sourceCurrent(owned)) throw failWork(DesktopSourceBrowserFailure.InvalidSource)
         if (owned.purpose == DesktopSourceBrowserPurpose.LoginRecovery && owned.ticket?.isActive != true) {
             throw failWork(DesktopSourceBrowserFailure.Cancelled)
         }
-        owned.webProof = captured.snapshot
+        owned.webProof = captured
         val operation = DesktopPreparedBrowserCommit { claim ->
-            val result = helper.sourceSessionApplier.apply(base, captured.snapshot) {
+            val result = helper.sourceSessionApplier.apply(base, captured) {
                 sourceCurrent(owned) && !owned.cancelled.get() && claim()
             }
             owned.result = result
             if (result is CookieApplyResult.Applied) {
-                owned.browserChanges.committed(base, captured.snapshot, result.snapshot)
+                owned.browserChanges.committed(base, captured, result.snapshot)
                 owned.imported.set(true)
                 BrowserCommitResult.Applied(
                     result.snapshot.cookies.mapTo(linkedSetOf()) {
@@ -560,10 +560,9 @@ class DesktopSourceBrowserController(
         }
     }
 
-    private suspend fun resetNative(owned: Active, native: WindowsSourceBrowserHost) {
-        // The policy handler already closed this failed engine. Keep any durable master gate intact;
-        // the next healthy host must recover/seed it, rather than projecting into disconnected COM.
-        if (native.state().policyFailed) return
+    private suspend fun resetNative(owned: Active, native: DesktopSourceBrowserCookies) {
+        // A policy failure can disconnect the engine. Keep the durable gate for the next healthy host.
+        if (native.requestPolicyFailed()) return
         if (helper.cookieJar.status.value != CookieApplyStatus.Ready) {
             when (helper.sourceSessionApplier.recover()) {
                 is CookieApplyResult.Applied, CookieApplyResult.NothingPending -> Unit
@@ -571,7 +570,7 @@ class DesktopSourceBrowserController(
             }
         }
         val current = helper.cookieJar.snapshot(owned.cookieScope)
-        val port = WindowsCookieProjectionPort(native)
+        val port = native.projectionPort()
         val result = port.replaceScope(UUID.randomUUID().toString(), current)
         if (result == CookieProjectionResult.Unrepresentable) {
             // Unknown legacy master attributes cannot be guessed. Discard this scope in native only;

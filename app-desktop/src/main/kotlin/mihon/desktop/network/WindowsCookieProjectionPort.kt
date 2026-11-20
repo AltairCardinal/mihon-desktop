@@ -8,12 +8,6 @@ import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.network.SourceSessionMerge
 import kotlinx.coroutines.CancellationException
 
-/** An adapter must check the lease at its actual native execution admission, after any queue/monitor wait. */
-interface DesktopCookieProjectionPort : CookieProjectionPort {
-    /** Creates an inert lease binding; it must not start an engine or evaluate the predicate during construction. */
-    fun withLease(isCurrent: () -> Boolean): CookieProjectionPort
-}
-
 /** Narrow projection binding to this already opened native profile. */
 class WindowsCookieProjectionPort(
     private val host: WindowsSourceBrowserHost,

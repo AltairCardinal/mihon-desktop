@@ -49,7 +49,14 @@ class WindowsSourceBrowserHost private constructor(
     @Volatile private var handle: Long,
     val profileDirectory: File,
     val runtimeVersion: String,
-) {
+) : DesktopSourceBrowserCookies {
+    override fun projectionPort(): DesktopCookieProjectionPort = WindowsCookieProjectionPort(this)
+
+    override suspend fun captureForReturn(base: CookieSnapshot): CookieSnapshot? =
+        (captureCookies(base) as? CookieCaptureResult.Complete)?.snapshot
+
+    override suspend fun requestPolicyFailed(): Boolean = state().policyFailed
+
     enum class FocusReason(val nativeValue: Int) { PROGRAMMATIC(0), NEXT(1), PREVIOUS(2) }
 
     /** Synchronizes a caller-owned in-process AWT peer; the caller must close this host before disposing it. */
