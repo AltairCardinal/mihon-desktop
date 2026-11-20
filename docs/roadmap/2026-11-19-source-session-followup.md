@@ -174,6 +174,8 @@ M 包内网络模式边界（2026-11-20）：同一预览用两份全新配置�
 
 M 包内代理拒绝对照（2026-11-20）：在 macOS 14.8.4 x86_64 使用 `0.11.24.10.5f070be` 的隔离配置，受管目录经显式代理到达回环源站并收到 401。随后代理对夹具登录 URL 返回 503，控制请求核实该状态。原生点击登录并聚焦网页区后仍出现夹具表单，源站收到一次带预期 UA 的网页请求，代理没有收到本次网页请求。取消后目录仍仅一次 401，零登录提交。首轮未聚焦网页区，无法观察表单，已保留该轮结果。第二轮补齐表单观测，两轮应用、包装器和端口均已退出或释放。报告位于 `.gradle-coordinator/mac-source-wk-probe/` 的 `source-proxy-denied.json` 和 `source-proxy-denied-focused.json` 及对应控件记录。显式代理配置下的出口一致性还缺这条回环 HTTP 路径。
 
+M 代理拒绝的协议对照（2026-11-20）：同一 Mac 上，从 `0.11.24.10.5f070be` 的隔离副本经 LaunchServices 启动探针，复用候选的 JRE 和正式 WebKit 桥。代理一律拒绝。直接请求回环 IP 的 HTTP 到达源站并完成加载，HTTPS 则有六次 TLS 握手直达源站，代理在两组均无请求。以独立 `.local` 名称请求 HTTPS 时，代理收到两次 CONNECT，源站零连接。TLS 监听器只记录握手起始，未建立受信会话。三个原生宿主均关闭，独立实例已退出。结果见 `.gradle-coordinator/mac-source-wk-probe/mac-route-denial-matrix.json`。按 scheme 拒绝 HTTP 无法修复这条回环出口差异。
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
