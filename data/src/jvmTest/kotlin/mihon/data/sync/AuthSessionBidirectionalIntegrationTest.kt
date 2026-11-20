@@ -33,6 +33,8 @@ import mihon.data.sync.session.AuthScopeDeliveryState
 import mihon.data.sync.session.AuthSessionStore
 import mihon.data.sync.session.AuthSourceSessionExchangePort
 import mihon.data.sync.session.PlatformSessionApplyOutcome
+import mihon.data.sync.session.PlatformSessionApplyPermit
+import mihon.data.sync.session.PlatformSessionApplyPreimage
 import mihon.data.sync.session.PlatformSessionCapture
 import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.data.sync.transport.AuthGitPublishStatus
@@ -744,8 +746,140 @@ class AuthSessionBidirectionalIntegrationTest {
                     0,
                 )
                 assertEquals(401, peer.getProtected().first)
+                peer.adapter.captureUnavailable = true
+                assertEquals(
+                    PlatformSessionApplyOutcome.NeedsAdapter,
+                    peer.port.retryPendingApplies(material, candidate),
+                )
+                assertEquals(401, peer.getProtected().first)
+                peer.adapter.captureUnavailable = false
                 assertTrue(peer.port.retryPendingApplies(material, candidate) is PlatformSessionApplyOutcome.Applied)
                 assertEquals(200 to "user:current", peer.getProtected())
+            }
+        }
+    }
+
+    @Test
+    fun `remote choice preserves local login when the adapter cannot apply a complete material group`() = runBlocking {
+        startAuthServer().use { server ->
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            for (remoteContainsToken in listOf(true, false)) {
+                createPrimaryProfile("legacy-adapter-$remoteContainsToken", baseUrl, "rs05-password").use { peer ->
+                    assertEquals(200, peer.login("bob"))
+                    val (material, repository, actor) = peer.connectionInfo()
+                    val space = material.descriptor.spaceId
+                    val generation = material.descriptor.generation
+                    val candidate = peer.adapter.candidates(space, generation).single()
+                    val record = peer.ingestSessionForGroupApply(material, candidate, remoteContainsToken)
+                    val port = if (remoteContainsToken) {
+                        peer.port
+                    } else {
+                        val rawOnly = fixtureAccessToken(peer.host, candidate.scope.origins.single(), 1L)
+                        val adapter = object : SourceSessionPlatformAdapter by peer.adapter {
+                            override suspend fun capture(candidate: SourceSessionExchangeCandidate) =
+                                requireNotNull(peer.adapter.capture(candidate)).copy(
+                                    rawPreimageExtraMaterials = listOf(rawOnly),
+                                )
+                        }
+                        AuthSourceSessionExchangePort(peer.store, adapter)
+                    }
+                    val outcome = port.resolveConflict(
+                        material,
+                        repository,
+                        peer.transport(material),
+                        actor,
+                        candidate,
+                        AuthConflictChoice.UseRemote(record.recordId),
+                    )
+                    assertEquals(200 to "user:bob", peer.getProtected())
+                    assertEquals(PlatformSessionApplyOutcome.NeedsAdapter, outcome)
+                    val inbox = peer.store.inboxForScope(space, generation, record.opaqueScopeId).single()
+                    assertEquals(AuthInboxStatus.NEEDS_ADAPTER, inbox.status)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `remote choice detects a local token refresh without a cookie generation change`() = runBlocking {
+        startAuthServer().use { server ->
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            createPrimaryProfile("mixed-session-refresh", baseUrl, "rs05-password").use { peer ->
+                assertEquals(200, peer.login("bob"))
+                val (material, repository, actor) = peer.connectionInfo()
+                val space = material.descriptor.spaceId
+                val generation = material.descriptor.generation
+                val candidate = peer.adapter.candidates(space, generation).single()
+                val record = peer.ingestSessionForGroupApply(material, candidate)
+                val oldToken = record.materials.single { it.kind == AuthMaterialKind.ACCESS_TOKEN }.copy(
+                    value = "synthetic-expired-bob",
+                    expiresAtMillis = 1L,
+                )
+                val freshToken = oldToken.copy(
+                    value = "synthetic-refreshed-bob",
+                    expiresAtMillis = System.currentTimeMillis() + 3_600_000L,
+                )
+                val nativeMaterials = mutableListOf(oldToken)
+                val original = requireNotNull(peer.adapter.capture(candidate))
+                val adapter = object : SourceSessionPlatformAdapter by peer.adapter {
+                    override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture =
+                        requireNotNull(
+                            peer.adapter.capture(candidate),
+                        ).copy(rawPreimageExtraMaterials = nativeMaterials)
+
+                    override suspend fun isLocalGenerationCurrent(
+                        candidate: SourceSessionExchangeCandidate,
+                        expectedGen: Long,
+                    ): Boolean {
+                        nativeMaterials[0] = freshToken
+                        return peer.adapter.isLocalGenerationCurrent(candidate, expectedGen)
+                    }
+
+                    override suspend fun applyGroup(
+                        candidate: SourceSessionExchangeCandidate,
+                        cookies: List<SessionCookie>,
+                        extraMaterials: List<AuthMaterialItem>,
+                        expectedPreimage: PlatformSessionApplyPreimage,
+                        clearScope: Boolean,
+                        permit: PlatformSessionApplyPermit?,
+                    ): PlatformSessionApplyOutcome {
+                        assertEquals(original.rawPreimageCookies, expectedPreimage.cookies)
+                        assertEquals(listOf(oldToken), expectedPreimage.extraMaterials)
+                        assertEquals(original.localOperationGeneration, expectedPreimage.localOperationGeneration)
+                        val admission = requireNotNull(permit)
+                        assertEquals(expectedPreimage.localOperationGeneration, admission.expectedLocalGeneration)
+                        return requireNotNull(
+                            admission.commitIfCurrent {
+                                check(nativeMaterials != expectedPreimage.extraMaterials) { "Expected a stale token" }
+                                PlatformSessionApplyOutcome.LocalNewerOrConflict
+                            },
+                        )
+                    }
+                }
+                val port = AuthSourceSessionExchangePort(peer.store, adapter)
+                val lease = SourceSessionExchangeLease(
+                    SourceSessionPolicyStamp("site-storage-conflict"),
+                    nativeCommit = { _, action ->
+                        action()
+                        true
+                    },
+                ) { _, _ -> true }
+                val outcome = port.resolveConflict(
+                    material,
+                    repository,
+                    peer.transport(material),
+                    actor,
+                    candidate,
+                    AuthConflictChoice.UseRemote(record.recordId),
+                    lease,
+                )
+                assertEquals(PlatformSessionApplyOutcome.LocalNewerOrConflict, outcome)
+                assertEquals(listOf(freshToken), nativeMaterials)
+                assertEquals(200 to "user:bob", peer.getProtected())
+                val inbox = peer.store.inboxForScope(space, generation, record.opaqueScopeId).single()
+                assertEquals(AuthInboxStatus.CONFLICT, inbox.status)
+                val scope = requireNotNull(peer.store.scope(space, generation, record.opaqueScopeId))
+                assertTrue(scope.appliedReceipt == null)
             }
         }
     }
@@ -1179,6 +1313,63 @@ class AuthSessionBidirectionalIntegrationTest {
             server.start()
         }
         return server
+    }
+
+    private fun fixtureAccessToken(host: String, origin: String, expiry: Long) = AuthMaterialItem(
+        kind = AuthMaterialKind.ACCESS_TOKEN,
+        name = "accessToken",
+        value = "synthetic-access-token",
+        domain = host,
+        hostOnly = true,
+        path = "/",
+        expiresAtMillis = expiry,
+        origin = origin,
+    )
+
+    private suspend fun PeerHarness.ingestSessionForGroupApply(
+        material: SyncSpaceMaterial,
+        candidate: SourceSessionExchangeCandidate,
+        includeToken: Boolean = true,
+    ): AuthSessionRecord {
+        val scopeKey = adapter.canonicalScopeKey(candidate)
+        val opaque = AuthSessionCryptoCodec.opaqueScopeId(
+            AuthSessionCryptoCodec.deriveSubkeys(material).namingKey,
+            scopeKey,
+        )
+        val expiry = System.currentTimeMillis() + 3_600_000L
+        val record = AuthSessionRecord(
+            recordId = "mixed-session",
+            opaqueScopeId = opaque,
+            scopeId = scopeKey,
+            adapterId = candidate.scope.adapter.id,
+            adapterVersion = candidate.scope.adapter.version,
+            accountIdentity = SourceSessionAccountIdentity.Known("alice"),
+            loginEpoch = "remote-login",
+            actorId = "remote",
+            seq = 1L,
+            parentRefs = emptyList(),
+            kind = AuthRecordKind.SESSION,
+            materials = buildList {
+                add(
+                    AuthMaterialItem(
+                        kind = AuthMaterialKind.PERSISTENT_COOKIE,
+                        name = "sid",
+                        value = "tok-alice",
+                        domain = host,
+                        hostOnly = true,
+                        path = "/",
+                        expiresAtMillis = expiry,
+                        sameSite = "LAX",
+                    ),
+                )
+                if (includeToken) add(fixtureAccessToken(host, candidate.scope.origins.single(), expiry))
+            },
+        )
+        val wire = AuthSessionCryptoCodec.encodeWireEnvelope(
+            AuthSessionCryptoCodec.encrypt(SyncAeadEngineFactory.create(), material, record),
+        )
+        store.ingestInbox(material, wire)
+        return record
     }
 
     private suspend fun createPrimaryProfile(

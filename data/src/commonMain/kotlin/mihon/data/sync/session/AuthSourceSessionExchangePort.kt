@@ -69,9 +69,19 @@ data class PlatformSessionCapture(
     val extraMaterials: List<AuthMaterialItem> = emptyList(),
     val rawPreimageCookies: List<SessionCookie> = cookies,
     val logoutProof: SourceSessionLogoutProof? = null,
+    val rawPreimageExtraMaterials: List<AuthMaterialItem> = extraMaterials,
 ) {
     override fun toString(): String =
         "PlatformSessionCapture(opGen=$localOperationGeneration, explicitDelete=$explicitDelete, cookies=${cookies.size})"
+}
+
+/** Exact, in-memory state to compare before replacing a group, including locally unexportable material. */
+class PlatformSessionApplyPreimage internal constructor(capture: PlatformSessionCapture) {
+    val cookies = capture.rawPreimageCookies.toList()
+    val extraMaterials = capture.rawPreimageExtraMaterials.toList()
+    val localOperationGeneration = capture.localOperationGeneration
+
+    override fun toString(): String = "PlatformSessionApplyPreimage(<redacted>)"
 }
 
 sealed interface PlatformSessionApplyOutcome {
@@ -135,6 +145,25 @@ interface SourceSessionPlatformAdapter {
         extraMaterials: List<AuthMaterialItem>,
         permit: PlatformSessionApplyPermit,
     ): PlatformSessionApplyOutcome = apply(candidate, cookies, expectedPreimage, clearScope, extraMaterials)
+
+    /** Mixed adapters compare the full preimage under the same authority as the replacement or clear. */
+    suspend fun applyGroup(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        extraMaterials: List<AuthMaterialItem>,
+        expectedPreimage: PlatformSessionApplyPreimage,
+        clearScope: Boolean,
+        permit: PlatformSessionApplyPermit?,
+    ): PlatformSessionApplyOutcome {
+        if (extraMaterials.isNotEmpty() || expectedPreimage.extraMaterials.isNotEmpty()) {
+            return PlatformSessionApplyOutcome.NeedsAdapter
+        }
+        return if (permit == null) {
+            apply(candidate, cookies, expectedPreimage.cookies, clearScope)
+        } else {
+            applyAuthorized(candidate, cookies, expectedPreimage.cookies, clearScope, emptyList(), permit)
+        }
+    }
 }
 
 enum class AuthScopeDeliveryState {
@@ -811,7 +840,8 @@ class AuthSourceSessionExchangePort(
             store.recordApplyOutcome(spaceId, generation, opaqueScopeId, pending.recordId, AuthInboxStatus.REJECTED)
             return PlatformSessionApplyOutcome.Failed("revoked epoch")
         }
-        val preimage = platformAdapter.capture(candidate)?.rawPreimageCookies.orEmpty()
+        val preimage = platformAdapter.capture(candidate)?.let(::PlatformSessionApplyPreimage)
+            ?: return PlatformSessionApplyOutcome.NeedsAdapter
         return applyDecryptedRecord(
             material = material,
             candidate = candidate,
@@ -862,7 +892,8 @@ class AuthSourceSessionExchangePort(
                 }
                 val capture = platformAdapter.capture(candidate)
                     ?: return PlatformSessionApplyOutcome.LocalNewerOrConflict
-                if (!platformAdapter.isLocalGenerationCurrent(candidate, capture.localOperationGeneration)) {
+                val preimage = PlatformSessionApplyPreimage(capture)
+                if (!platformAdapter.isLocalGenerationCurrent(candidate, preimage.localOperationGeneration)) {
                     return PlatformSessionApplyOutcome.LocalNewerOrConflict
                 }
                 val outcome = applyDecryptedRecord(
@@ -870,10 +901,9 @@ class AuthSourceSessionExchangePort(
                     candidate = candidate,
                     opaqueScopeId = opaqueScopeId,
                     record = record,
-                    expectedPreimage = capture.rawPreimageCookies,
+                    expectedPreimage = preimage,
                     resolvedKeepingHeadId = choice.recordId,
                     lease = lease,
-                    expectedLocalGeneration = capture.localOperationGeneration,
                 )
                 if (outcome is PlatformSessionApplyOutcome.Applied) {
                     // Mark competing inbox heads superseded so conflict is cleanly settled.
@@ -1037,8 +1067,10 @@ class AuthSourceSessionExchangePort(
             reportPausedScope(sourceId, opaqueScopeId, paused.status)
             return AuthGitPublishResult(AuthGitPublishStatus.BUDGET_EXCEEDED, error = paused.status.name)
         }
-        val preimage = platformAdapter.capture(candidate)?.rawPreimageCookies.orEmpty()
-        platformAdapter.apply(candidate, emptyList(), preimage, clearScope = true)
+        val preimage = platformAdapter.capture(candidate)?.let(::PlatformSessionApplyPreimage)
+        if (preimage != null) {
+            platformAdapter.applyGroup(candidate, emptyList(), emptyList(), preimage, clearScope = true, permit = null)
+        }
         val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
         val channel = AuthGitChannel(transport, aeadEngine)
         val pub = channel.publish(
@@ -1096,6 +1128,7 @@ class AuthSourceSessionExchangePort(
             updateProjection(sourceId, opaqueScopeId, AuthScopeDeliveryState.NEEDS_ADAPTER)
             return true
         }
+        val preimage = PlatformSessionApplyPreimage(localCapture)
         if (!lease.canTransfer(SourceSessionDirection.APPLY)) return true
         val localHasSession = localCapture.cookies.isNotEmpty() || localCapture.extraMaterials.isNotEmpty()
         val localDigest = captureDigestHex(localCapture)
@@ -1239,7 +1272,7 @@ class AuthSourceSessionExchangePort(
         if (!lease.canTransfer(SourceSessionDirection.APPLY, existingAccountForLease)) {
             return true
         }
-        if (!platformAdapter.isLocalGenerationCurrent(candidate, localCapture.localOperationGeneration)) {
+        if (!platformAdapter.isLocalGenerationCurrent(candidate, preimage.localOperationGeneration)) {
             return true
         }
 
@@ -1248,11 +1281,10 @@ class AuthSourceSessionExchangePort(
             candidate = candidate,
             opaqueScopeId = opaqueScopeId,
             record = record,
-            expectedPreimage = localCapture.rawPreimageCookies,
+            expectedPreimage = preimage,
             resolvedKeepingHeadId = null,
             lease = lease,
             existingAccountForLease = existingAccountForLease,
-            expectedLocalGeneration = localCapture.localOperationGeneration,
         )
         return true
     }
@@ -1262,11 +1294,10 @@ class AuthSourceSessionExchangePort(
         candidate: SourceSessionExchangeCandidate,
         opaqueScopeId: String,
         record: AuthSessionRecord,
-        expectedPreimage: List<SessionCookie>,
+        expectedPreimage: PlatformSessionApplyPreimage,
         resolvedKeepingHeadId: String?,
         lease: SourceSessionExchangeLease? = null,
         existingAccountForLease: SourceSessionAccountIdentity? = null,
-        expectedLocalGeneration: Long? = null,
     ): PlatformSessionApplyOutcome {
         if (!canUseCandidate(candidate) || record.scopeId != platformAdapter.canonicalScopeKey(candidate) ||
             record.adapterId != candidate.scope.adapter.id || record.adapterVersion != candidate.scope.adapter.version
@@ -1296,12 +1327,19 @@ class AuthSourceSessionExchangePort(
             return PlatformSessionApplyOutcome.LocalNewerOrConflict
         }
         val clearScope = record.kind == AuthRecordKind.REVOKE
-        val outcome = if (lease?.allowsNativeCommit == true && expectedLocalGeneration != null) {
-            val permit = PlatformSessionApplyPermit(expectedLocalGeneration, lease, existingAccountForLease)
-            platformAdapter.applyAuthorized(candidate, cookies, expectedPreimage, clearScope, extraMaterials, permit)
+        val permit = if (lease?.allowsNativeCommit == true) {
+            PlatformSessionApplyPermit(expectedPreimage.localOperationGeneration, lease, existingAccountForLease)
         } else {
-            platformAdapter.apply(candidate, cookies, expectedPreimage, clearScope, extraMaterials)
+            null
         }
+        val outcome = platformAdapter.applyGroup(
+            candidate,
+            cookies,
+            extraMaterials,
+            expectedPreimage,
+            clearScope,
+            permit,
+        )
         if (outcome !is PlatformSessionApplyOutcome.Applied &&
             lease?.canTransfer(SourceSessionDirection.APPLY, existingAccountForLease) == false
         ) {
