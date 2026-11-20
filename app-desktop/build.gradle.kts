@@ -456,6 +456,10 @@ tasks.register<Test>("nativeWindowTest") {
         providers.gradleProperty("sourceBrowserFixtureId").orNull?.let {
             systemProperty("mihon.sourceBrowser.fixture.id", it)
         }
+        systemProperty(
+            "mihon.sourceBrowser.holdPageResponse",
+            providers.gradleProperty("sourceBrowserHoldPageResponse").getOrElse("false"),
+        )
     }
     testClassesDirs = jvmTestTask.get().testClassesDirs
     classpath = jvmTestTask.get().classpath

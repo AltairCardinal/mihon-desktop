@@ -13,23 +13,32 @@ import kotlinx.serialization.json.put
 import java.net.InetSocketAddress
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /** One local neutral page, shared by native host fixtures. Observations never claim an input was delivered. */
-internal class SourceBrowserInputFixture : AutoCloseable {
+internal class SourceBrowserInputFixture(holdPageResponse: Boolean = false) : AutoCloseable {
     val closeRequested = CompletableDeferred<Unit>()
     private val provider = AtomicReference<(() -> String?)?>()
     private val last = AtomicReference(JsonObject(emptyMap()))
     private val total = AtomicInteger()
     private val kinds = ConcurrentHashMap<String, AtomicInteger>()
+    private val releasePage = if (holdPageResponse) CountDownLatch(1) else null
+    private val pageRequested = AtomicBoolean()
+    private val workers = releasePage?.let { Executors.newFixedThreadPool(2) }
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
 
     val url: String get() = "http://127.0.0.1:${server.address.port}/"
     val closeUrl: String get() = "${url}close"
     val metadataUrl: String get() = "${url}metadata"
     val eventsUrl: String get() = "${url}events"
+    val releaseUrl: String get() = "${url}release"
     val pageReady: Boolean get() = (kinds["ready"]?.get() ?: 0) > 0
+    val pageWaitingForRelease: Boolean get() = pageRequested.get() && releasePage?.count == 1L
     var metadataProvider: (() -> String?)?
         get() = provider.get()
         set(value) {
@@ -60,7 +69,29 @@ internal class SourceBrowserInputFixture : AutoCloseable {
                 exchange.reply(405)
             }
         }
-        server.createContext("/") { exchange -> exchange.reply(200, PAGE, "text/html") }
+        if (releasePage != null) {
+            server.executor = workers
+            server.createContext("/release") { exchange ->
+                if (exchange.requestMethod != "POST") {
+                    exchange.reply(405)
+                } else {
+                    val released = synchronized(releasePage) {
+                        pageWaitingForRelease.also { if (it) releasePage.countDown() }
+                    }
+                    exchange.reply(if (released) 204 else 409)
+                }
+            }
+        }
+        server.createContext("/") { exchange ->
+            when {
+                releasePage == null -> exchange.reply(200, PAGE, "text/html")
+                exchange.requestURI.path != "/" || exchange.requestMethod != "GET" -> exchange.reply(404)
+                releasePage.count == 0L -> exchange.reply(200, PAGE, "text/html")
+                pageRequested.compareAndSet(false, true) && releasePage.await(30, TimeUnit.SECONDS) ->
+                    exchange.reply(200, PAGE, "text/html")
+                else -> exchange.reply(503)
+            }
+        }
         server.start()
     }
 
@@ -97,6 +128,7 @@ internal class SourceBrowserInputFixture : AutoCloseable {
     override fun close() {
         provider.set(null)
         server.stop(0)
+        workers?.shutdownNow()
     }
 
     private fun HttpExchange.reply(status: Int, text: String? = null, type: String = "text/plain") {

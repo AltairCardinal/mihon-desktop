@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.net.Proxy
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 class SourceBrowserInputFixtureTest {
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
@@ -87,6 +89,29 @@ class SourceBrowserInputFixtureTest {
             assertFalse(fixture.closeRequested.isCompleted)
             assertEquals(200, post(fixture.closeUrl, ""))
             assertTrue(fixture.closeRequested.isCompleted)
+        }
+    }
+
+    @Test
+    fun `opt in waits for the first navigation then releases the real HTML once`() {
+        SourceBrowserInputFixture(holdPageResponse = true).use { fixture ->
+            assertEquals(409, post(fixture.releaseUrl, ""))
+            val request = Request.Builder().url(fixture.url).build()
+            val response = CompletableFuture.supplyAsync {
+                client.newCall(request).execute().use { it.code to it.body.string() }
+            }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (!fixture.pageWaitingForRelease && System.nanoTime() < deadline) Thread.sleep(10)
+            assertTrue(fixture.pageWaitingForRelease)
+            assertFalse(response.isDone)
+            val getRelease = Request.Builder().url(fixture.releaseUrl).build()
+            assertEquals(405, client.newCall(getRelease).execute().use { it.code })
+            assertEquals(204, post(fixture.releaseUrl, ""))
+            val (code, body) = response.get(3, TimeUnit.SECONDS)
+            assertEquals(200, code)
+            assertTrue(body.contains("SB-01 原生输入夹具"))
+            assertFalse(fixture.pageWaitingForRelease)
+            assertEquals(409, post(fixture.releaseUrl, ""))
         }
     }
 }

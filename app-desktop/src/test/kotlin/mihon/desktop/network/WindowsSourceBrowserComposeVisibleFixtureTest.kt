@@ -55,7 +55,8 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
         val root = File(checkNotNull(System.getProperty("mihon.sourceBrowser.fixture.root")), id).canonicalFile
         check(!root.exists()) { "A visible Compose fixture requires a fresh dedicated profile" }
         val context = initDesktopDIForTest(root.resolve("ui"), inMemoryDesktopPreferenceStore())
-        val fixture = SourceBrowserInputFixture()
+        val holdPageResponse = java.lang.Boolean.getBoolean("mihon.sourceBrowser.holdPageResponse")
+        val fixture = SourceBrowserInputFixture(holdPageResponse)
         val paths = DesktopPlatformPaths.resolve(
             "Windows",
             root.resolve("browser").path,
@@ -86,12 +87,7 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
         }
         var terminal = "failure"
         try {
-            withTimeout(30_000) {
-                while (session.state.value.phase == WindowsSourceBrowserSession.Phase.Opening) delay(25)
-            }
-            check(session.state.value.phase == WindowsSourceBrowserSession.Phase.Ready) {
-                "Compose browser did not reach Ready: ${session.state.value}"
-            }
+            if (!holdPageResponse) awaitBrowserReady(session)
             val api = resources?.let { diagnostics ->
                 Native.load(
                     diagnostics.resolve("mihon-source-browser.dll").absolutePath,
@@ -156,6 +152,7 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
                         JsonObject(
                             native + awtFocus.get() + mapOf(
                                 "phase" to JsonPrimitive(snapshot.phase.name),
+                                "pageWaitingForRelease" to JsonPrimitive(fixture.pageWaitingForRelease),
                                 "focusExitSerial" to JsonPrimitive(snapshot.focusExitSerial),
                                 "focusExitDirection" to JsonPrimitive(snapshot.focusExitDirection),
                             ),
@@ -165,14 +162,20 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
                     }
                 }
             }
+            if (holdPageResponse) {
+                checkNotNull(api) { "The held fixture requires native diagnostics to identify its window" }
+                withTimeout(15_000) { while (!fixture.pageWaitingForRelease) delay(25) }
+            }
             println(
                 "SB01_COMPOSE_VISIBLE_READY pid=${ProcessHandle.current().pid()} " +
                     "java=${ProcessHandle.current().info().command().orElse("unknown")} " +
                     "profile=${paths.configDir.resolve("source-browser/webview2").canonicalPath} " +
                     "titleHost=${session.displayHost} url=${fixture.url} close=${fixture.closeUrl} " +
-                    "metadata=${fixture.metadataUrl} events=${fixture.eventsUrl} timeoutSeconds=180",
+                    "metadata=${fixture.metadataUrl} events=${fixture.eventsUrl} " +
+                    "release=${if (holdPageResponse) fixture.releaseUrl else "disabled"} timeoutSeconds=180",
             )
             System.out.flush()
+            if (holdPageResponse) awaitBrowserReady(session)
             if (api != null) awaitInternalPreview(fixture, api)
             terminal = withTimeoutOrNull(180_000) {
                 while (!closed.isCompleted) {
@@ -197,6 +200,15 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
                 scope.cancel()
                 context.closeAndJoin()
             }
+        }
+    }
+
+    private suspend fun awaitBrowserReady(session: WindowsSourceBrowserSession) {
+        withTimeout(30_000) {
+            while (session.state.value.phase == WindowsSourceBrowserSession.Phase.Opening) delay(25)
+        }
+        check(session.state.value.phase == WindowsSourceBrowserSession.Phase.Ready) {
+            "Compose browser did not reach Ready: ${session.state.value}"
         }
     }
 
