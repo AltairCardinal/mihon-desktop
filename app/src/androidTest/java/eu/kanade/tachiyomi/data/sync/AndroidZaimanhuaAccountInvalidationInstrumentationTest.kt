@@ -32,11 +32,8 @@ import kotlinx.coroutines.withTimeout
 import mihon.domain.sync.session.SourceSessionAccountIdentity
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -48,23 +45,11 @@ import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Proxy
-import java.net.Socket
-import java.net.SocketAddress
 import java.net.URLDecoder
-import java.security.KeyStore
 import java.security.MessageDigest
-import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import javax.net.SocketFactory
-import javax.net.ssl.KeyManagerFactory
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
 
 class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
 
@@ -77,33 +62,10 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
 
         val cacheDir = checkNotNull(context.externalCacheDir) { "External cache dir unavailable" }
         val apkFile = File(cacheDir, APK_NAME)
-        val p12File = File(cacheDir, P12_NAME)
         check(apkFile.isFile) { "Missing pinned APK at ${apkFile.absolutePath}" }
-        check(p12File.isFile) { "Missing loopback TLS fixture at ${p12File.absolutePath}" }
         assertEquals(APK_SIZE, apkFile.length())
         assertEquals(APK_SHA256, sha256(apkFile.readBytes()))
-        assertEquals(P12_SHA256, sha256(p12File.readBytes()))
 
-        val store = KeyStore.getInstance("PKCS12").apply {
-            p12File.inputStream().use { load(it, P12_PASSWORD.toCharArray()) }
-        }
-        val certificate = (store.getCertificate("fixture") as X509Certificate).also { it.checkValidity() }
-        val keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-            init(store, P12_PASSWORD.toCharArray())
-        }.keyManagers
-        val trustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
-            init(
-                KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-                    load(null, null)
-                    setCertificateEntry("fixture", certificate)
-                },
-            )
-        }.trustManagers.filterIsInstance<X509TrustManager>().single()
-        val serverSsl = SSLContext.getInstance("TLS").apply { init(keyManagers, null, null) }
-        val clientSsl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }
-
-        val allowedHosts = setOf("v4api.zaimanhua.com", "account-api.zaimanhua.com")
-        val deniedRoutes = CopyOnWriteArrayList<String>()
         val loginCalls = AtomicInteger()
         val requestPaths = CopyOnWriteArrayList<String>()
         val chapterEnvelope = """{"errno":0,"errmsg":"","data":{}}"""
@@ -113,11 +75,7 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
         val trustedPref = sourcePrefs.trustedExtensions()
         val originalTrust = trustedPref.get()
         val trustWasSet = trustedPref.isSet()
-        val changedFields = mutableListOf<Pair<java.lang.reflect.Field, Any>>()
-
-        val server = MockWebServer()
-        server.useHttps(serverSsl.socketFactory)
-        server.dispatcher = object : Dispatcher() {
+        val dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.target.substringBefore('?')
                 requestPaths.add(path)
@@ -166,60 +124,17 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
                 }
             }
         }
-        server.start()
+        val loopback = AndroidSignedSourceLoopback(
+            cacheDir,
+            network,
+            setOf("v4api.zaimanhua.com", "account-api.zaimanhua.com"),
+            dispatcher,
+        )
+        val deniedRoutes = loopback.deniedRoutes
 
         var cookieWatch: eu.kanade.tachiyomi.network.AndroidCookieWatch? = null
         try {
-            // Preserve production NetworkHelper interceptors; redirect only the final loopback socket/TLS.
-            for (fieldName in listOf("client", "nonCloudflareClient", "cloudflareClient")) {
-                val field = NetworkHelper::class.java.getDeclaredField(fieldName).apply { isAccessible = true }
-                val original = field.get(network) as OkHttpClient
-                val routed = original.newBuilder()
-                    .proxy(Proxy.NO_PROXY)
-                    .dns(
-                        Dns { host ->
-                            if (host !in allowedHosts) {
-                                deniedRoutes.add("dns:$host")
-                                error("Refusing undeclared host: $host")
-                            }
-                            listOf(InetAddress.getByAddress(host, byteArrayOf(127, 0, 0, 1)))
-                        },
-                    )
-                    .socketFactory(object : SocketFactory() {
-                        override fun createSocket(): Socket = object : Socket(Proxy.NO_PROXY) {
-                            override fun connect(endpoint: SocketAddress, timeout: Int) {
-                                val address = endpoint as InetSocketAddress
-                                if (!address.address.isLoopbackAddress || address.port != 443) {
-                                    deniedRoutes.add("socket:${address.hostString}:${address.port}")
-                                    error("Refusing undeclared socket route")
-                                }
-                                super.connect(InetSocketAddress("127.0.0.1", server.port), timeout)
-                            }
-                        }
-                        override fun createSocket(host: String, port: Int): Socket = error("Unsupported")
-                        override fun createSocket(
-                            host: String,
-                            port: Int,
-                            localHost: InetAddress,
-                            localPort: Int,
-                        ): Socket = error("Unsupported")
-                        override fun createSocket(host: InetAddress, port: Int): Socket = error("Unsupported")
-                        override fun createSocket(
-                            address: InetAddress,
-                            port: Int,
-                            localAddress: InetAddress,
-                            localPort: Int,
-                        ): Socket = error("Unsupported")
-                    })
-                    .sslSocketFactory(clientSsl.socketFactory, trustManager)
-                    .hostnameVerifier { host, session ->
-                        host in allowedHosts &&
-                            session.peerCertificates.firstOrNull()?.encoded?.contentEquals(certificate.encoded) == true
-                    }
-                    .build()
-                changedFields.add(field to original)
-                field.set(network, routed)
-            }
+            loopback.installRoutes()
 
             // Install pinned official APK through production ExtensionLoader + TrustExtension.
             ExtensionLoader.uninstallPrivateExtension(context, AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE)
@@ -529,8 +444,7 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
             cookieWatch?.let(AndroidCookieChanges::close)
             ExtensionLoader.uninstallPrivateExtension(context, AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE)
             if (trustWasSet) trustedPref.set(originalTrust) else trustedPref.delete()
-            changedFields.forEach { (field, original) -> field.set(network, original) }
-            server.close()
+            loopback.close()
         }
     }
 
@@ -542,8 +456,5 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
         const val APK_SIZE = 63311L
         const val APK_SHA256 = "dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3"
         const val APK_VERSION_CODE = 106002L
-        const val P12_NAME = "sb07-loopback-fixture.p12"
-        const val P12_SHA256 = "740fd25d716dabb72e72082879367f41e20c9541dd6457af16970a6ff36fbff4"
-        const val P12_PASSWORD = "sb07-public-test-fixture"
     }
 }

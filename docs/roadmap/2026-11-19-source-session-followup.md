@@ -201,6 +201,8 @@ S1 Windows 固定 APK 兼容及 Cookie 补验（2026-11-20）。历史发布记�
 
 `s1-komiic-signed-apk-focused` 的 88 项定向用例及格式通过。实际 APK 安装拒绝错误签名、错误包名、空图源声明及错误图源 ID，正确安装后走原插件读图拦截器。回环 HTTPS 观察到新鲜 access Cookie 直接读图，临近到期时先向 `/auth/refresh` 发送匹配路径的夹具 Cookie，随后图片请求携带更新的 access Cookie。刷新返回 401 时未发图片请求。另用仅存在于归档的父类验证两个分支都能经过 JVM 验证并执行。真实站点返回的完整 Cookie 属性、Android 端读图、实际轮换和跨端交换仍待验。 [固定发布](https://github.com/keiyoushi/extensions/releases/expanded_assets/b035310-3)
 
+S1 Android 固定 APK 读图补验（2026-11-20）。`s1-komiic-android-debug-guarded` 的定向格式、x86_64 Debug 主 APK 及测试 APK 构建通过。新 API 36 隔离模拟器通过生产私有扩展安装、签名信任、SourceManager 加载并确认原 `keiyoushi.source.Generated`。保留原 HTTPS URL、拦截器和 Android 系统 CookieJar，仅让指定域的套接字到回环 TLS，包括一次新鲜 access Cookie 直接读图、一次带 `/auth` 路径 Cookie 的刷新后读图，以及刷新返回 401 后零图片请求。刷新响应的新 access Cookie 已从 Android CookieJar 读回，401 后保持刷新前的值。提取的同一回环夹具也复跑了再漫画 1.6.2 原账号切换与重登用例，两项 ART 验证通过。核对主 APK 和测试 APK 的签名及实际安装摘要、原插件摘要、WebView `133.0.6943.137`、模拟器退出和专用 ADB 端口释放。证据见 `.gradle-coordinator/s1-komiic-art-run/`。本轮用合成 Cookie 和受控响应验证插件行为，真实站点返回的完整属性、轮换和双向交换仍待验。
+
 S3 固定产物补查（2026-11-20）：官方发布资产 ID `723272881`、同版本 `b035310-0` 至 `b035310-2` 的对应下载路径均返回 404。固定发布索引指向的提交仅包含索引、图标和元数据。公开归档索引对精确下载 URL 及资产 API URL 均未返回快照。补齐实物后需按已记录的 APK SHA-256 核验字节及签名，再进行真实账号验证。[固定发布索引](https://raw.githubusercontent.com/keiyoushi/extensions/518bda2a9f996531aa4be8c9d63b1526bebd5083/release-assets.json)
 
 本机留存的发布元数据只列出同一条 CCC 1.6.4 APK 记录，字节数为 65,011。已知下载目录、应用扩展目录和本项目夹具的固定版本文件名查找未命中。
