@@ -150,6 +150,8 @@ M 预览启动（2026-11-20）：同一 `0.11.24.10.f8763c8` 通过 LaunchServic
 
 M 取消与清除（2026-11-20）：`mac-source-browser-native-clear-red` 确认取消与正常归还已可用，确认清除仍尝试打开 Windows 宿主并失败。Mac 清除改用独立、无页面的 WebKit Cookie 存储。`mac-source-browser-native-clear-final` 真机测试确认取消的登录未进入受管 HTTP，归还后的会话可重新投影，确认清除后网页与受管 HTTP 均返回 401，另一域的受管 Cookie 保留。同期 `mac-browser-clear-windows-regression2` 的 Windows 两项原生清除回归和定向格式检查通过。上述预览版本仍对应清除修复前的源码。
 
+M 包内 HTTP 路由对照（2026-11-20）：从同一预览的隔离副本经 LaunchServices 启动探针，使用包内 JRE 和同 SHA-256 的正式动态库。显式配置回环 CONNECT 代理后，`127.0.0.1` HTTP 文档、样式和 XHR 全部携带指定 UA 到达源站，代理无请求，WebKit 完成导航。将地址替换为仅夹具代理知道映射的 `.local` HTTP 目标，八秒观察期内导航未完成，代理和源站均无请求，两个宿主均正常退出。现有回环 Test Mode 站点可检查页面加载。代理等价仍需独立验收，继续保留 HTTPS CONNECT 已验证范围。原始探针结果与代理、源站日志位于 `.gradle-coordinator/mac-source-wk-probe/`。真实应用图源入口及前台操作仍待验证。
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
