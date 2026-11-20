@@ -23,7 +23,7 @@ import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.security.DesktopAppLock
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost
@@ -69,7 +69,7 @@ class SourceBrowserControllerNativeTest {
         val valid = AtomicBoolean(true)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val session = WindowsSourceBrowserSession.create(
+        val session = DesktopSourceBrowserSession.createWindowsFixture(
             DesktopPlatformPaths.resolve(
                 "Windows",
                 root.resolve("profile").path,
@@ -105,12 +105,12 @@ class SourceBrowserControllerNativeTest {
             release.complete(Unit)
             withTimeout(20_000) {
                 while (session.state.value.phase !in
-                    setOf(WindowsSourceBrowserSession.Phase.Ready, WindowsSourceBrowserSession.Phase.Failed)
+                    setOf(DesktopSourceBrowserSession.Phase.Ready, DesktopSourceBrowserSession.Phase.Failed)
                 ) {
                     delay(20)
                 }
             }
-            assertEquals(WindowsSourceBrowserSession.Phase.Failed, session.state.value.phase)
+            assertEquals(DesktopSourceBrowserSession.Phase.Failed, session.state.value.phase)
             assertEquals(0, requests.get(), "Changed policy must not admit the first document")
         } finally {
             release.complete(Unit)

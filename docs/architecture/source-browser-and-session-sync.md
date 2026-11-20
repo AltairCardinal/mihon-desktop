@@ -284,11 +284,15 @@ macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
 - `customUserAgent` 覆盖当前夹具的主文档、子资源、XHR、重定向和脚本读取。挂在初始 `URLRequest` 的测试头缺席子资源与 XHR，同时被实际重定向带到了子域。Mac 适配器要在首航前拒绝不能等价实现的图源 header 策略，不应把这类头附加到初始请求就视为支持。
 - 释放网页视图后立即删除命名存储仍可能返回网络进程占用，第二轮在约 263 ms 后重试成功，并从标识符列表核实两份测试存储已经消失。另一次独立清理在未初始化 WKWebView 时于 WebKit 的删除回调中崩溃，先用非持久 WKWebView 初始化后完成补清。关闭、释放和确认删除须分别验证；失败保留所属存储与清理状态。
 
-上述探针范围为独立 WebKit 与本机 HTTPS 夹具。Mihon 入口、受管 HTTP 桥接、原生窗口、打包和同仓交换仍为 NOT_RUN。外部浏览器路径独立可用。JCEF 仍是实验失败后的重规划备选。
+同一 HTTPS 夹具通过 `WKNavigationDelegate` 取得主文档的 `HTTPURLResponse`。登录页和分区测试页的服务端响应设置了 Cookie，delegate 读取的 `Set-Cookie` 均为空。XHR 新写的 HttpOnly Cookie 也成功进入存储，但没有触发导航响应回调。该回调不能作为原始 Cookie 属性的证明来源。
+
+上述探针范围为独立 WebKit 与本机 HTTPS 夹具。Mihon 原生宿主、受管 HTTP 桥接、打包和同仓交换仍待验收。外部浏览器路径独立可用。JCEF 仍是实验失败后的重规划备选。
 
 嵌入视图探针在同一台 Mac 上从 LaunchServices 启动 JDK 21。通过 JAWT 的 `JAWT_SurfaceLayers.windowLayer` 找到 `contentView.layer` 与它一致的 AppKit 窗口，再在 AppKit 主线程装入和移除 WKWebView。真实返回值确认视图属于该窗口和内容容器。窗口层是 `MTLLayer`，其 delegate 为空。实现时按当前窗口层的唯一匹配定位，在进入主线程前释放 JAWT surface lock，找不到匹配时返回明确的打开失败。探针使用不可见的 Swing 窗口，仍须在 Mihon Compose 宿主验证几何、焦点、隐私遮挡及关停顺序。
 
 桌面图源控制器透过当前原生宿主的 Cookie 接口获取投影端口、完整返回快照和请求策略失败状态。原生 adapter 负责读回、保真及执行时 lease，投影、归还冲突合并、清除和有效请求恢复继续使用共享控制器。
+
+`DesktopSourceBrowserSession` 负责窗口生命周期、回退与归还状态、关闭重试及焦点准入。它通过平台工厂在 Compose 的 Canvas 就绪后取得宿主。Windows adapter 负责将 AWT peer 转为 HWND，并保留 WebView2 的原生焦点令牌和关闭失败后的资源所有权。WKWebView adapter 可以绑定同一个 Canvas，再在 AppKit 主线程依据窗口层和组件几何定位原生视图。
 
 ### 6.3 UA、headers 与代理
 

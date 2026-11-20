@@ -19,7 +19,7 @@ import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopPlatformPaths
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.ui.browser.DesktopSourceBrowserWindow
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -61,7 +61,7 @@ class WindowsSourceBrowserFocusIntentComposeNativeTest {
             )
             val returning = CompletableDeferred<Unit>()
             val allowReturn = CompletableDeferred<Unit>()
-            val session = WindowsSourceBrowserSession.create(paths, fixture.url.toHttpUrl(), resources) {
+            val session = DesktopSourceBrowserSession.createWindowsFixture(paths, fixture.url.toHttpUrl(), resources) {
                 returning.complete(Unit)
                 allowReturn.await()
             }
@@ -74,7 +74,7 @@ class WindowsSourceBrowserFocusIntentComposeNativeTest {
             }
             try {
                 withTimeout(20_000) {
-                    while (session.state.value.phase != WindowsSourceBrowserSession.Phase.Ready) delay(10)
+                    while (session.state.value.phase != DesktopSourceBrowserSession.Phase.Ready) delay(10)
                 }
                 val window = edt {
                     Window.getWindows().filterIsInstance<ComposeWindow>().single {

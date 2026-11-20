@@ -46,15 +46,15 @@ import kotlinx.coroutines.launch
 import mihon.desktop.platform.browser.DesktopSourceBrowserClearConfirmation
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserFailure
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.platform.browser.SourceBrowserCanvas
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
 import mihon.desktop.ui.theme.DesktopTheme
 import tachiyomi.i18n.MR
 
 /** The owner keeps this composition mounted until Closed, and awaits closeAndJoin before external unmount. */
 @Composable
 fun DesktopSourceBrowserWindow(
-    session: WindowsSourceBrowserSession,
+    session: DesktopSourceBrowserSession,
     visible: Boolean = true,
     controller: DesktopSourceBrowserController? = null,
     windowBinding: @Composable (java.awt.Window) -> Unit = {},
@@ -67,7 +67,7 @@ fun DesktopSourceBrowserWindow(
     val shortcuts = remember(session) {
         java.util.concurrent.atomic.AtomicReference<(androidx.compose.ui.input.key.KeyEvent) -> Boolean>()
     }
-    if (state.phase == WindowsSourceBrowserSession.Phase.Closed &&
+    if (state.phase == DesktopSourceBrowserSession.Phase.Closed &&
         (!clearAttempt || (!clearing && failure == null))
     ) {
         LaunchedEffect(session) { onClosed() }
@@ -93,7 +93,7 @@ fun DesktopSourceBrowserWindow(
 /** Shared production content permits scene-level keyboard and confirmation contract tests. */
 @Composable
 internal fun SourceBrowserWindowBody(
-    session: WindowsSourceBrowserSession,
+    session: DesktopSourceBrowserSession,
     controller: DesktopSourceBrowserController?,
     onClearAttemptChanged: (Boolean) -> Unit = {},
     bindShortcuts: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean) -> Unit = {},
@@ -147,7 +147,7 @@ internal fun SourceBrowserWindowBody(
         Surface(Modifier.fillMaxSize().onPreviewKeyEvent(shortcut)) {
             Column {
                 val busy =
-                    state.phase == WindowsSourceBrowserSession.Phase.Returning || clearing || state.historyNavigating
+                    state.phase == DesktopSourceBrowserSession.Phase.Returning || clearing || state.historyNavigating
                 FlowRow(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
                         session.displayHost,
@@ -158,12 +158,12 @@ internal fun SourceBrowserWindowBody(
                     )
                     TextButton(
                         onClick = { if (!blocked) session.backOrReturn() },
-                        enabled = state.phase == WindowsSourceBrowserSession.Phase.Ready && !blocked && !preparing,
+                        enabled = state.phase == DesktopSourceBrowserSession.Phase.Ready && !blocked && !preparing,
                         modifier = Modifier.testTag("source-browser-back"),
                     ) { Text(MR.strings.action_webview_back.localized()) }
                     TextButton(
                         onClick = session::focusPage,
-                        enabled = state.phase == WindowsSourceBrowserSession.Phase.Ready && !blocked,
+                        enabled = state.phase == DesktopSourceBrowserSession.Phase.Ready && !blocked,
                         modifier = Modifier.focusRequester(contentFocus).testTag("source-browser-content"),
                     ) { Text(MR.strings.desktop_source_browser_focus_content.localized()) }
                     TextButton(
@@ -189,7 +189,7 @@ internal fun SourceBrowserWindowBody(
                                     }
                                 }
                             },
-                            enabled = state.phase == WindowsSourceBrowserSession.Phase.Ready && !blocked && !preparing,
+                            enabled = state.phase == DesktopSourceBrowserSession.Phase.Ready && !blocked && !preparing,
                             modifier = Modifier.testTag("source-browser-clear"),
                         ) { Text(MR.strings.desktop_source_browser_clear_cookies.localized()) }
                         TextButton(
@@ -199,7 +199,7 @@ internal fun SourceBrowserWindowBody(
                         ) { Text(MR.strings.action_cancel.localized()) }
                     }
                 }
-                if (state.phase == WindowsSourceBrowserSession.Phase.Opening || busy) {
+                if (state.phase == DesktopSourceBrowserSession.Phase.Opening || busy) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text(
                         if (clearing) {
@@ -232,10 +232,10 @@ internal fun SourceBrowserWindowBody(
                                 DesktopSourceBrowserFailure.RuntimeMissing ->
                                     MR.strings.desktop_source_browser_runtime_missing.localized()
                                 else -> when (state.failure) {
-                                    WindowsSourceBrowserSession.Failure.Open -> MR.strings.unknown_error.localized()
-                                    WindowsSourceBrowserSession.Failure.Return ->
+                                    DesktopSourceBrowserSession.Failure.Open -> MR.strings.unknown_error.localized()
+                                    DesktopSourceBrowserSession.Failure.Return ->
                                         MR.strings.desktop_source_browser_return_failed.localized()
-                                    WindowsSourceBrowserSession.Failure.Cleanup ->
+                                    DesktopSourceBrowserSession.Failure.Cleanup ->
                                         MR.strings.desktop_source_browser_cleanup_failed.localized()
                                     null -> MR.strings.unknown_error.localized()
                                 }
@@ -245,7 +245,7 @@ internal fun SourceBrowserWindowBody(
                         color = MaterialTheme.colorScheme.error,
                     )
                     if (!clearCanDismiss &&
-                        (state.phase != WindowsSourceBrowserSession.Phase.Ready || controllerFailure != null)
+                        (state.phase != DesktopSourceBrowserSession.Phase.Ready || controllerFailure != null)
                     ) {
                         TextButton(onClick = {
                             if (controller !=
@@ -270,7 +270,7 @@ internal fun SourceBrowserWindowBody(
                         Text(MR.strings.desktop_source_browser_clear_cookies_close_failed.localized())
                     }
                 }
-                if (state.phase != WindowsSourceBrowserSession.Phase.Closed) page(confirmation != null)
+                if (state.phase != DesktopSourceBrowserSession.Phase.Closed) page(confirmation != null)
             }
         }
         confirmation?.let { fixed ->
@@ -294,7 +294,7 @@ internal fun SourceBrowserWindowBody(
                             actions.launch {
                                 val result = controller?.confirmClear(fixed)
                                 if (result?.isFailure == true &&
-                                    session.state.value.phase == WindowsSourceBrowserSession.Phase.Ready &&
+                                    session.state.value.phase == DesktopSourceBrowserSession.Phase.Ready &&
                                     controller.clearing.value == false
                                 ) {
                                     // Rejected before native close/claim: keep the page usable for a new confirmation.

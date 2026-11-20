@@ -23,7 +23,7 @@ import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserFailure
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.ui.browser.DesktopSourceBrowserWindow
 import org.junit.jupiter.api.Assertions.assertAll
@@ -43,9 +43,9 @@ import javax.swing.SwingUtilities
 class SourceBrowserNavigationControlsNativeTest {
     @Test
     fun `browser toolbar exposes back and confirmed site cookie clearing`() = runBlocking {
-        val phase = MutableStateFlow(WindowsSourceBrowserSession.State(WindowsSourceBrowserSession.Phase.Ready))
+        val phase = MutableStateFlow(DesktopSourceBrowserSession.State(DesktopSourceBrowserSession.Phase.Ready))
         val host = "navigation-controls-${System.nanoTime()}.invalid"
-        val session = mockk<WindowsSourceBrowserSession>(relaxed = true) {
+        val session = mockk<DesktopSourceBrowserSession>(relaxed = true) {
             every { state } returns phase
             every { displayHost } returns host
             every { createPanel() } answers { JPanel() }
@@ -94,7 +94,7 @@ class SourceBrowserNavigationControlsNativeTest {
                 )
             }
         } finally {
-            phase.value = WindowsSourceBrowserSession.State(WindowsSourceBrowserSession.Phase.Closed)
+            phase.value = DesktopSourceBrowserSession.State(DesktopSourceBrowserSession.Phase.Closed)
             try {
                 withTimeout(10_000) { app.join() }
             } finally {

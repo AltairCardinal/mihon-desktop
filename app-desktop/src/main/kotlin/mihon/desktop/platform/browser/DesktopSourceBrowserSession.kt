@@ -6,7 +6,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.unit.dp
-import com.sun.jna.Native
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +21,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mihon.desktop.network.DesktopSourceBrowserCookies
 import mihon.desktop.network.SourceBrowserNetworkContext
+import mihon.desktop.network.SourceBrowserOpenFailure
 import mihon.desktop.network.WindowsSourceBrowserHost
 import mihon.desktop.platform.DesktopPlatformPaths
 import okhttp3.HttpUrl
@@ -51,13 +52,12 @@ import kotlin.coroutines.resumeWithException
  * unmounting the composition. Forced external unmount cannot promise native-before-peer ordering;
  * peer loss retains this cleanup owner and attempts native close without claiming ordered shutdown.
  */
-class WindowsSourceBrowserSession private constructor(
-    private val paths: DesktopPlatformPaths,
+class DesktopSourceBrowserSession private constructor(
+    private val hostFactory: DesktopSourceBrowserHost.Factory,
     private val target: HttpUrl,
-    private val resources: File?,
-    private val onReturn: suspend (WindowsSourceBrowserHost) -> Unit,
+    private val onReturn: suspend (DesktopSourceBrowserCookies) -> Unit,
     private val networkContext: SourceBrowserNetworkContext?,
-    private val prepareNavigation: suspend (WindowsSourceBrowserHost) -> Unit,
+    private val prepareNavigation: suspend (DesktopSourceBrowserCookies) -> Unit,
     private val navigationAllowed: () -> Boolean,
 ) {
     enum class Phase { Opening, Ready, Returning, Failed, CleanupPending, Closed }
@@ -67,7 +67,7 @@ class WindowsSourceBrowserSession private constructor(
         val failure: Failure? = null,
         val focusExitSerial: Long = 0,
         val focusExitDirection: Int = 0,
-        val openReason: WindowsSourceBrowserHost.Reason? = null,
+        val openReason: SourceBrowserOpenFailure? = null,
         val historyNavigating: Boolean = false,
     )
 
@@ -81,12 +81,12 @@ class WindowsSourceBrowserSession private constructor(
     private val syncGate = AtomicBoolean()
     private val syncDirty = AtomicBoolean()
 
-    @Volatile private var host: WindowsSourceBrowserHost? = null
+    @Volatile private var host: DesktopSourceBrowserHost? = null
 
     private data class CanvasAttachment(
         val canvas: BrowserCanvasPeer,
-        val host: WindowsSourceBrowserHost,
-        val parent: com.sun.jna.Pointer,
+        val host: DesktopSourceBrowserHost,
+        val focus: DesktopSourceBrowserHost.FocusAttachment,
     )
 
     @Volatile private var focusAttachment: CanvasAttachment? = null
@@ -102,7 +102,7 @@ class WindowsSourceBrowserSession private constructor(
     private var observedBackRequest = 0L
     private var returnPrepared = false
 
-    class ClosePendingException(val session: WindowsSourceBrowserSession) :
+    class ClosePendingException(val session: DesktopSourceBrowserSession) :
         IllegalStateException("Browser return or cleanup is pending; retain this session and retry")
 
     private class NetworkPolicyFailure : IllegalStateException("Browser request policy failed")
@@ -117,26 +117,14 @@ class WindowsSourceBrowserSession private constructor(
                         synchronizeCanvas(canvas)
                         return@withLock
                     }
-                    val owner = browserEdt { Native.getComponentPointer(SwingUtilities.getWindowAncestor(canvas)) }
-                    val opened = if (resources == null) {
-                        WindowsSourceBrowserHost.open(paths, owner, visible = false, networkContext = networkContext)
-                    } else {
-                        WindowsSourceBrowserHost.open(
-                            paths,
-                            owner,
-                            visible = false,
-                            resourceDirectory = resources,
-                            networkContext = networkContext,
-                        )
-                    }
-                    when (val result = opened) {
-                        is WindowsSourceBrowserHost.OpenResult.Opened -> host = result.host
-                        is WindowsSourceBrowserHost.OpenResult.CleanupPending -> {
+                    when (val result = hostFactory.open(canvas)) {
+                        is DesktopSourceBrowserHost.OpenResult.Opened -> host = result.host
+                        is DesktopSourceBrowserHost.OpenResult.CleanupPending -> {
                             host = result.host
                             mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
                             return@withLock
                         }
-                        is WindowsSourceBrowserHost.OpenResult.Unavailable -> {
+                        is DesktopSourceBrowserHost.OpenResult.Unavailable -> {
                             mutableState.value = State(Phase.Failed, Failure.Open, openReason = result.reason)
                             return@withLock
                         }
@@ -162,7 +150,7 @@ class WindowsSourceBrowserSession private constructor(
                         }
                     }
                     mutableState.value = State(Phase.Ready)
-                    browserEdt { requestCanvasFocus(canvas, WindowsSourceBrowserHost.FocusReason.PROGRAMMATIC) }
+                    browserEdt { requestCanvasFocus(canvas, DesktopSourceBrowserHost.FocusReason.PROGRAMMATIC) }
                     monitor = scope.launch {
                         try {
                             while (true) {
@@ -173,7 +161,7 @@ class WindowsSourceBrowserSession private constructor(
                                             mutableState.value = State(
                                                 Phase.Failed,
                                                 Failure.Open,
-                                                openReason = WindowsSourceBrowserHost.Reason.NetworkContextUnsupported,
+                                                openReason = SourceBrowserOpenFailure.NetworkContextUnsupported,
                                             )
                                         }
                                     }
@@ -211,14 +199,14 @@ class WindowsSourceBrowserSession private constructor(
                             }
                         }
                     }
-                } catch (pending: WindowsSourceBrowserHost.CleanupPendingException) {
+                } catch (pending: DesktopSourceBrowserHost.CleanupPendingException) {
                     host = pending.host
                     mutableState.value = State(Phase.CleanupPending, Failure.Cleanup)
                 } catch (_: NetworkPolicyFailure) {
                     mutableState.value = State(
                         Phase.Failed,
                         Failure.Open,
-                        openReason = WindowsSourceBrowserHost.Reason.NetworkContextUnsupported,
+                        openReason = SourceBrowserOpenFailure.NetworkContextUnsupported,
                     )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -303,14 +291,14 @@ class WindowsSourceBrowserSession private constructor(
                         } catch (_: Exception) {
                             mutableState.value = State(Phase.Ready, Failure.Return)
                             returnGate.set(false)
-                            throw ClosePendingException(this@WindowsSourceBrowserSession)
+                            throw ClosePendingException(this@DesktopSourceBrowserSession)
                         }
                     }
                     finishClose()
                     if (mutableState.value.phase !=
                         Phase.Closed
                     ) {
-                        throw ClosePendingException(this@WindowsSourceBrowserSession)
+                        throw ClosePendingException(this@DesktopSourceBrowserSession)
                     }
                 }
                 attempt.complete(Unit)
@@ -363,7 +351,7 @@ class WindowsSourceBrowserSession private constructor(
     }
 
     /** Discards an unclaimed browser attempt without running its return/import callback. */
-    suspend fun discardAndClose(cleanup: suspend (WindowsSourceBrowserHost) -> Unit = {}) =
+    suspend fun discardAndClose(cleanup: suspend (DesktopSourceBrowserCookies) -> Unit = {}) =
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             opening?.cancel()
             opening?.join()
@@ -378,7 +366,7 @@ class WindowsSourceBrowserSession private constructor(
                     if (mutableState.value.phase !=
                         Phase.Closed
                     ) {
-                        throw ClosePendingException(this@WindowsSourceBrowserSession)
+                        throw ClosePendingException(this@DesktopSourceBrowserSession)
                     }
                 } catch (failure: Exception) {
                     if (mutableState.value.phase != Phase.CleanupPending) {
@@ -410,26 +398,21 @@ class WindowsSourceBrowserSession private constructor(
     }
 
     private suspend fun synchronizeCanvas(canvas: BrowserCanvasPeer) {
-        val parent = browserEdt {
-            check(canvas.isDisplayable) { "Browser Canvas peer is no longer displayable" }
-            Native.getComponentPointer(canvas)
-        }
         val current = host ?: return
-        current.attachTo(parent)
-        focusAttachment = CanvasAttachment(canvas, current, parent)
+        focusAttachment = CanvasAttachment(canvas, current, current.attachTo(canvas))
     }
 
     private fun focusGained(canvas: BrowserCanvasPeer, event: FocusEvent) {
         val reason = when (event.cause) {
-            FocusEvent.Cause.TRAVERSAL_FORWARD -> WindowsSourceBrowserHost.FocusReason.NEXT
-            FocusEvent.Cause.TRAVERSAL_BACKWARD -> WindowsSourceBrowserHost.FocusReason.PREVIOUS
-            else -> WindowsSourceBrowserHost.FocusReason.PROGRAMMATIC
+            FocusEvent.Cause.TRAVERSAL_FORWARD -> DesktopSourceBrowserHost.FocusReason.NEXT
+            FocusEvent.Cause.TRAVERSAL_BACKWARD -> DesktopSourceBrowserHost.FocusReason.PREVIOUS
+            else -> DesktopSourceBrowserHost.FocusReason.PROGRAMMATIC
         }
         requestCanvasFocus(canvas, reason)
     }
 
-    /** Only the actual focused foreground Canvas may authorize AWT's root HWND proxy. */
-    private fun requestCanvasFocus(canvas: BrowserCanvasPeer, reason: WindowsSourceBrowserHost.FocusReason) {
+    /** Only the actual focused foreground Canvas may authorize native focus transfer. */
+    private fun requestCanvasFocus(canvas: BrowserCanvasPeer, reason: DesktopSourceBrowserHost.FocusReason) {
         val attachment = focusAttachment ?: return
         if (canvas !== peer || attachment.canvas !== canvas || attachment.host !== host ||
             !canvas.isFocusOwner || !canvas.isShowing || SwingUtilities.getWindowAncestor(canvas)?.isActive != true ||
@@ -437,12 +420,12 @@ class WindowsSourceBrowserSession private constructor(
         ) {
             return
         }
-        val token = attachment.host.grantFocusIntent(attachment.parent)
+        val token = attachment.focus.grant()
         if (token == 0L) return
         scope.launch {
             lock.withLock {
                 if (!returnGate.get() && mutableState.value.phase == Phase.Ready) {
-                    attachment.host.requestFocusIntent(attachment.parent, token, reason)
+                    attachment.focus.request(token, reason)
                 }
             }
         }
@@ -451,7 +434,7 @@ class WindowsSourceBrowserSession private constructor(
     /** Native-only invalidation bypasses queued IO/STA work and the host's blocking monitor. */
     private fun revokeFocusIntent(canvas: BrowserCanvasPeer? = peer) {
         val attachment = focusAttachment ?: return
-        if (canvas === peer && attachment.canvas === canvas) attachment.host.revokeFocusIntent(attachment.parent)
+        if (canvas === peer && attachment.canvas === canvas) attachment.focus.revoke()
     }
 
     private fun syncPeer() {
@@ -489,7 +472,7 @@ class WindowsSourceBrowserSession private constructor(
         }
     }
 
-    private class BrowserCanvasPeer(private val session: WindowsSourceBrowserSession) : Canvas() {
+    private class BrowserCanvasPeer(private val session: DesktopSourceBrowserSession) : Canvas() {
         private var owner: Window? = null
         private val ownerFocusListener = object : WindowAdapter() {
             override fun windowDeactivated(e: WindowEvent) = session.revokeFocusIntent(this@BrowserCanvasPeer)
@@ -540,7 +523,7 @@ class WindowsSourceBrowserSession private constructor(
     }
 
     internal fun createPanel(): JPanel = JPanel(BorderLayout()).apply {
-        add(BrowserCanvasPeer(this@WindowsSourceBrowserSession))
+        add(BrowserCanvasPeer(this@DesktopSourceBrowserSession))
     }
 
     /** Retain the native page/peer while a Compose modal occupies its visual region. Runs on EDT. */
@@ -552,7 +535,23 @@ class WindowsSourceBrowserSession private constructor(
     }
 
     companion object {
-        fun create(
+        internal fun createForPlatform(
+            hostFactory: DesktopSourceBrowserHost.Factory,
+            target: HttpUrl,
+            networkContext: SourceBrowserNetworkContext,
+            prepareNavigation: suspend (DesktopSourceBrowserCookies) -> Unit,
+            navigationAllowed: () -> Boolean,
+            onReturn: suspend (DesktopSourceBrowserCookies) -> Unit,
+        ) = DesktopSourceBrowserSession(
+            hostFactory,
+            target,
+            onReturn,
+            networkContext,
+            prepareNavigation,
+            navigationAllowed,
+        )
+
+        internal fun createWindowsFixture(
             paths: DesktopPlatformPaths,
             target: HttpUrl,
             resourceDirectory: File? = null,
@@ -560,13 +559,12 @@ class WindowsSourceBrowserSession private constructor(
             prepareNavigation: suspend (WindowsSourceBrowserHost) -> Unit = {},
             navigationAllowed: () -> Boolean = { true },
             onReturn: suspend (WindowsSourceBrowserHost) -> Unit,
-        ) = WindowsSourceBrowserSession(
-            paths,
+        ) = DesktopSourceBrowserSession(
+            WindowsSourceBrowserPlatformHost.factory(paths, resourceDirectory, networkContext),
             target,
-            resourceDirectory,
-            onReturn,
+            { onReturn((it as WindowsSourceBrowserPlatformHost).native) },
             networkContext,
-            prepareNavigation,
+            { prepareNavigation((it as WindowsSourceBrowserPlatformHost).native) },
             navigationAllowed,
         )
     }
@@ -574,7 +572,7 @@ class WindowsSourceBrowserSession private constructor(
 
 @Composable
 fun SourceBrowserCanvas(
-    session: WindowsSourceBrowserSession,
+    session: DesktopSourceBrowserSession,
     modifier: Modifier = Modifier,
     obscured: Boolean = false,
 ) {

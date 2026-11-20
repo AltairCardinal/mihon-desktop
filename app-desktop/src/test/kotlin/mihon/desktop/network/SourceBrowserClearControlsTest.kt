@@ -25,7 +25,7 @@ import mihon.desktop.platform.browser.DesktopSourceBrowserClearConfirmation
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserFailure
 import mihon.desktop.platform.browser.DesktopSourceBrowserRelatedSource
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.ui.browser.SourceBrowserWindowBody
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -38,7 +38,7 @@ class SourceBrowserClearControlsTest {
     @Test
     fun `window root receives the same shortcut handler before a toolbar has focus`() = runBlocking {
         val fixture = Fixture()
-        fixture.phase.value = WindowsSourceBrowserSession.State(WindowsSourceBrowserSession.Phase.Opening)
+        fixture.phase.value = DesktopSourceBrowserSession.State(DesktopSourceBrowserSession.Phase.Opening)
         var bound: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
         fixture.scene(coroutineContext) { bound = it }.useScene { scene ->
             fixture.render(scene)
@@ -55,7 +55,7 @@ class SourceBrowserClearControlsTest {
     fun `compensated clear failure can close without clearing a later login`() = runBlocking {
         val fixture = Fixture()
         coEvery { fixture.controller.confirmClear(fixture.confirmation) } answers {
-            fixture.phase.value = WindowsSourceBrowserSession.State(WindowsSourceBrowserSession.Phase.Closed)
+            fixture.phase.value = DesktopSourceBrowserSession.State(DesktopSourceBrowserSession.Phase.Closed)
             fixture.feedback.value = DesktopSourceBrowserFailure.CommitFailed
             fixture.canDismiss.value = true
             Result.failure(IllegalStateException("controlled failed clear"))
@@ -142,11 +142,11 @@ class SourceBrowserClearControlsTest {
     }
 
     private class Fixture {
-        val phase = MutableStateFlow(WindowsSourceBrowserSession.State(WindowsSourceBrowserSession.Phase.Ready))
+        val phase = MutableStateFlow(DesktopSourceBrowserSession.State(DesktopSourceBrowserSession.Phase.Ready))
         val clearing = MutableStateFlow(false)
         val canDismiss = MutableStateFlow(false)
         val feedback = MutableStateFlow<DesktopSourceBrowserFailure?>(null)
-        val session = mockk<WindowsSourceBrowserSession>(relaxed = true) {
+        val session = mockk<DesktopSourceBrowserSession>(relaxed = true) {
             every { state } returns phase
             every { displayHost } returns "reader.example.org"
         }
@@ -158,7 +158,7 @@ class SourceBrowserClearControlsTest {
             CookieScope("scope", setOf("reader.example.org")),
             1,
             "epoch",
-            WindowsSourceBrowserSession.Phase.Ready,
+            DesktopSourceBrowserSession.Phase.Ready,
         )
         var confirmations = 0
         val controller = mockk<DesktopSourceBrowserController>(relaxed = true) {

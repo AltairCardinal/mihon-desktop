@@ -23,7 +23,7 @@ import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.security.DesktopAppLock
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost
@@ -195,7 +195,7 @@ class SourceBrowserClearNativeTest {
                 controller.confirmClear(stale).isFailure,
                 "An old confirmation must not expand to changed authority",
             )
-            assertEquals(WindowsSourceBrowserSession.Phase.Ready, session.state.value.phase)
+            assertEquals(DesktopSourceBrowserSession.Phase.Ready, session.state.value.phase)
             val confirmation = controller.prepareClear(session).getOrThrow()
             armed.set(failCommit)
             val result = withTimeout(30_000) { controller.confirmClear(confirmation) }

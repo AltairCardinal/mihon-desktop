@@ -173,7 +173,7 @@ class SourceBrowserClearPresentationNativeTest {
             }
             withTimeout(20_000) {
                 while (controller.activeSession.value?.state?.value?.phase !=
-                    mihon.desktop.platform.browser.WindowsSourceBrowserSession.Phase.Ready
+                    mihon.desktop.platform.browser.DesktopSourceBrowserSession.Phase.Ready
                 ) {
                     delay(20)
                 }
@@ -199,7 +199,7 @@ class SourceBrowserClearPresentationNativeTest {
             }
             withTimeout(20_000) {
                 while (controller.activeSession.value?.state?.value?.phase !=
-                    mihon.desktop.platform.browser.WindowsSourceBrowserSession.Phase.Ready
+                    mihon.desktop.platform.browser.DesktopSourceBrowserSession.Phase.Ready
                 ) {
                     delay(20)
                 }

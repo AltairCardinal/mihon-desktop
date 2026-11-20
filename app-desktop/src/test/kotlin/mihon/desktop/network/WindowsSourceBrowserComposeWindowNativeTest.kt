@@ -34,7 +34,7 @@ import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopPlatformPaths
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.ui.browser.DesktopSourceBrowserWindow
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -89,7 +89,7 @@ class WindowsSourceBrowserComposeWindowNativeTest {
                 "LOCALAPPDATA" to root.path,
             ),
         )
-        val session = WindowsSourceBrowserSession.create(
+        val session = DesktopSourceBrowserSession.createWindowsFixture(
             paths,
             "http://127.0.0.1:${server.address.port}/".toHttpUrl(),
             resources,
@@ -112,7 +112,7 @@ class WindowsSourceBrowserComposeWindowNativeTest {
         try {
             withTimeout(20_000) {
                 while (session.state.value.phase !=
-                    WindowsSourceBrowserSession.Phase.Ready
+                    DesktopSourceBrowserSession.Phase.Ready
                 ) {
                     delay(10)
                 }
@@ -148,7 +148,7 @@ class WindowsSourceBrowserComposeWindowNativeTest {
             )
             withTimeout(5_000) {
                 while (session.state.value.failure !=
-                    WindowsSourceBrowserSession.Failure.Return
+                    DesktopSourceBrowserSession.Failure.Return
                 ) {
                     delay(10)
                 }
@@ -164,7 +164,7 @@ class WindowsSourceBrowserComposeWindowNativeTest {
                 assertTrue(checkNotNull(button.config[SemanticsActions.OnClick].action).invoke())
             }
             withTimeout(5_000) { returning.await() }
-            assertEquals(WindowsSourceBrowserSession.Phase.Returning, session.state.value.phase)
+            assertEquals(DesktopSourceBrowserSession.Phase.Returning, session.state.value.phase)
             assertTrue(
                 edt {
                     canvas.isDisplayable && window.isDisplayable
@@ -177,7 +177,7 @@ class WindowsSourceBrowserComposeWindowNativeTest {
                 closed.await()
                 app.join()
             }
-            assertEquals(WindowsSourceBrowserSession.Phase.Closed, session.state.value.phase)
+            assertEquals(DesktopSourceBrowserSession.Phase.Closed, session.state.value.phase)
             assertFalse(edt { canvas.isDisplayable || window.isDisplayable })
         } finally {
             allowReturn.complete(Unit)
@@ -202,7 +202,11 @@ class WindowsSourceBrowserComposeWindowNativeTest {
             mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
         )
         val attempts = AtomicInteger()
-        val session = WindowsSourceBrowserSession.create(paths, fixture.url.toHttpUrl(), resources) { native ->
+        val session = DesktopSourceBrowserSession.createWindowsFixture(
+            paths,
+            fixture.url.toHttpUrl(),
+            resources,
+        ) { native ->
             if (attempts.incrementAndGet() == 1) {
                 assertTrue(native.state().ready)
                 native.close()
@@ -211,11 +215,11 @@ class WindowsSourceBrowserComposeWindowNativeTest {
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val returnedFailure = CompletableDeferred<Unit>()
-        val history = CopyOnWriteArrayList<WindowsSourceBrowserSession.State>()
+        val history = CopyOnWriteArrayList<DesktopSourceBrowserSession.State>()
         val observer = scope.launch(Dispatchers.Unconfined) {
             session.state.collect { state ->
                 history += state
-                if (state.failure == WindowsSourceBrowserSession.Failure.Return) returnedFailure.complete(Unit)
+                if (state.failure == DesktopSourceBrowserSession.Failure.Return) returnedFailure.complete(Unit)
             }
         }
         val dependencies = DesktopUiDependencies.fromInjekt()
@@ -231,7 +235,7 @@ class WindowsSourceBrowserComposeWindowNativeTest {
         try {
             withTimeout(20_000) {
                 while (session.state.value.phase !=
-                    WindowsSourceBrowserSession.Phase.Ready
+                    DesktopSourceBrowserSession.Phase.Ready
                 ) {
                     delay(10)
                 }
@@ -252,14 +256,14 @@ class WindowsSourceBrowserComposeWindowNativeTest {
             }
             withTimeout(5_000) { returnedFailure.await() }
             withTimeoutOrNull(5_000) {
-                while (session.state.value.phase != WindowsSourceBrowserSession.Phase.Failed) delay(10)
+                while (session.state.value.phase != DesktopSourceBrowserSession.Phase.Failed) delay(10)
             }
             println("SB01_COMPOSE_MONITOR_FAILURE history=$history terminal=${session.state.value}")
-            assertEquals(WindowsSourceBrowserSession.Phase.Failed, session.state.value.phase)
-            assertEquals(WindowsSourceBrowserSession.Failure.Open, session.state.value.failure)
+            assertEquals(DesktopSourceBrowserSession.Phase.Failed, session.state.value.phase)
+            assertEquals(DesktopSourceBrowserSession.Failure.Open, session.state.value.failure)
             assertTrue(
-                history.indexOfFirst { it.failure == WindowsSourceBrowserSession.Failure.Return } <
-                    history.indexOfFirst { it.phase == WindowsSourceBrowserSession.Phase.Failed },
+                history.indexOfFirst { it.failure == DesktopSourceBrowserSession.Failure.Return } <
+                    history.indexOfFirst { it.phase == DesktopSourceBrowserSession.Phase.Failed },
             )
             assertTrue(edt { canvas.isDisplayable && window.isDisplayable })
             assertFalse(closed.isCompleted)

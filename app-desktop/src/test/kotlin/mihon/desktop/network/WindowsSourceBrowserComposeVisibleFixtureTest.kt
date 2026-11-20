@@ -27,7 +27,7 @@ import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopPlatformPaths
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.ui.browser.DesktopSourceBrowserWindow
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Tag
@@ -70,7 +70,11 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
         } else {
             null
         }
-        val session = WindowsSourceBrowserSession.create(paths, fixture.url.toHttpUrl(), resources) { host ->
+        val session = DesktopSourceBrowserSession.createWindowsFixture(
+            paths,
+            fixture.url.toHttpUrl(),
+            resources,
+        ) { host ->
             // This neutral fixture has no session committer. It never claims SB-02 persistence.
             println("SB01_COMPOSE_RETURN nativeReady=${host.state().ready} fixtureOnly=true")
         }
@@ -203,11 +207,11 @@ class WindowsSourceBrowserComposeVisibleFixtureTest {
         }
     }
 
-    private suspend fun awaitBrowserReady(session: WindowsSourceBrowserSession) {
+    private suspend fun awaitBrowserReady(session: DesktopSourceBrowserSession) {
         withTimeout(30_000) {
-            while (session.state.value.phase == WindowsSourceBrowserSession.Phase.Opening) delay(25)
+            while (session.state.value.phase == DesktopSourceBrowserSession.Phase.Opening) delay(25)
         }
-        check(session.state.value.phase == WindowsSourceBrowserSession.Phase.Ready) {
+        check(session.state.value.phase == DesktopSourceBrowserSession.Phase.Ready) {
             "Compose browser did not reach Ready: ${session.state.value}"
         }
     }

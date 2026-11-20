@@ -23,7 +23,7 @@ import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserFailure
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.ui.browser.DesktopSourceBrowserWindow
 import org.junit.jupiter.api.Assertions.assertAll
@@ -46,9 +46,9 @@ import javax.swing.SwingUtilities
 class SourceBrowserWindowActionsNativeTest {
     @Test
     fun `production browser window displays typed feedback and a losing cancel retains its window`() = runBlocking {
-        val state = MutableStateFlow(WindowsSourceBrowserSession.State(WindowsSourceBrowserSession.Phase.Ready))
+        val state = MutableStateFlow(DesktopSourceBrowserSession.State(DesktopSourceBrowserSession.Phase.Ready))
         val host = "browser-controls-${System.nanoTime()}.invalid"
-        val session = mockk<WindowsSourceBrowserSession>(relaxed = true) {
+        val session = mockk<DesktopSourceBrowserSession>(relaxed = true) {
             every { this@mockk.state } returns state
             every { displayHost } returns host
             every { createPanel() } answers { JPanel() }
@@ -117,7 +117,7 @@ class SourceBrowserWindowActionsNativeTest {
                 )
             }
         } finally {
-            state.value = WindowsSourceBrowserSession.State(WindowsSourceBrowserSession.Phase.Closed)
+            state.value = DesktopSourceBrowserSession.State(DesktopSourceBrowserSession.Phase.Closed)
             try {
                 withTimeout(10_000) { app.join() }
             } finally {

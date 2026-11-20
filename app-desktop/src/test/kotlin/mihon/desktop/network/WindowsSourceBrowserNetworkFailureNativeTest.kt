@@ -18,7 +18,7 @@ import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopPlatformPaths
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.ui.browser.DesktopSourceBrowserWindow
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -80,10 +80,10 @@ class WindowsSourceBrowserNetworkFailureNativeTest {
                             setOf(url),
                             SourceBrowserRoute.Direct,
                         )
-                        var session: WindowsSourceBrowserSession? = null
+                        var session: DesktopSourceBrowserSession? = null
                         var engine: WindowsSourceBrowserHost? = null
                         var engineState: WindowsSourceBrowserHost.State? = null
-                        var sessionState: WindowsSourceBrowserSession.State? = null
+                        var sessionState: DesktopSourceBrowserSession.State? = null
                         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
                         val owner = if (kind == 2) {
                             initDesktopDIForTest(root.resolve("di"), inMemoryDesktopPreferenceStore())
@@ -99,7 +99,7 @@ class WindowsSourceBrowserNetworkFailureNativeTest {
                                 engine.navigate(url)
                             } else {
                                 val captured = AtomicReference<WindowsSourceBrowserHost>()
-                                session = WindowsSourceBrowserSession.create(
+                                session = DesktopSourceBrowserSession.createWindowsFixture(
                                     paths,
                                     url,
                                     resourceDirectory = resources,
@@ -139,7 +139,7 @@ class WindowsSourceBrowserNetworkFailureNativeTest {
                             // Leave time for an already released request and the real Session monitor.
                             repeat(50) {
                                 if (session == null ||
-                                    session.state.value.phase == WindowsSourceBrowserSession.Phase.Failed
+                                    session.state.value.phase == DesktopSourceBrowserSession.Phase.Failed
                                 ) {
                                     delay(10)
                                 } else {
@@ -191,9 +191,9 @@ class WindowsSourceBrowserNetworkFailureNativeTest {
                             { assertFalse(checkNotNull(engineState).ready, "Failed engine must not remain ready") },
                             {
                                 if (kind == 2) {
-                                    assertEquals(WindowsSourceBrowserSession.Phase.Failed, sessionState?.phase)
+                                    assertEquals(DesktopSourceBrowserSession.Phase.Failed, sessionState?.phase)
                                     assertEquals(
-                                        WindowsSourceBrowserHost.Reason.NetworkContextUnsupported,
+                                        SourceBrowserOpenFailure.NetworkContextUnsupported,
                                         sessionState?.openReason,
                                     )
                                 }

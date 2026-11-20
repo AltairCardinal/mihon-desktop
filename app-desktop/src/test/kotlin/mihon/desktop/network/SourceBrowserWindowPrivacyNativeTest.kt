@@ -24,7 +24,7 @@ import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopPlatformPaths
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.privacy.DesktopWindowPrivacy
 import mihon.desktop.privacy.DesktopWindowPrivacyController
 import mihon.desktop.security.DesktopAppLock
@@ -73,7 +73,7 @@ class SourceBrowserWindowPrivacyNativeTest {
             root.resolve("profile").path,
             mapOf("APPDATA" to root.path, "LOCALAPPDATA" to root.path),
         )
-        val session = WindowsSourceBrowserSession.create(
+        val session = DesktopSourceBrowserSession.createWindowsFixture(
             paths,
             "http://127.0.0.1:${server.address.port}/".toHttpUrl(),
         ) { }
@@ -95,7 +95,7 @@ class SourceBrowserWindowPrivacyNativeTest {
         try {
             withTimeout(20_000) {
                 while (session.state.value.phase !=
-                    WindowsSourceBrowserSession.Phase.Ready
+                    DesktopSourceBrowserSession.Phase.Ready
                 ) {
                     delay(20)
                 }

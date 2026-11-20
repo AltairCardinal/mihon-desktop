@@ -22,7 +22,7 @@ import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
-import mihon.desktop.platform.browser.WindowsSourceBrowserSession
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.ui.browser.DesktopSourceBrowserWindow
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -57,7 +57,7 @@ class WindowsSourceBrowserHistoryNativeTest {
             val resources = File(checkNotNull(System.getProperty("mihon.sourceBrowser.testFixtures.dir")), "browser")
             val api = Native.load(resources.resolve("mihon-source-browser.dll").absolutePath, HistoryProbe::class.java)
             val native = AtomicReference<WindowsSourceBrowserHost>()
-            val session = WindowsSourceBrowserSession.create(
+            val session = DesktopSourceBrowserSession.createWindowsFixture(
                 Injekt.get(),
                 site.url.resolve("/fragment")!!,
                 resourceDirectory = resources,
@@ -73,7 +73,7 @@ class WindowsSourceBrowserHistoryNativeTest {
             }
             try {
                 withTimeout(20_000) {
-                    while (session.state.value.phase != WindowsSourceBrowserSession.Phase.Ready) delay(20)
+                    while (session.state.value.phase != DesktopSourceBrowserSession.Phase.Ready) delay(20)
                 }
                 assertEquals(0, api.sb_test_history_push_state())
                 withTimeout(5_000) { while ("fragment" !in site.seen) delay(20) }
@@ -96,7 +96,7 @@ class WindowsSourceBrowserHistoryNativeTest {
                 )
                 withTimeout(10_000) {
                     while (session.state.value.phase !=
-                        WindowsSourceBrowserSession.Phase.Closed
+                        DesktopSourceBrowserSession.Phase.Closed
                     ) {
                         delay(20)
                     }
@@ -154,7 +154,7 @@ class WindowsSourceBrowserHistoryNativeTest {
             val native = AtomicReference<WindowsSourceBrowserHost>()
             val lease = AtomicReference<AutoCloseable>()
             val returned = AtomicInteger()
-            val session = WindowsSourceBrowserSession.create(
+            val session = DesktopSourceBrowserSession.createWindowsFixture(
                 paths,
                 site.url.resolve("/first")!!,
                 resourceDirectory = resources,
@@ -180,7 +180,7 @@ class WindowsSourceBrowserHistoryNativeTest {
             }
             try {
                 withTimeout(20_000) {
-                    while (session.state.value.phase != WindowsSourceBrowserSession.Phase.Ready ||
+                    while (session.state.value.phase != DesktopSourceBrowserSession.Phase.Ready ||
                         site.seen.size < 1
                     ) {
                         delay(20)
@@ -218,7 +218,7 @@ class WindowsSourceBrowserHistoryNativeTest {
                 assertEquals(1, api.sb_test_history_alt_left(0))
                 withTimeout(20_000) {
                     while (session.state.value.phase !=
-                        WindowsSourceBrowserSession.Phase.Closed
+                        DesktopSourceBrowserSession.Phase.Closed
                     ) {
                         delay(20)
                     }

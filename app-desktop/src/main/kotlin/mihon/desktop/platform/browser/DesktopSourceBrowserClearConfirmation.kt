@@ -14,7 +14,7 @@ class DesktopSourceBrowserClearConfirmation internal constructor(
     internal val scope: CookieScope,
     internal val revision: Long,
     internal val epoch: String,
-    internal val phase: WindowsSourceBrowserSession.Phase,
+    internal val phase: DesktopSourceBrowserSession.Phase,
     internal val actionToken: Any? = null,
 ) {
     internal val consumed = AtomicBoolean()
