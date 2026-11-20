@@ -39,6 +39,7 @@ import mihon.desktop.domain.SaveSourceMangaForDetails
 import mihon.desktop.domain.SetExcludedScanlators
 import mihon.desktop.download.DesktopDownloadDirectoryController
 import mihon.desktop.download.DesktopDownloadPreferences
+import mihon.desktop.extension.CreativeComicBrowserStorage
 import mihon.desktop.extension.DefaultDesktopArtifactAuthenticator
 import mihon.desktop.extension.DesktopArtifactAuthenticator
 import mihon.desktop.extension.DesktopExtensionApi
@@ -750,8 +751,11 @@ private fun registerDesktopExtension(
         json = Injekt.get<Json>(),
         extensionRepoRepository = extensionRepoRepository,
     )
+    val profileInjekt = Injekt
     val extensionManager = DesktopExtensionManager(
-        loader = DesktopExtensionLoader(paths.extensionsDir, networkHelper.extensionNetworkContext),
+        loader = DesktopExtensionLoader(paths.extensionsDir, networkHelper.extensionNetworkContext) {
+            profileInjekt.get<mihon.domain.sync.security.SyncSecureStore>().read(CreativeComicBrowserStorage.RECORD_KEY)
+        },
         artifactProvider = extensionApi::downloadArtifact,
         artifactAuthenticator = artifactAuthenticator,
     )

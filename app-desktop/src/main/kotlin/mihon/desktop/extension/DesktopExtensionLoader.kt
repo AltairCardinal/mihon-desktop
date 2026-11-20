@@ -14,7 +14,9 @@ import java.io.File
 import java.lang.reflect.Modifier
 import java.net.URL
 import java.net.URLClassLoader
+import java.security.CodeSource
 import java.security.MessageDigest
+import java.security.cert.Certificate
 import java.util.ServiceLoader
 import java.util.jar.JarFile
 
@@ -34,6 +36,7 @@ fun DesktopExtensionLoader.readMetaVersionCode(jarFile: java.io.File): Long =
 open class DesktopExtensionLoader(
     val extensionsDirectory: File = File(System.getProperty("user.home"), ".mihon/extensions"),
     private val networkContext: DesktopExtensionNetworkContext = DesktopExtensionNetworkContext(),
+    private val creativeComicToken: suspend () -> String? = { null },
 ) {
     private val mutableDiagnostics = mutableListOf<ExtensionLoadDiagnostic>()
     val diagnostics: List<ExtensionLoadDiagnostic> get() = mutableDiagnostics.toList()
@@ -91,9 +94,21 @@ open class DesktopExtensionLoader(
                         digest.digest().joinToString("") { "%02x".format(it) }
                     } == metadata.artifactSha256
             }
+            val creativeComicClass = if (
+                authenticatedSigner == CreativeComicBrowserStorage.SIGNER &&
+                metadata?.pkgName == CreativeComicBrowserStorage.PACKAGE &&
+                metadata.versionCode == 106004L && metadata.versionName == "1.6.4" &&
+                metadata.strictProvider && metadata.extensionClass == CreativeComicBrowserStorage.PROVIDER_CLASS
+            ) {
+                CreativeComicJvmCompatibility.resolve(jarFile)
+            } else {
+                null
+            }
             classLoader = ExtensionClassLoader(
                 jarFile.toURI().toURL(),
                 this::class.java.classLoader,
+                creativeComicClass,
+                creativeComicClass?.let { CreativeComicBrowserStorage.Registration(creativeComicToken) },
             )
             networkContext.register(classLoader, jarFile.nameWithoutExtension)
 
@@ -387,9 +402,29 @@ internal fun closeFailedExtensionLoader(loader: AutoCloseable?, error: Throwable
  *   - Standard JVM libraries
  */
 internal class ExtensionClassLoader(
-    jarUrl: URL,
+    private val jarUrl: URL,
     parent: ClassLoader,
+    private val creativeComicClass: ByteArray? = null,
+    private val creativeComicStorage: CreativeComicBrowserStorage.Registration? = null,
 ) : URLClassLoader(arrayOf(jarUrl), parent) {
+
+    override fun findClass(name: String): Class<*> {
+        val adapted = creativeComicClass
+        if (adapted != null && name == CreativeComicJvmCompatibility.CLASS_NAME) {
+            return defineClass(name, adapted, 0, adapted.size, CodeSource(jarUrl, null as Array<Certificate>?))
+        }
+        return super.findClass(name)
+    }
+
+    internal suspend fun readCreativeComicToken(permit: Any): String? {
+        check(CreativeComicBrowserStorage.permitsRead(permit)) { "CCC source identity unavailable" }
+        return checkNotNull(creativeComicStorage) { "CCC source registration is unavailable" }.read()
+    }
+
+    override fun close() {
+        creativeComicStorage?.close()
+        super.close()
+    }
 
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
         synchronized(getClassLoadingLock(name)) {
