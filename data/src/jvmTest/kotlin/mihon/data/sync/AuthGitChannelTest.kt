@@ -6,6 +6,9 @@ import mihon.data.sync.crypto.SyncSpaceCrypto
 import mihon.data.sync.http.SyncHttpException
 import mihon.data.sync.http.SyncHttpFailureClass
 import mihon.data.sync.transport.AUTH_GIT_INDEX_PATH
+import mihon.data.sync.transport.AUTH_GIT_MAX_FILES
+import mihon.data.sync.transport.AUTH_GIT_MAX_ROUND_BYTES
+import mihon.data.sync.transport.AUTH_GIT_PREFIX
 import mihon.data.sync.transport.AuthGitChannel
 import mihon.data.sync.transport.AuthGitPublishRecord
 import mihon.data.sync.transport.AuthGitPublishStatus
@@ -46,6 +49,55 @@ import org.junit.jupiter.api.Test
 class AuthGitChannelTest {
     private val repo = SyncRepository("fixture-owner", "private-sync", "mihon-sync")
     private val aead = SyncAeadEngineFactory.create()
+
+    @Test
+    fun `merged auth file budget rejects publication before any remote write`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            fixture.replaceFiles(
+                repo.branch,
+                (1 until AUTH_GIT_MAX_FILES).associate { "${AUTH_GIT_PREFIX}unrecognized-$it" to byteArrayOf(1) },
+            )
+            val head = fixture.head(repo.branch)
+            val requestCount = fixture.server.requestCount
+            val item = authPublishRecord(material, "file-budget", "new", "actor", 1, "sid")
+
+            val result = AuthGitChannel(transport, aead).publish(repo, material, listOf(item))
+
+            assertEquals("remote auth file budget exceeded", result.error)
+            assertEquals(AuthGitPublishStatus.BUDGET_EXCEEDED, result.status)
+            assertEquals(head, fixture.head(repo.branch))
+            val requests = List(fixture.server.requestCount) { fixture.server.takeRequest() }.drop(requestCount)
+            assertTrue(requests.isNotEmpty())
+            assertTrue(requests.all { it.method == "GET" }, "Budget rejection must not write any remote Git object")
+        }
+    }
+
+    @Test
+    fun `index plus record byte budget rejects publication before any remote write`() = runBlocking {
+        val material = passwordMaterial()
+        SyncGitHttpFixture(empty = true, repositoryOverride = repo).use { fixture ->
+            val transport = createTransport(fixture, material)
+            transport.initialize(repo, material.descriptor.spaceId, material.descriptor.generation)
+            val items = (1..16).map {
+                authPublishRecord(material, "byte-budget-$it", "record-$it", "actor", 1, "x".repeat(48_000))
+            }
+            assertTrue(items.sumOf { it.wireEnvelope.size } <= AUTH_GIT_MAX_ROUND_BYTES)
+            val head = fixture.head(repo.branch)
+            val requestCount = fixture.server.requestCount
+
+            val result = AuthGitChannel(transport, aead).publish(repo, material, items)
+
+            assertEquals("auth publish byte budget exceeded", result.error)
+            assertEquals(AuthGitPublishStatus.BUDGET_EXCEEDED, result.status)
+            assertEquals(head, fixture.head(repo.branch))
+            val requests = List(fixture.server.requestCount) { fixture.server.takeRequest() }.drop(requestCount)
+            assertTrue(requests.isNotEmpty())
+            assertTrue(requests.all { it.method == "GET" }, "Budget rejection must not write any remote Git object")
+        }
+    }
 
     @Test
     fun `declared scope allowlist skips legacy blobs before download and decode`() = runBlocking {
@@ -293,13 +345,18 @@ class AuthGitChannelTest {
                 "bad-index",
             )
             val patchCount = fixture.refPatchBranches.size
+            val requestCount = fixture.server.requestCount
             val afterBad = channel.publish(
                 repo,
                 material,
                 listOf(authPublishRecord(material, "legacy-index", "third", "actor", 3, "third")),
             )
             assertEquals(AuthGitPublishStatus.FAILED, afterBad.status)
+            assertEquals(SyncPublishFailureClass.UNKNOWN, afterBad.failureClass)
             assertEquals(patchCount, fixture.refPatchBranches.size)
+            val requests = List(fixture.server.requestCount) { fixture.server.takeRequest() }.drop(requestCount)
+            assertTrue(requests.isNotEmpty())
+            assertTrue(requests.all { it.method == "GET" }, "A corrupt index must not write any remote Git object")
             assertTrue(
                 transport.readSnapshot(repo, material.descriptor.spaceId, material.descriptor.generation).isSuccess,
             )

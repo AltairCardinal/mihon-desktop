@@ -281,14 +281,14 @@ class AuthGitChannel(
                 }.toSet()
                 val existingPaths = current.tree.entries.map { it.path }.toSet() - deletedPaths
                 val newPaths = (targetByPath.keys + AUTH_GIT_INDEX_PATH) - existingPaths
-                require(
-                    existingPaths.count { it.startsWith(AUTH_GIT_PREFIX) } + newPaths.size <= AUTH_GIT_MAX_FILES &&
-                        existingPaths.size + newPaths.size <= AUTH_GIT_MAX_TOTAL_TREE_FILES,
+                if (
+                    existingPaths.count { it.startsWith(AUTH_GIT_PREFIX) } + newPaths.size > AUTH_GIT_MAX_FILES ||
+                    existingPaths.size + newPaths.size > AUTH_GIT_MAX_TOTAL_TREE_FILES
                 ) {
-                    "remote auth file budget exceeded"
+                    throw AuthGitBudgetExceeded("remote auth file budget exceeded")
                 }
-                require(encryptedIndexBytes.size + records.sumOf { it.wireEnvelope.size } <= AUTH_GIT_MAX_ROUND_BYTES) {
-                    "auth publish byte budget exceeded"
+                if (encryptedIndexBytes.size + records.sumOf { it.wireEnvelope.size } > AUTH_GIT_MAX_ROUND_BYTES) {
+                    throw AuthGitBudgetExceeded("auth publish byte budget exceeded")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
