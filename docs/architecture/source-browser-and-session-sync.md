@@ -274,6 +274,10 @@ Windows浏览器桥的DLL、构建来源JSON和WebView2许可证必须进入实�
 
 WKWebView + WKWebsiteDataStore/WKHTTPCookieStore，AppKit 主线程操作，复用统一 Cookie DTO 与窗口/返回契约。先实测当前最低系统与各架构，再固定依赖和分发清单。网络代理配置的 API 存在性、作用域、系统支持逐项检测；不因系统有 WebKit 就声称插件代理/DoH 已覆盖。
 
+- 在已有验收机的 macOS 14.8.4 上，优先验证 `WKWebsiteDataStore` 的 UUID 持久存储与 `proxyConfigurations`。这两项公开 API 均从 macOS 14.0 可用。代理配置作用于共享该存储的所有网页视图，创建 `WKWebView` 和首次导航前须固定路由。验证时用两个独立存储对照直连与 HTTP CONNECT，检查主文档、子资源、XHR 和跨源重定向的实际出口，关闭全部相关网页视图后再删除测试存储。系统代理、SOCKS 与 DoH 的等价性需要单独证明。[WebKit 数据存储接口](https://raw.githubusercontent.com/WebKit/WebKit/main/Source/WebKit/UIProcess/API/Cocoa/WKWebsiteDataStore.h) · [Apple WebKit 代理示例](https://developer.apple.com/videos/play/wwdc2023/10002/?time=367)
+- macOS 14 的 Cookie 往返采用 `getAllCookies`、`setCookie`、`deleteCookie` 与变更观察。写删回调没有错误参数，回调后须重新读取存储并核对 WKWebView 和受管 HTTP 实际发送的 Cookie。夹具覆盖同名 Cookie 的 host-only、域及路径范围，验证 HttpOnly、Secure、SameSite 及分区状态。无法证明保真的会话材料沿用 `NeedsAdapter`，关闭时注销观察者。[WebKit Cookie 存储接口](https://raw.githubusercontent.com/WebKit/WebKit/main/Source/WebKit/UIProcess/API/Cocoa/WKHTTPCookieStore.h)
+- `setURLSchemeHandler` 注册内建 `https` scheme 会抛出异常，不能用它接管普通 HTTPS 的请求头。需要继承图源头的候选须实测主文档、子资源、XHR 和重定向，证明敏感头只发送给授权 origin。缺少等价能力时沿用明确不可用的反馈。[Apple URL scheme 注册接口](https://developer.apple.com/documentation/webkit/wkwebviewconfiguration/seturlschemehandler%28_%3Aforurlscheme%3A%29?language=objc)
+
 Mac 缺少当前任务机器或 binding 验证时状态为 NOT_RUN，不能通过 Windows 的结果勾选。外部浏览器 fallback 可用不等于 Mac 内置浏览器已完成。直接 JCEF 是实验失败后的重规划备选，不能自动引入大运行库和扩大成本。
 
 ### 6.3 UA、headers 与代理
