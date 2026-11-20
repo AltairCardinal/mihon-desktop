@@ -286,13 +286,17 @@ macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
 
 同一 HTTPS 夹具通过 `WKNavigationDelegate` 取得主文档的 `HTTPURLResponse`。登录页和分区测试页的服务端响应设置了 Cookie，delegate 读取的 `Set-Cookie` 均为空。XHR 新写的 HttpOnly Cookie 也成功进入存储，但没有触发导航响应回调。该回调不能作为原始 Cookie 属性的证明来源。
 
-上述探针范围为独立 WebKit 与本机 HTTPS 夹具。Mihon 原生宿主、受管 HTTP 桥接、打包和同仓交换仍待验收。外部浏览器路径独立可用。JCEF 仍是实验失败后的重规划备选。
+上述探针范围为独立 WebKit 与本机 HTTPS 夹具。外部浏览器路径独立可用。JCEF 仍是实验失败后的重规划备选。
 
 嵌入视图探针在同一台 Mac 上从 LaunchServices 启动 JDK 21。通过 JAWT 的 `JAWT_SurfaceLayers.windowLayer` 找到 `contentView.layer` 与它一致的 AppKit 窗口，再在 AppKit 主线程装入和移除 WKWebView。真实返回值确认视图属于该窗口和内容容器。窗口层是 `MTLLayer`，其 delegate 为空。实现时按当前窗口层的唯一匹配定位，在进入主线程前释放 JAWT surface lock，找不到匹配时返回明确的打开失败。探针使用不可见的 Swing 窗口，仍须在 Mihon Compose 宿主验证几何、焦点、隐私遮挡及关停顺序。
 
 桌面图源控制器透过当前原生宿主的 Cookie 接口获取投影端口、完整返回快照和请求策略失败状态。原生 adapter 负责读回、保真及执行时 lease，投影、归还冲突合并、清除和有效请求恢复继续使用共享控制器。
 
 `DesktopSourceBrowserSession` 负责窗口生命周期、回退与归还状态、关闭重试及焦点准入。它通过平台工厂在 Compose 的 Canvas 就绪后取得宿主。Windows adapter 负责将 AWT peer 转为 HWND，并保留 WebView2 的原生焦点令牌和关闭失败后的资源所有权。WKWebView adapter 可以绑定同一个 Canvas，再在 AppKit 主线程依据窗口层和组件几何定位原生视图。
+
+macOS 14 及以上的首次接线在同一 Canvas 中创建 AppKit 主线程宿主。每次打开使用独立非持久 `WKWebsiteDataStore`。当前网络入口只接受显式 HTTP CONNECT 和等价 UA，关闭代理直连回退，其余请求头、Direct、System、SOCKS、DoH 走不可用反馈。Cookie 投影按域和路径进行，逐条在原生写入前复验 lease，并以读回结果确认。当前网页归还接受可确认的非 Secure Strict/Lax Cookie，以及与已知未分区种子完全相同的 Secure Cookie。新增或变更的 Secure Cookie、无法区分的 SameSite 和分区状态保留为未确认。
+
+Mac 图形会话的 `MacSourceBrowserNativeTest` 已使用回环 HTTPS 测试源执行真实 WKWebView、Compose 宿主和受管 HTTP。测试源通过 CONNECT 访问，网页登录通过后受管 HTTP 仍为 401，归还关闭后同一请求为 200。夹具仅在测试动态库中锚定本次生成的 CA，应用资源中的动态库沿用系统 TLS。Mac 前台输入、原生回退与取消、清除重开、打包启动和同仓交换继续单独验收。
 
 ### 6.3 UA、headers 与代理
 

@@ -1,5 +1,6 @@
 package mihon.desktop.platform.browser
 
+import com.sun.jna.Platform
 import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookieApplyStatus
 import eu.kanade.tachiyomi.network.CookieProjectionResult
@@ -310,8 +311,13 @@ class DesktopSourceBrowserController(
             return failure(DesktopSourceBrowserFailure.InvalidSource)
         }
         lateinit var owned: Active
+        val hostFactory = if (Platform.isMac()) {
+            MacSourceBrowserPlatformHost.factory(paths.configDir, networkContext)
+        } else {
+            WindowsSourceBrowserPlatformHost.factory(paths, null, networkContext)
+        }
         val session = DesktopSourceBrowserSession.createForPlatform(
-            WindowsSourceBrowserPlatformHost.factory(paths, null, networkContext),
+            hostFactory,
             url,
             networkContext = networkContext,
             prepareNavigation = { native -> prepare(owned, native) },

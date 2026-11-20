@@ -145,6 +145,7 @@ class DesktopSourceBrowserSession private constructor(
                         while (true) {
                             val native = current.state()
                             if (native.policyFailed) throw NetworkPolicyFailure()
+                            check(!native.navigationFailed) { "Native browser navigation failed" }
                             if (native.navigations != 0) break
                             delay(25)
                         }
@@ -240,6 +241,7 @@ class DesktopSourceBrowserSession private constructor(
                             while (true) {
                                 val native = current.state()
                                 if (native.policyFailed) throw NetworkPolicyFailure()
+                                check(!native.navigationFailed) { "Native browser history navigation failed" }
                                 if (native.historyChangedSerial > step.historySerial ||
                                     native.navigations > step.navigations
                                 ) {

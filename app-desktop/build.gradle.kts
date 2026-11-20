@@ -299,6 +299,7 @@ tasks.withType<Test> {
 }
 
 val windowsReaderMinizHost = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+val macSourceBrowserHost = System.getProperty("os.name").startsWith("Mac", ignoreCase = true)
 val sourceBrowserAppResources = layout.buildDirectory.dir("generated/source-browser")
 val sourceBrowserTestFixtures = layout.buildDirectory.dir("windows-source-browser/test-fixtures")
 val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser") {
@@ -342,6 +343,45 @@ val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser"
     )
 }
 val readerMinizAppResources = layout.buildDirectory.dir("generated/reader-miniz-appResources")
+val macAppResources = layout.buildDirectory.dir("generated/macos-appResources")
+val macSourceBrowserTestResources = layout.buildDirectory.dir("generated/macos-source-browser-test")
+fun registerMacSourceBrowser(name: String, output: Provider<RegularFile>, fixtureFlags: List<String>) =
+    tasks.register<Exec>(name) {
+        onlyIf { macSourceBrowserHost }
+        val source = layout.projectDirectory.file("native/macos-source-browser/source_browser.m")
+        val jdkIncludes = project.file(System.getProperty("java.home")).resolve("include")
+        inputs.file(source)
+        inputs.files(jdkIncludes.resolve("jawt.h"), jdkIncludes.resolve("darwin/jawt_md.h"))
+        inputs.property("fixtureFlags", fixtureFlags)
+        outputs.file(output)
+        doFirst { output.get().asFile.parentFile.mkdirs() }
+        val baseFlags = listOf(
+            "xcrun", "clang", "-dynamiclib", "-fobjc-arc", "-fvisibility=hidden", "-mmacosx-version-min=14.0",
+            "-I${jdkIncludes.absolutePath}", "-I${jdkIncludes.resolve("darwin").absolutePath}",
+            "-framework", "AppKit", "-framework", "WebKit", "-framework", "QuartzCore",
+            "-framework", "Network", "-Wall", "-Werror",
+            "-Wl,-install_name,@rpath/libmihon-source-browser.dylib",
+            "-o", output.get().asFile, source.asFile,
+        )
+        commandLine(baseFlags + fixtureFlags)
+    }
+val buildMacSourceBrowser = registerMacSourceBrowser(
+    "buildMacSourceBrowser",
+    sourceBrowserAppResources.map { it.file("macos/libmihon-source-browser.dylib") },
+    emptyList(),
+)
+val buildMacSourceBrowserTest = registerMacSourceBrowser(
+    "buildMacSourceBrowserTest",
+    macSourceBrowserTestResources.map { it.file("libmihon-source-browser.dylib") },
+    listOf("-DMIHON_BROWSER_TEST_TLS", "-framework", "Security"),
+)
+val prepareMacAppResources = tasks.register<Copy>("prepareMacAppResources") {
+    onlyIf { macSourceBrowserHost }
+    dependsOn(buildMacSourceBrowser)
+    from(layout.projectDirectory.dir("src/main/appResources"))
+    from(sourceBrowserAppResources) { include("macos/**") }
+    into(macAppResources)
+}
 val buildWindowsReaderMiniz = tasks.register<Exec>("buildWindowsReaderMiniz") {
     group = "build"
     description = "Builds the pinned Windows x64 reader JNI library from vendored sources."
@@ -368,6 +408,7 @@ val prepareReaderMinizAppResources = tasks.register<Copy>("prepareReaderMinizApp
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     if (windowsReaderMinizHost) dependsOn(prepareReaderMinizAppResources)
+    if (macSourceBrowserHost) dependsOn(prepareMacAppResources)
 }
 
 val jvmTestTask = tasks.named<Test>("jvmTest")
@@ -434,6 +475,10 @@ tasks.register<Test>("nativeWindowTest") {
     group = "verification"
     description = "Runs explicitly selected native window integration tests on a graphical desktop."
     dependsOn(tasks.named("jvmTestClasses"))
+    if (macSourceBrowserHost && providers.gradleProperty("includeSourceBrowserNative").orNull == "true") {
+        dependsOn(buildMacSourceBrowserTest)
+        systemProperty("compose.application.resources.dir", macSourceBrowserTestResources.get().asFile.absolutePath)
+    }
     if (windowsReaderMinizHost && providers.gradleProperty("includeSourceBrowserNative").orNull == "true") {
         dependsOn(buildWindowsSourceBrowser, prepareReaderMinizAppResources)
         systemProperty(
@@ -678,10 +723,10 @@ compose.desktop {
             packageName = "Mihon Desktop"
             packageVersion = desktopNativePackageVersion
             appResourcesRootDir.set(
-                if (windowsReaderMinizHost) {
-                    readerMinizAppResources.get()
-                } else {
-                    project.layout.projectDirectory.dir("src/main/appResources")
+                when {
+                    windowsReaderMinizHost -> readerMinizAppResources.get()
+                    macSourceBrowserHost -> macAppResources.get()
+                    else -> project.layout.projectDirectory.dir("src/main/appResources")
                 },
             )
 

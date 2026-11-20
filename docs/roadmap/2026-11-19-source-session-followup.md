@@ -142,6 +142,8 @@ M 前置实测（2026-11-20）：已有 Mac 恢复连接，运行 macOS 14.8.4 x
 
 M 产品红测（2026-11-20）：`mac-source-browser-login-aqua-red` 通过 LaunchServices 进入同一 Mac 的图形会话，执行一项 `MacSourceBrowserNativeTest`。本机受保护请求的初始响应为 401，调用生产浏览器控制器时返回 `Source browser unavailable`，尚未导航到登录页。此前 SSH 直接启动的 25 秒超时对应 AWT 无法访问 WindowServer，单独保留该环境失败。[窗口测试启动经验](../automation/MACOS_ACCEPTANCE.md#ssh-下的-jvm-窗口定向测试)
 
+M 首条产品绿测（2026-11-20）：`mac-source-browser-native-aqua-local` 在同一 Mac 的图形会话通过一项 `MacSourceBrowserNativeTest`。WKWebView 通过回环 CONNECT 登录并发出带 HttpOnly Cookie 的校验请求，受管 HTTP 在打开前和网页登录后均为 401，归还后为 200，窗口会话已关闭。测试限定 Strict 的非 Secure Cookie，并使用独立测试动态库及 `.local` 夹具 CA。仍须验收其他受支持 Cookie、应用包启动、真实窗口操作、清除与重开、失效请求不重试和同仓交换。
+
 S1/S3 前置证据（2026-11-19）：旧计划以站点名称列样本。已核验历史发布 `b035310-3` 的 Komiic 1.6.11，包名 `eu.kanade.tachiyomi.extension.zh.komiic`，版本码 106011，APK SHA-256 `25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e`，签名 SHA-256 `9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2`。同发布的 CCC 1.6.4 声明 SHA-256 为 `ff642ad6632d19bf33859d46ff55a9c3169110c9f93c986af18134153e4eec40`，下载页和资产 API 均返回 404，实物及签名仍待核验。[历史发布](https://github.com/keiyoushi/extensions/releases/tag/b035310-3)
 
 - Komiic 插件在图片请求前检查 `komiic-access-token` 的到期时间，并可能调用 `/auth/refresh`。匿名 `accountQuery` 在 `/api/query` 返回 HTTP 200、`account=null` 和一条 GraphQL 错误。验收应检查账号 ID 并走真实图片请求。Cookie 完整组、属性、轮换及跨设备行为待核验。[固定源码](https://raw.githubusercontent.com/keiyoushi/extensions-source/b0353107338f4d7eb110a70f0c5ff83f83f75fba/src/zh/komiic/src/eu/kanade/tachiyomi/extension/zh/komiic/Komiic.kt) [公开网页脚本](https://komiic.com/assets/index-Qe6s1nt9.js)
@@ -239,6 +241,6 @@ WebView2 Evergreen 独立于应用包，测量时的 157.0.4341.60 安装版本�
 |---|---|---|
 | Windows x64 | WebView2 本地登录归还、受管 HTTP、同仓双向交换、冲突与撤销 | 本地站点及固定签名再漫画 JAR。真实站点账号、人工验证码、实体 IME 待验。 |
 | Android API 36 | 签名 APK 同仓双向交换、WebView 归还、热接收、断网重连后的自动发布、冲突与撤销、关闭后隔离 | 本地站点及固定签名再漫画 APK。真实站点账号和实体设备路径待验。 |
-| macOS 14.8.4 x86_64 | 实机独立 WKWebView 探针覆盖 Cookie、直连／HTTP CONNECT 与隔离存储关闭清理 | Mihon 登录入口、受管 HTTP 桥接、打包和同仓交换待验。 |
+| macOS 14.8.4 x86_64 | 回环 HTTPS 测试覆盖 WKWebView 登录、通过 CONNECT 返回、受管 HTTP 从 401 到 200 和宿主关闭 | 当前入口只接受显式 HTTP CONNECT。真实站点、前台输入、打包和同仓交换待验。 |
 
 原 **42–66 小时**总估计以旧热 profile 候选通过 H0 为前提。H1 的替代退役方案已更新专项预算，原有其他分项估计仍按各自条件使用。设备/站点不可用的等待另记。优先验收点为 B3、H2、各代表源、Mac 及 F，进度以实际完成的验收项记录。

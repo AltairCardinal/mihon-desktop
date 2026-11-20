@@ -1,5 +1,6 @@
 package mihon.desktop.network
 
+import com.sun.jna.Platform
 import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookieProjectionPort
 import eu.kanade.tachiyomi.network.CookieProjectionResult
@@ -56,7 +57,11 @@ class DesktopSourceSessionApplierWiringTest {
             val applier = Injekt.get<DesktopSourceSessionApplier>()
             val calls = AtomicInteger()
             fun port(profile: File) = object : DesktopCookieProjectionPort {
-                override val id = windowsCookieProjectionId(profile.resolve("source-browser/webview2"))
+                override val id = if (Platform.isMac()) {
+                    webkitCookieProjectionId(profile)
+                } else {
+                    windowsCookieProjectionId(profile.resolve("source-browser/webview2"))
+                }
                 override suspend fun replaceScope(operationId: String, target: CookieSnapshot): CookieProjectionResult {
                     calls.incrementAndGet()
                     return CookieProjectionResult.Applied

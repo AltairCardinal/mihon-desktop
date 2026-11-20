@@ -1,5 +1,6 @@
 package mihon.desktop.network
 
+import com.sun.jna.Platform
 import eu.kanade.tachiyomi.network.CookieApplyDomain
 import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookieApplyTransaction
@@ -19,7 +20,11 @@ class DesktopSourceSessionApplier(
     private val cookieJar: DesktopCookieJar,
     configDirectory: File,
 ) : AutoCloseable {
-    private val expectedProjectionId = windowsCookieProjectionId(File(configDirectory, "source-browser/webview2"))
+    private val expectedProjectionId = if (Platform.isMac()) {
+        webkitCookieProjectionId(configDirectory)
+    } else {
+        windowsCookieProjectionId(File(configDirectory, "source-browser/webview2"))
+    }
     private val projection = AtomicReference<CookieProjectionPort?>()
     private val bindingLock = Any()
 
@@ -79,6 +84,13 @@ class DesktopSourceSessionApplier(
     }
 }
 
-internal fun windowsCookieProjectionId(profileDirectory: File): String = "webview2:" + HexFormat.of().formatHex(
-    MessageDigest.getInstance("SHA-256").digest(profileDirectory.canonicalPath.toByteArray(Charsets.UTF_8)),
+internal fun windowsCookieProjectionId(profileDirectory: File): String =
+    "webview2:" + projectionPathHash(profileDirectory)
+
+internal fun webkitCookieProjectionId(configDirectory: File): String = "webkit:" + projectionPathHash(
+    File(configDirectory, "source-browser/webkit"),
+)
+
+private fun projectionPathHash(directory: File): String = HexFormat.of().formatHex(
+    MessageDigest.getInstance("SHA-256").digest(directory.canonicalPath.toByteArray(Charsets.UTF_8)),
 )
