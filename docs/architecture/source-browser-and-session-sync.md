@@ -223,6 +223,8 @@ Android 固定 APK 自行从默认 profile 缓存令牌及其派生材料。已�
 
 独立 Android profile 的创建与回收需要持久所有权。目前项目使用 AndroidX WebKit 1.12.1。绑定命名 profile 必须先于首次读取配置或网页操作，失败时终止候选。已加载的 profile 即使关闭视图也可能无法在本进程删除，回收须在冷启动且尚未装入该 profile 时执行。候选创建前记录精确标识。取消仅释放有归属的网页并安排回收，这一操作的作用域限于候选 profile。回收失败的候选保持不可访问，待下次进程重试。[AndroidX ProfileStore](https://developer.android.com/reference/androidx/webkit/ProfileStore) · [AndroidX WebViewCompat](https://developer.android.com/reference/androidx/webkit/WebViewCompat)
 
+候选回收须先在原生名单中找到所登记的名称，再执行删除并检查该名称已经消失。名单缺失时保留登记，等可证实的回收路径。WebView 133 从偏好文件 `pref_store` 中的计数器分配编号目录，创建例程仅保证相应目录存在。凭据进入候选前，需要证明该 profile 与上一次进程可能遗留的编号目录隔离。按现有 WebView API，实际删除与应用记录结算之间的中断也需要单独复验。[WebView 133 偏好存储](https://raw.githubusercontent.com/chromium/chromium/133.0.6943.137/android_webview/browser/aw_feature_list_creator.cc) · [目录分配](https://raw.githubusercontent.com/chromium/chromium/133.0.6943.137/android_webview/browser/aw_browser_context_store.cc) · [目录创建](https://raw.githubusercontent.com/chromium/chromium/133.0.6943.137/android_webview/browser/aw_browser_context.cc)
+
 账户检查前不写入安全存储。检查返回后及事务实际暂存前，用原宿主、frame、文档代次复验键值。复验不能证明同一文档内键值曾改变后又恢复。当前准入只接受初始网页、本机和提交前再次采集的 Cookie 整组均与打开时一致的情况。站点材料组的必要 Cookie 和刷新机制验证后再扩展。待应用恢复只认本次操作，旧组补偿不会触发登录成功。CCC 的跨设备导入仍需完整材料契约。
 
 CCC 固定网页脚本使用 `refreshToken` 刷新 `accessToken`。站点退出同时清理 `accessToken`、`refreshToken`、`userId` 和 `isTaskSign`。实现本机清除时须删去这四个声明键，保留同源邻键及其它来源。脚本证据可以界定这四个本机键，真实登录的响应 Cookie 和服务端撤销范围需另取证。 [CCC 固定网页脚本](https://www.creative-comic.tw/js/app.3733dbea.js)
@@ -332,7 +334,7 @@ macOS 14.8.4 x86_64 的本机 HTTPS 探针给出了三个实现约束：
 
 同一 HTTPS 夹具通过 `WKNavigationDelegate` 取得主文档的 `HTTPURLResponse`。登录页和分区测试页的服务端响应设置了 Cookie，delegate 读取的 `Set-Cookie` 均为空。XHR 新写的 HttpOnly Cookie 也成功进入存储，但没有触发导航响应回调。该回调不能作为原始 Cookie 属性的证明来源。
 
-上述探针范围为独立 WebKit 与本机 HTTPS 夹具。外部浏览器路径独立可用。JCEF 仍是实验失败后的重规划备选。
+上述探针范围为独立 WebKit 与本机 HTTPS 夹具。外部浏览器路径独立可用。JCEF 是严格代理的备选。macOS 14.8.4 Intel 的独立 JCEF 152 探针将五个 HTTP/HTTPS 首航目标交给拒绝代理，源站零 TCP。每次内核终止均在 AppKit 崩溃。引入该内核前须核实正常关闭，并验证跨 origin 重定向、子资源、Cookie 归还、按会话隔离的请求上下文及应用体积。[Mac 实测记录](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)
 
 嵌入视图探针在同一台 Mac 上从 LaunchServices 启动 JDK 21。通过 JAWT 的 `JAWT_SurfaceLayers.windowLayer` 找到 `contentView.layer` 与它一致的 AppKit 窗口，再在 AppKit 主线程装入和移除 WKWebView。真实返回值确认视图属于该窗口和内容容器。窗口层是 `MTLLayer`，其 delegate 为空。实现时按当前窗口层的唯一匹配定位，在进入主线程前释放 JAWT surface lock，找不到匹配时返回明确的打开失败。探针使用不可见的 Swing 窗口，仍须在 Mihon Compose 宿主验证几何、焦点、隐私遮挡及关停顺序。
 

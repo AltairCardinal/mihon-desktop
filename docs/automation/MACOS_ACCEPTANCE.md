@@ -89,6 +89,8 @@ flowchart TD
 
 对照其他浏览器引擎时，使用独立配置和仅拒绝的本地代理，并按夹具精确目标计数。Chrome headless 等待 DOM 输出在这台 Mac 上超时，改用 LaunchServices 后台包装器，核对 DevTools 端口文件已创建、在固定窗口采集两侧 TCP，以及所启动进程已退出。Chrome 150 首航应用 `--proxy-bypass-list=<-loopback>` 后，五个夹具目标到达代理、源站零 TCP。结果只用于筛选引擎，嵌入宿主和产品包仍需运行相应接线测试。[Chromium 回环代理规则](https://chromium.googlesource.com/chromium/src/+/main/net/docs/proxy.md#implicit-bypass-rules)
 
+独立 JCEF 探针把浏览器关闭回调、内核终止及进程退出分别记录。2026-11-20 在 macOS 14.8.4 Intel、Homebrew JDK 21.0.10 上，JCEF 152 收到 `onBeforeClose` 后仍在 `CefApp.N_Shutdown` 调用的 AppKit 路径崩溃。首航出口符合断言，正常关停失败。复验时保留两层结果，并按精确路径和测试端口检查辅助进程与监听器是否残留。[实测与边界](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)
+
 该场景现用回环 CONNECT 和独立生成的 `.local` 测试 CA。对照中，同一 JVM 与原生桥接能够完成公开 CA 的 HTTPS 导航，但 `.test` 测试域通过逐次证书校验后仍被系统层拒绝，网络进程返回 `NSURLErrorDomain -1200`。`.local` 对照完成了登录和 Cookie 校验请求。测试动态库只信任固定夹具域的临时 CA，代理只转接本轮回环端口。应用资源构建不包含测试信任入口，验收过程无需写入钥匙串或修改 ATS 配置。[Apple ATS 与本机域名说明](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CocoaKeys.html)
 
 验收基础设施发生变化时，可复制已核对的既有正式包并使用全新 profile 验证启动/原生/关停链；报告必须写清使用的旧候选版本，不冒充本轮产品构建。构建空间预算只适用于实际构建，不是执行已有候选的硬门槛。不要因既有包可验证流程而跳过功能任务要求的当前候选构建。
@@ -309,6 +311,8 @@ HTTP 202 只表示接受关停请求。外部等待达到期限后，先检查�
 | 2026-11-20；同一 Mac；`0.11.24.10.5f070be` 隔离探针副本 | 三次经 LaunchServices 运行，代理拒绝时回环 IP 的 HTTP 和 HTTPS 分别直达源站，独立夹具域名的 HTTPS 走 CONNECT 且源站零连接。 | HTTPS 回环监听器只看到 TLS 起始，未建立受信会话。三次宿主均关闭。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
 | 2026-11-20；macOS 14.8.4 x86_64；独立 WebKit 探针 | 内容规则与导航取消挡住部分页面请求，但回环 HTTPS 首航及页面预连接仍有 TLS 到达监听器。补测按连接、TLS 和 HTTP 分开计数。 | 独立回环夹具使用默认原生路由，验证页面层限制的边界。所有实例退出。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
 | 2026-11-20，macOS 14.8.4 x86_64，独立 WebKit 探针 | 显式匹配回环 IP 与 `localhost` 后，代理拒绝时两者的 HTTPS 首航仍向源站发出 TLS 起始。夹具域名的 HTTPS 仅到达代理。 | 8 组仅验证首航，未建立受信 TLS。所有探针退出。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
+
+| 2026-11-20，macOS 14.8.4 Intel，Homebrew JDK 21.0.10，独立 JCEF 152 宿主 | 两轮严格配置覆盖五个首航目标，拒绝代理均收到精确目标，源站零 TCP。补齐依赖并先等浏览器关闭回调，内核关停仍在 AppKit 崩溃。精确探针进程及端口已退出。 | 只覆盖独立宿主的首航与关闭。产品包、每会话隔离、正常关停、HTTP 资源及 Cookie 路径仍待验。见[路线图](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)。 |
 
 上述同步专项详细记录见[同步密码安全 roadmap](../roadmap/2026-09-28-sync-password-safety-roadmap.md)。历史临时目录、PID、动态端口和候选不是后续任务的默认配置。
 
