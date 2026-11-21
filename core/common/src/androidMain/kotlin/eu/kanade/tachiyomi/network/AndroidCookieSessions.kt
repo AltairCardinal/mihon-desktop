@@ -338,8 +338,9 @@ object AndroidCookieSessions {
         cookies: List<SessionCookie>,
         deletes: Set<CookieKey> = emptySet(),
         expected: List<SessionCookie> = emptyList(),
+        exactSiteDomain: Boolean = false,
     ): AndroidCookieImportResult =
-        engine?.apply(scope, cookies, deletes, expected) ?: AndroidCookieImportResult.NeedsAdapter
+        engine?.apply(scope, cookies, deletes, expected, exactSiteDomain) ?: AndroidCookieImportResult.NeedsAdapter
 
     suspend fun recover(): AndroidCookieImportResult = engine?.recover() ?: AndroidCookieImportResult.RepairRequired
 

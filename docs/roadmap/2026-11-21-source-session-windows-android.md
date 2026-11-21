@@ -53,3 +53,5 @@ Komiic 线上 HTTPS 探针中，匿名 `accountQuery` 返回 HTTP 200 且无账�
 Windows 的固定 Komiic APK 线上基线发现真实目录排序抛出 `ClassCastException`。`komiic-directory-red` 用该签名 APK 和两章回环夹具复现，原 DEX 创建的比较器对象在 APK 转换后退化为普通 `Object`。修复只对原 APK 摘要完全匹配的转换恢复原本的比较器分配。旧转换经 `komiic-reconversion-red` 复现缺少重转换提示，现通过现有入口提示该固定版本重新转换。最终 `komiic-directory-final` 通过两项 Komiic 用例、44 项转换及元数据定向回归和格式检查。线上用例从真实登录和账号查询继续，经原插件读取目录、页列表和图片字节。此项证实 Windows 读图，跨端同步与冷启动后的读图证据仍待补。
 
 CCC 在注册后同一隔离浏览器的独立标签页仍显示已登录。精确网站来源存在 JWT 访问令牌、不透明刷新令牌和账号 ID，本轮未观察到 `isTaskSign`。首页与登录页 URL 观察到六项网页统计 Cookie。`/member` 使用应用同款 `device: web_desktop` 请求头复验时，匿名返回 401，仅加访问令牌并禁用 Cookie 后返回 200，账号 ID 一致。该对照只支持账号证明的最小材料，令牌刷新、保护目录和图片是否依赖伴随材料，以及 Windows／Android 原生归还和跨端接收仍待验。
+
+Komiic 精确域 Cookie 本地接线已验证。Windows 在生产签名安装和平台适配器上复现旧 host-only 声明拒绝站点域 Cookie，随后验证精确采集、替换、清除及同名异路径保留。Android API 36 用原生 Cookie 属性读回验证冷写入，后续独立进程验证冷删除，并回归原签名插件的读图与刷新。第二阶段首次在测试执行前遇到既有通知初始化崩溃，重启同一隔离配置、重装同一测试 APK 后两项通过。证据见 `.gradle-coordinator/komiic-exact-domain-red3.log`、`.gradle-coordinator/komiic-domain-android-green-apks.log`、`.gradle-coordinator/komiic-domain-android-green-native-apks-art/` 及同名 `-resume-install-test-art/`。当前仍需两端经同一同步空间交换真实站点会话。

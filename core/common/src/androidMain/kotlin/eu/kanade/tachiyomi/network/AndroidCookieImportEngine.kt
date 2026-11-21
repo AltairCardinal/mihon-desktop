@@ -346,6 +346,7 @@ internal class AndroidCookieImportEngine(
         cookies: List<SessionCookie>,
         deletes: Set<CookieKey>,
         expected: List<SessionCookie>,
+        exactSiteDomain: Boolean,
     ): AndroidCookieImportResult =
         owned { caller ->
             caller.ensureActive()
@@ -357,8 +358,8 @@ internal class AndroidCookieImportEngine(
                 }.getOrNull()
                 if (validation == CookieRejection.BudgetExceeded) return@owned AndroidCookieImportResult.BudgetExceeded
             }
-            if (!supported(scope, keys, cookies) ||
-                !supported(scope, keys, expected)
+            if (!supported(scope, keys, cookies, exactSiteDomain = exactSiteDomain) ||
+                !supported(scope, keys, expected, exactSiteDomain = exactSiteDomain)
             ) {
                 return@owned AndroidCookieImportResult.NeedsAdapter
             }
@@ -372,9 +373,15 @@ internal class AndroidCookieImportEngine(
                 } catch (_: java.io.IOException) {
                     return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 }
+                // Named profiles and retirement were only verified for host-only keys.
+                if (exactSiteDomain && backend != null) {
+                    return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                }
                 val native = backend?.manager
                 val old = read(keys, native) ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
-                if (!supported(scope, keys, old)) return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                if (!supported(scope, keys, old, exactSiteDomain = exactSiteDomain)) {
+                    return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                }
                 if (old.associateBy { it.key } !=
                     expected.associateBy { it.key }
                 ) {
@@ -390,7 +397,11 @@ internal class AndroidCookieImportEngine(
                     keys,
                     old,
                     next,
-                    version = if (backend == null) 1 else 2,
+                    version = when {
+                        exactSiteDomain -> 3
+                        backend != null -> 2
+                        else -> 1
+                    },
                     namedRoute = backend?.route,
                 )
                 val raw = Json.encodeToString(record)
@@ -401,12 +412,14 @@ internal class AndroidCookieImportEngine(
                 }
                 pending = raw
                 if (!journal.compareAndSet(null, raw)) return@owned gate.repair()
-                if (write(record.keys, next, native) &&
+                if (write(record.keys, next, native, exactSiteDomain = exactSiteDomain) &&
                     journal.compareAndSet(raw, null)
                 ) {
                     gate.finish(AndroidCookieImportResult.Applied)
                 } else {
-                    if (gate.nativeSettled() && write(record.keys, old, native) && journal.compareAndSet(raw, null)) {
+                    if (gate.nativeSettled() && write(record.keys, old, native, exactSiteDomain = exactSiteDomain) &&
+                        journal.compareAndSet(raw, null)
+                    ) {
                         gate.finish(AndroidCookieImportResult.NativeFailure)
                     } else {
                         gate.repair()
@@ -443,15 +456,16 @@ internal class AndroidCookieImportEngine(
             val raw = journal.read() ?: return@owned gate.repair()
             if (raw.toByteArray().size > MAX_PENDING_BYTES) return@owned gate.repair()
             val record = Json.decodeFromString<Pending>(raw)
-            if (record.version !in 1..2 || (record.version == 1) != (record.namedRoute == null) ||
-                !supported(record.scope, record.keys, record.old, expired = true) ||
-                !supported(record.scope, record.keys, record.next, expired = true)
+            val exactSiteDomain = record.version == 3
+            if (record.version !in 1..3 || (record.version == 2) != (record.namedRoute != null) ||
+                !supported(record.scope, record.keys, record.old, expired = true, exactSiteDomain = exactSiteDomain) ||
+                !supported(record.scope, record.keys, record.next, expired = true, exactSiteDomain = exactSiteDomain)
             ) {
                 return@owned gate.repair()
             }
             val backend = gate.activeNamedBackend(record.scope.allowedHosts.single())
             if (record.namedRoute != backend?.route) return@owned gate.repair()
-            if (write(record.keys, record.old, backend?.manager) &&
+            if (write(record.keys, record.old, backend?.manager, exactSiteDomain = exactSiteDomain) &&
                 journal.compareAndSet(raw, null)
             ) {
                 finishFirstRecovery(AndroidCookieImportResult.Restored)
@@ -482,14 +496,16 @@ internal class AndroidCookieImportEngine(
         keys: Set<CookieKey>,
         cookies: List<SessionCookie>,
         expired: Boolean = false,
+        exactSiteDomain: Boolean = false,
     ): Boolean =
-        runCatching { supportedNative(scope, keys, cookies, expired) }.getOrDefault(false)
+        runCatching { supportedNative(scope, keys, cookies, expired, exactSiteDomain) }.getOrDefault(false)
 
     private fun supportedNative(
         scope: CookieScope,
         keys: Set<CookieKey>,
         cookies: List<SessionCookie>,
         expired: Boolean,
+        exactSiteDomain: Boolean,
     ): Boolean {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible ||
             scope.allowedHosts.any { SourceSessionMerge.canonicalCookieDomain(it) != it }
@@ -497,6 +513,9 @@ internal class AndroidCookieImportEngine(
             return false
         }
         val host = scope.allowedHosts.singleOrNull() ?: return false
+        if (exactSiteDomain && HttpUrl.Builder().scheme("https").host(host).build().topPrivateDomain() != host) {
+            return false
+        }
         if (':' in host) return false
         val tail = host.substringAfterLast('.')
         if (tail.all { it in '0'..'9' } || tail.startsWith("0x", ignoreCase = true)) {
@@ -521,7 +540,8 @@ internal class AndroidCookieImportEngine(
             return false
         }
         if (cookies.any {
-                !it.hostOnly || it.key !in keys || it.expiresAt == null || it.expiresAt % 1000 != 0L ||
+                it.hostOnly == exactSiteDomain || (exactSiteDomain && !it.secure) ||
+                    it.key !in keys || it.expiresAt == null || it.expiresAt % 1000 != 0L ||
                     (!expired && it.expiresAt <= System.currentTimeMillis()) ||
                     it.partitionKnowledge != CookiePartitionKnowledge.UNPARTITIONED ||
                     it.sameSite == SessionCookieSameSite.UNKNOWN ||
@@ -635,13 +655,19 @@ internal class AndroidCookieImportEngine(
         target: List<SessionCookie>,
         backend: CookieManager? = null,
         authorizeNativeWrite: ((operation: () -> Unit) -> Boolean)? = null,
+        exactSiteDomain: Boolean = false,
     ): Boolean {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         val manager = backend ?: CookieManager.getInstance()
         val desired = target.filter { checkNotNull(it.expiresAt) > System.currentTimeMillis() }.associateBy { it.key }
         for (key in keys) {
             val cookie = desired[key]
-            val line = if (cookie == null) "${key.name}=; Path=${key.path}; Max-Age=0" else serialize(cookie)
+            val line = if (cookie == null) {
+                val suffix = if (exactSiteDomain) "; Domain=${key.canonicalDomain}; Secure" else ""
+                "${key.name}=; Path=${key.path}; Max-Age=0$suffix"
+            } else {
+                serialize(cookie)
+            }
             if (!setNativeCookie(manager, url(key), line, authorizeNativeWrite)) return false
         }
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
@@ -684,6 +710,7 @@ internal class AndroidCookieImportEngine(
 
     private fun serialize(cookie: SessionCookie): String = buildString {
         append(cookie.name).append('=').append(cookie.value).append("; Path=").append(cookie.path)
+        if (!cookie.hostOnly) append("; Domain=").append(cookie.canonicalDomain)
         val date = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).apply {
             timeZone =
                 TimeZone.getTimeZone("GMT")

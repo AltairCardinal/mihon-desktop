@@ -1,13 +1,21 @@
 package eu.kanade.tachiyomi.data.sync
 
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import eu.kanade.domain.extension.interactor.TrustExtension
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
+import eu.kanade.tachiyomi.network.AndroidCookieExportResult
+import eu.kanade.tachiyomi.network.AndroidCookieImportResult
 import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.SessionCookie
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.delay
@@ -17,10 +25,12 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import okhttp3.Cookie
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
@@ -32,6 +42,84 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 class AndroidKomiicCookieContractInstrumentationTest {
+    @Test
+    fun coldInstallKeepsTheExactKomiicDomainAttributeAndNeighborPath() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("rs03cLabel") == "komiic-exact-domain")
+        val network = Injekt.get<NetworkHelper>()
+        withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
+        val origin = "https://komiic.com/".toHttpUrl()
+        val expiresInHour = ((System.currentTimeMillis() / 1_000) + 3_600) * 1_000
+        val domainCookie = exactDomainFixtureCookie(expiresInHour)
+        val localCookie = domainCookie.copy(value = "fixture-local", hostOnly = true, path = "/local")
+        val scope = CookieScope("komiic-cold-domain-fixture", setOf(origin.host))
+        assertEquals(AndroidCookieImportResult.Applied, AndroidCookieSessions.applyPatch(scope, listOf(localCookie)))
+        assertEquals(
+            AndroidCookieImportResult.Applied,
+            AndroidCookieSessions.applyPatch(scope, listOf(domainCookie), exactSiteDomain = true),
+        )
+
+        val cookies = nativeDomainFixtureCookies(network, origin)
+        val exact = cookies.single { it.name == ACCESS_COOKIE && it.path == "/" }
+        assertEquals(domainCookie.value, exact.value)
+        assertEquals(false, exact.hostOnly)
+        val local = cookies.single {
+            it.name == ACCESS_COOKIE && it.path == "/local"
+        }
+        assertEquals(localCookie.value, local.value)
+        assertTrue(local.hostOnly)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture = context.getSharedPreferences(DOMAIN_FIXTURE_KEY, Context.MODE_PRIVATE)
+        assertTrue(fixture.edit().putLong("expires", expiresInHour).commit())
+    }
+
+    @Test
+    fun coldRemoveKomiicDomainCookieKeepsTheNeighborPath() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("rs03cLabel") == "komiic-exact-domain")
+        val network = Injekt.get<NetworkHelper>()
+        withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
+        val origin = "https://komiic.com/".toHttpUrl()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val expires = context.getSharedPreferences(DOMAIN_FIXTURE_KEY, Context.MODE_PRIVATE).getLong("expires", 0L)
+        check(expires > System.currentTimeMillis()) { "Run the cold install phase first on the same isolated profile" }
+        val installed = exactDomainFixtureCookie(expires)
+        assertEquals(
+            AndroidCookieImportResult.Applied,
+            AndroidCookieSessions.applyPatch(
+                CookieScope("komiic-cold-domain-fixture", setOf(origin.host)),
+                emptyList(),
+                deletes = setOf(installed.key),
+                expected = listOf(installed),
+                exactSiteDomain = true,
+            ),
+        )
+        val cookies = nativeDomainFixtureCookies(network, origin)
+        assertTrue(cookies.none { it.name == ACCESS_COOKIE && it.path == "/" })
+        val local = cookies.single { it.name == ACCESS_COOKIE && it.path == "/local" }
+        assertEquals("fixture-local", local.value)
+        assertTrue(local.hostOnly)
+    }
+
+    private fun nativeDomainFixtureCookies(network: NetworkHelper, origin: HttpUrl): List<SessionCookie> {
+        val result = network.cookieJar.exportSession(
+            CookieScope(DOMAIN_FIXTURE_KEY, setOf(origin.host)),
+            setOf(origin, checkNotNull(origin.resolve("/local/index"))),
+        )
+        return (result as AndroidCookieExportResult.Exported).snapshot.cookies
+    }
+
+    private fun exactDomainFixtureCookie(expires: Long) = SessionCookie(
+        name = ACCESS_COOKIE,
+        value = "fixture-domain",
+        canonicalDomain = "komiic.com",
+        hostOnly = false,
+        path = "/",
+        expiresAt = expires,
+        secure = true,
+        httpOnly = false,
+        sameSite = SessionCookieSameSite.UNSPECIFIED,
+        partitionKnowledge = CookiePartitionKnowledge.UNPARTITIONED,
+    )
+
     @Test
     fun pinnedKomiicRefreshesCookiesBeforeProtectedImage() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -157,6 +245,7 @@ class AndroidKomiicCookieContractInstrumentationTest {
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private companion object {
+        const val DOMAIN_FIXTURE_KEY = "komiic-cold-domain-fixture"
         const val PACKAGE = "eu.kanade.tachiyomi.extension.zh.komiic"
         const val APK_SHA256 = "25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e"
         const val SIGNER = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2"

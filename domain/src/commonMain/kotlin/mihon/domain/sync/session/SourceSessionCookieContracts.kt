@@ -8,6 +8,8 @@ import eu.kanade.tachiyomi.network.SourceSessionMerge
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 
+enum class SourceSessionCookieDomain { HOST_ONLY, EXACT_SITE_DOMAIN }
+
 /** Host-owned adaptation evidence. Extensions cannot grant themselves a material declaration. */
 class SourceSessionCookieContract(
     val id: String,
@@ -17,6 +19,7 @@ class SourceSessionCookieContract(
     sourceIds: Set<Long>,
     val origin: String,
     cookieKeys: Set<CookieKey>,
+    val domain: SourceSessionCookieDomain = SourceSessionCookieDomain.HOST_ONLY,
 ) {
     val sourceIds = sourceIds.toSet()
     val cookieKeys = cookieKeys.toSet()
@@ -28,6 +31,10 @@ class SourceSessionCookieContract(
         require(signerSha256.matches(Regex("[0-9a-f]{64}")) && signerSha256 != "0".repeat(64))
         require(this.sourceIds.isNotEmpty() && this.sourceIds.size <= 256 && this.sourceIds.all { it >= 0 })
         require(SourceSessionScope.canonicalOrigin(origin) == origin)
+        if (domain == SourceSessionCookieDomain.EXACT_SITE_DOMAIN) {
+            val site = checkNotNull(origin.toHttpUrlOrNull())
+            require(site.isHttps && site.port == 443 && site.topPrivateDomain() == host)
+        }
         require(this.cookieKeys.isNotEmpty() && this.cookieKeys.size <= 16)
         require(
             this.cookieKeys.all {
@@ -48,18 +55,27 @@ class SourceSessionCookieContract(
 
     fun accepts(cookie: SessionCookie, nowMillis: Long): Boolean {
         val expiresAt = cookie.expiresAt
-        return cookie.key in cookieKeys && cookie.hostOnly &&
+        return cookie.key in cookieKeys && acceptsDomain(cookie) &&
             SourceSessionMerge.canonicalCookieDomain(cookie.canonicalDomain) == host && expiresAt != null &&
             expiresAt > nowMillis && cookie.sameSite != SessionCookieSameSite.UNKNOWN &&
             cookie.partitionKnowledge == CookiePartitionKnowledge.UNPARTITIONED && cookie.partitionKey == null
     }
 
+    private fun acceptsDomain(cookie: SessionCookie): Boolean = when (domain) {
+        SourceSessionCookieDomain.HOST_ONLY -> cookie.hostOnly
+        SourceSessionCookieDomain.EXACT_SITE_DOMAIN -> !cookie.hostOnly && cookie.secure
+    }
+
     /** A new namespace quarantines sourceId/origin-only records and every incompatible material contract. */
     fun canonicalScopeKey(): String {
+        val domainMode = when (domain) {
+            SourceSessionCookieDomain.HOST_ONLY -> "host-only"
+            SourceSessionCookieDomain.EXACT_SITE_DOMAIN -> "exact-site-domain"
+        }
         val fields = listOf("declared-cookie-v2", ownerPackage, signerSha256, id, version.toString(), origin) +
             sourceIds.sorted().map(Long::toString) +
             cookieKeys.sortedWith(compareBy({ it.path }, { it.name })).flatMap {
-                listOf(it.canonicalDomain, it.path, it.name, "host-only", "unpartitioned", "persistent")
+                listOf(it.canonicalDomain, it.path, it.name, domainMode, "unpartitioned", "persistent")
             }
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(fields.joinToString("") { "${it.length}:$it" }.encodeToByteArray())

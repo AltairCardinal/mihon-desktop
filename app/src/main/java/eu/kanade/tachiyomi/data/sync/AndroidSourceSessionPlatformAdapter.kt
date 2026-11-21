@@ -20,6 +20,7 @@ import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.domain.sync.session.AuthMaterialItem
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
+import mihon.domain.sync.session.SourceSessionCookieDomain
 import mihon.domain.sync.session.SourceSessionLogoutContracts
 import mihon.domain.sync.session.SourceSessionLogoutProof
 import mihon.domain.sync.session.SourceSessionLogoutTicket
@@ -54,6 +55,7 @@ class AndroidSourceSessionPlatformAdapter(
 
     init {
         localPreserveKeys.forEach { (contract, keys) ->
+            require(contract.domain == SourceSessionCookieDomain.HOST_ONLY)
             require((keys + contract.cookieKeys).size <= 16)
             require(keys.all { it.canonicalDomain == contract.host && it.partitionKey == null })
             require(keys.none { it in contract.cookieKeys })
@@ -197,7 +199,13 @@ class AndroidSourceSessionPlatformAdapter(
         val deletes = contract.cookieKeys - target.map { it.key }.toSet()
         if (authorized(candidate) == null) return PlatformSessionApplyOutcome.NeedsAdapter
         val scope = CookieScope("host:${contract.host}", setOf(contract.host))
-        val cold = AndroidCookieSessions.applyPatch(scope, target, deletes, expectedPreimage)
+        val cold = AndroidCookieSessions.applyPatch(
+            scope,
+            target,
+            deletes,
+            expectedPreimage,
+            exactSiteDomain = contract.domain == SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
+        )
         val preserve = localPreserveKeys[contract]
         val hot = if (permit != null && preserve != null && cold in HOT_FALLBACK_RESULTS) {
             applyHot(candidate, contract, scope, target, expectedPreimage, preserve, deletes, permit)

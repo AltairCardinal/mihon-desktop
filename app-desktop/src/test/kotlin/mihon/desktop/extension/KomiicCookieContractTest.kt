@@ -1,5 +1,6 @@
 package mihon.desktop.extension
 
+import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -14,14 +15,20 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import mihon.data.sync.session.PlatformSessionApplyOutcome
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopNetworkHelper
+import mihon.desktop.sync.DesktopSourceSessionPlatformAdapter
 import mihon.domain.error.AppError
 import mihon.domain.extension.model.ExtensionArtifact
 import mihon.domain.extension.model.ExtensionSourceDescriptor
 import mihon.domain.extension.model.RepositoryIdentity
 import mihon.domain.extension.service.ExtensionInstallState
+import mihon.domain.sync.session.SourceSessionCookieContract
+import mihon.domain.sync.session.SourceSessionCookieContracts
+import mihon.domain.sync.session.SourceSessionCookieDomain
+import mihon.domain.sync.session.SourceSessionScope
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.Headers
@@ -363,6 +370,64 @@ class KomiicCookieContractTest {
                                 it.url
                             },
                         )
+                        val domainCookie = "komiic-access-token"
+                        putCookie("$domainCookie=; Max-Age=0; Secure; Path=/")
+                        putCookie("$domainCookie=$fresh; Domain=$host; Max-Age=3600; Secure; Path=/")
+                        putCookie("$domainCookie=neighbor; Max-Age=3600; Secure; Path=/local")
+                        val contract = SourceSessionCookieContract(
+                            id = "komiic-1.6.11",
+                            version = 1,
+                            ownerPackage = artifact.packageName,
+                            signerSha256 = Sb07RealExtensionFixture.SIGNER,
+                            sourceIds = setOf(source.id),
+                            origin = checkNotNull(SourceSessionScope.canonicalOrigin(origin.toString())),
+                            cookieKeys = setOf(CookieKey(domainCookie, host, "/")),
+                            domain = SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
+                        )
+                        val adapter = DesktopSourceSessionPlatformAdapter(
+                            helper.cookieJar,
+                            { listOf(source) },
+                            manager::sourceSessionTrust,
+                            contracts = SourceSessionCookieContracts(listOf(contract)),
+                        )
+                        val candidate = adapter.candidates("komiic-domain-cookie-fixture", 1).single()
+                        val captured = checkNotNull(adapter.capture(candidate)) {
+                            "The fixed Komiic session must capture its exact domain Cookie"
+                        }.cookies.single()
+                        assertFalse(captured.hostOnly)
+                        assertEquals("/", captured.path)
+                        assertEquals(fresh, captured.value)
+                        val replacement = captured.copy(value = "synced-fixture")
+                        suspend fun applyManaged(
+                            target: List<eu.kanade.tachiyomi.network.SessionCookie>,
+                            clear: Boolean,
+                        ) =
+                            adapter.apply(
+                                candidate,
+                                target,
+                                checkNotNull(adapter.capture(candidate)).cookies,
+                                clear,
+                                emptyList(),
+                            )
+                        assertInstanceOf(
+                            PlatformSessionApplyOutcome.Applied::class.java,
+                            applyManaged(listOf(replacement), false),
+                        )
+                        assertEquals(
+                            replacement.value,
+                            helper.cookieJar.get(origin).single {
+                                it.name == domainCookie
+                            }.value,
+                        )
+                        assertInstanceOf(
+                            PlatformSessionApplyOutcome.Applied::class.java,
+                            applyManaged(emptyList(), true),
+                        )
+                        assertTrue(helper.cookieJar.get(origin).none { it.name == domainCookie })
+                        val localCookie = helper.cookieJar.get(origin.newBuilder().encodedPath("/local/index").build())
+                            .single { it.name == domainCookie }
+                        assertTrue(localCookie.hostOnly)
+                        assertEquals("neighbor", localCookie.value)
                         assertFalse(transport.requests.any { it.host != host })
                     }
                 }
