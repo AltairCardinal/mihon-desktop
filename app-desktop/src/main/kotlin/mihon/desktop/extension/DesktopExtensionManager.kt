@@ -424,5 +424,15 @@ data class InstalledExtension(
     val name: String get() = displayName.ifBlank { jarFile.nameWithoutExtension }
     val pkgName: String get() = jarFile.nameWithoutExtension
     val requiresApkReconversion: Boolean
-        get() = origin == ExtensionOrigin.CONVERTED_APK && apkConversionVersion < CURRENT_APK_CONVERSION_VERSION
+        get() = origin == ExtensionOrigin.CONVERTED_APK && apkConversionVersion < requiredApkConversionVersion
+
+    private val requiredApkConversionVersion: Int
+        get() = if (
+            pkgName == "eu.kanade.tachiyomi.extension.zh.komiic" &&
+            versionCode == 106011L && metadataSnapshot?.strictProvider == true
+        ) {
+            KOMIIC_1_6_11_APK_CONVERSION_VERSION
+        } else {
+            CURRENT_APK_CONVERSION_VERSION
+        }
 }

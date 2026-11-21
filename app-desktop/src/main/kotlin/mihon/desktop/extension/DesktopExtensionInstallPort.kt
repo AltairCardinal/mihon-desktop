@@ -289,6 +289,7 @@ internal class DesktopExtensionInstallPort(
                     val conversion = apkConverter.convertDetailed(
                         install.download,
                         install.transactionDirectory,
+                        repairPinnedKomiicComparator = digest == KOMIIC_1_6_11_APK,
                     )
                 ) {
                     is ApkConversionResult.Success -> conversion.jar
@@ -329,7 +330,11 @@ internal class DesktopExtensionInstallPort(
                 authenticatedSignerSha256 = install.artifact.repository.signingKeyFingerprint
                     .replace(":", "").trim().lowercase(),
                 source = if (content.hasDex) ExtensionOrigin.CONVERTED_APK else ExtensionOrigin.COMPILED_JAR,
-                apkConversionVersion = if (content.hasDex) CURRENT_APK_CONVERSION_VERSION else 0,
+                apkConversionVersion = when {
+                    !content.hasDex -> 0
+                    digest == KOMIIC_1_6_11_APK -> KOMIIC_1_6_11_APK_CONVERSION_VERSION
+                    else -> CURRENT_APK_CONVERSION_VERSION
+                },
                 name = install.artifact.name,
                 language = install.artifact.language,
                 isNsfw = install.artifact.isNsfw,

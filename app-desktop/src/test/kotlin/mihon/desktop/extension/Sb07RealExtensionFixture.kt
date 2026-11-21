@@ -1,6 +1,12 @@
 package mihon.desktop.extension
 
 import android.app.Application
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.WString
+import com.sun.jna.ptr.PointerByReference
+import com.sun.jna.win32.StdCallLibrary
+import com.sun.jna.win32.W32APIOptions
 import dev.mihon.injekt.patchInjekt
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.serialization.json.Json
@@ -36,6 +42,39 @@ internal object Sb07RealExtensionFixture {
 
     val repositoryRoot: Path = generateSequence(Path.of("").toAbsolutePath()) { it.parent }
         .first { Files.isDirectory(it.resolve("app-desktop")) && Files.isDirectory(it.resolve("docs")) }
+
+    @Suppress("ktlint:standard:function-naming") // Win32 export names.
+    private interface CredentialApi : StdCallLibrary {
+        fun CredReadW(target: WString, type: Int, flags: Int, credential: PointerByReference): Boolean
+        fun CredFree(credential: Pointer)
+    }
+
+    internal data class WindowsTestCredential(val username: String, val password: String) {
+        override fun toString() = "WindowsTestCredential(<redacted>)"
+    }
+
+    fun readWindowsTestCredential(target: String): WindowsTestCredential {
+        require(target in setOf("Mihon-Test-Zaimanhua", "Mihon-Test-Komiic", "Mihon-Test-CCC"))
+        check(Native.POINTER_SIZE == 8 && System.getProperty("os.name").startsWith("Windows"))
+        val api = Native.load("Advapi32", CredentialApi::class.java, W32APIOptions.UNICODE_OPTIONS)
+        val result = PointerByReference()
+        check(api.CredReadW(WString(target), 1, 0, result)) { "Dedicated test credential is unavailable" }
+        val credential = result.value
+        try {
+            // Windows x64 CREDENTIALW layout. These dedicated generic entries use UTF-16LE blobs.
+            val size = credential.getInt(32)
+            check(size in 2..65_536 && size % 2 == 0)
+            val username = credential.getPointer(72).getWideString(0)
+            val bytes = credential.getPointer(40).getByteArray(0, size)
+            return try {
+                WindowsTestCredential(username, String(bytes, Charsets.UTF_16LE))
+            } finally {
+                bytes.fill(0)
+            }
+        } finally {
+            api.CredFree(credential)
+        }
+    }
 
     /** Process lifetime isolation: java.util.prefs selects its backend only once. */
     @Synchronized
