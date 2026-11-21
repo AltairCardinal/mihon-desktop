@@ -39,6 +39,8 @@ open class DesktopExtensionLoader(
     private val creativeComicRequestGate: CreativeComicRequestGate = CreativeComicRequestGate(),
     private val creativeComicToken: suspend () -> String? = { null },
 ) {
+    internal var zaimanhuaSessionTrust: ((Source) -> mihon.domain.sync.session.SourceSessionSourceTrust)? = null
+
     private val mutableDiagnostics = mutableListOf<ExtensionLoadDiagnostic>()
     val diagnostics: List<ExtensionLoadDiagnostic> get() = mutableDiagnostics.toList()
 
@@ -95,6 +97,17 @@ open class DesktopExtensionLoader(
                         digest.digest().joinToString("") { "%02x".format(it) }
                     } == metadata.artifactSha256
             }
+            DesktopZaimanhuaSessionAuthority.assertLoadAllowed(
+                if (jarFile.nameWithoutExtension == DesktopZaimanhuaSessionAuthority.PACKAGE) {
+                    DesktopZaimanhuaSessionAuthority.PACKAGE
+                } else {
+                    metadata?.pkgName
+                },
+                metadata?.versionCode,
+                authenticatedSigner,
+                metadata?.strictProvider == true && metadata.versionName == "1.6.2" &&
+                    metadata.extensionClass == "keiyoushi.source.Generated",
+            )
             val creativeComicClass = if (
                 authenticatedSigner == CreativeComicBrowserStorage.SIGNER &&
                 metadata?.pkgName == CreativeComicBrowserStorage.PACKAGE &&
@@ -166,7 +179,12 @@ open class DesktopExtensionLoader(
                     metadata = metadata,
                     registeredSourceId = registration.sourceId,
                     authenticatedSignerSha256 = authenticatedSigner,
-                )
+                ).also { loaded ->
+                    zaimanhuaSessionTrust?.let {
+                        DesktopZaimanhuaSessionAuthority.bind(loaded, it)
+                        DesktopZaimanhuaSessionAuthority.ensureBoundWhenPending(metadata?.pkgName, loaded.source)
+                    }
+                }
             }
         } catch (e: Throwable) {
             closeFailedExtensionLoader(classLoader, e)

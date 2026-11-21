@@ -137,6 +137,7 @@ data class SourcePreferencesScreen(
         val runtime = remember(sourceId, source, sourceManager) {
             SourcePreferenceBindingRuntime(
                 sourceIsCurrent = { source != null && sourceManager.get(sourceId) === source },
+                source = source,
             )
         }
         val bindingBusy by runtime.busy.collectAsState()

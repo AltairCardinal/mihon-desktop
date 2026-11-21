@@ -161,6 +161,12 @@ class DomainModule : InjektModule {
                 registrationRevision = extensions::sourceSessionCatalogRevision,
                 contracts = get(),
                 logoutContracts = get(),
+                tokenSecureStore = get(),
+                tokenClientProvider = {
+                    get<NetworkHelper>().clientForSource(
+                        mihon.domain.sync.session.ZaimanhuaAccessTokenContract.SOURCE_ID,
+                    )
+                },
             )
         }
         addSingletonFactory {

@@ -8,19 +8,29 @@ import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onStart
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
 import mihon.data.sync.session.DeclaredCookieSessionCatalog
 import mihon.data.sync.session.InstalledCookieSessionSource
 import mihon.data.sync.session.PlatformSessionApplyOutcome
+import mihon.data.sync.session.PlatformSessionApplyPermit
+import mihon.data.sync.session.PlatformSessionApplyPreimage
 import mihon.data.sync.session.PlatformSessionCapture
 import mihon.data.sync.session.SourceSessionPlatformAdapter
+import mihon.data.sync.session.ZaimanhuaAccountProof
+import mihon.data.sync.session.ZaimanhuaTokenSessionPort
+import mihon.desktop.extension.DesktopZaimanhuaSessionAuthority
+import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.session.AuthMaterialItem
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
 import mihon.domain.sync.session.SourceSessionScope
 import mihon.domain.sync.session.SourceSessionSourceIdentity
 import mihon.domain.sync.session.SourceSessionSourceTrust
+import mihon.domain.sync.session.ZaimanhuaAccessTokenContract
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import java.util.UUID
 
 /** Exchanges only declared persistent host-only keys, preserving the latest unrelated local state. */
@@ -33,14 +43,42 @@ class DesktopSourceSessionPlatformAdapter(
     private val registrationRevision: () -> String = { "" },
     processEpoch: String = UUID.randomUUID().toString(),
     private val logoutContracts: DesktopSourceLogoutContracts = DesktopSourceLogoutContracts(),
+    tokenSecureStore: SyncSecureStore? = null,
+    tokenClient: OkHttpClient? = null,
+    tokenClientProvider: (() -> OkHttpClient)? = null,
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
     private val observedKeys = contracts.observedKeysByScope()
     override val supportsHotApply: Boolean = true
     private val logout = DesktopSourceLogoutCoordinator(cookieJar, clock)
+    private val tokens = tokenSecureStore?.let { store ->
+        val proof = tokenClientProvider?.let(::ZaimanhuaAccountProof)
+            ?: ZaimanhuaAccountProof(requireNotNull(tokenClient))
+        ZaimanhuaTokenSessionPort(
+            { sourceProvider().mapNotNull(DesktopZaimanhuaSessionAuthority::registration) },
+            registrationRevision,
+            store,
+            proof::accepts,
+            clock,
+            processEpoch,
+            DesktopZaimanhuaSessionAuthority.localChanges,
+        )
+    }
+
+    private fun isToken(candidate: SourceSessionExchangeCandidate) =
+        candidate.scope.adapter == ZaimanhuaAccessTokenContract.ADAPTER
+
+    suspend fun recoverLocalTokenJournal() = tokens?.recoverLocally() ?: Unit
 
     override fun localCookieChanges(authorizationVersion: () -> String) =
-        cookieJar.localChanges.revisions(observedKeys, authorizationVersion)
+        if (tokens == null) {
+            cookieJar.localChanges.revisions(observedKeys, authorizationVersion)
+        } else {
+            combine(
+                cookieJar.localChanges.revisions(observedKeys, authorizationVersion).onStart { emit(emptyMap()) },
+                tokens.localCookieChanges(authorizationVersion).onStart { emit(emptyMap()) },
+            ) { cookies, token -> cookies + token }
+        }
 
     override fun localCookieCatalogVersion(): String = registrationRevision()
 
@@ -68,7 +106,8 @@ class DesktopSourceSessionPlatformAdapter(
         return logout.execute(source, candidate, contract, ticket, { authorized(candidate) != null }, permitted)
     }
 
-    override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean = authorized(candidate) != null
+    override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
+        if (isToken(candidate)) tokens?.isCandidateCurrent(candidate) == true else authorized(candidate) != null
 
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         catalog.candidates(
@@ -86,12 +125,21 @@ class DesktopSourceSessionPlatformAdapter(
                 )
             },
             registrationRevision(),
-        )
+        ).let { cookies ->
+            val tokenCandidates = tokens?.candidates(spaceId, generation).orEmpty()
+            cookies.filterNot { cookie -> tokenCandidates.any { it.scope.source == cookie.scope.source } } +
+                tokenCandidates
+        }
 
     override fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String =
-        candidate.cookieContract?.canonicalScopeKey() ?: "unavailable-cookie-v2:${candidate.scope.source.sourceId}"
+        if (isToken(candidate)) {
+            ZaimanhuaAccessTokenContract.canonicalScopeKey()
+        } else {
+            candidate.cookieContract?.canonicalScopeKey() ?: "unavailable-cookie-v2:${candidate.scope.source.sourceId}"
+        }
 
     override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture? {
+        if (isToken(candidate)) return tokens?.capture(candidate)
         val contract = authorized(candidate) ?: return null
         val snapshot = cookieJar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host)))
         val managed = contract.project(snapshot.cookies)
@@ -113,6 +161,7 @@ class DesktopSourceSessionPlatformAdapter(
         candidate: SourceSessionExchangeCandidate,
         expectedGen: Long,
     ): Boolean {
+        if (isToken(candidate)) return tokens?.isLocalGenerationCurrent(candidate, expectedGen) == true
         val contract = authorized(candidate) ?: return false
         return cookieJar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host))).revision == expectedGen
     }
@@ -154,6 +203,29 @@ class DesktopSourceSessionPlatformAdapter(
             is CookieCommitResult.Rejected -> PlatformSessionApplyOutcome.NeedsAdapter
             CookieCommitResult.PersistenceFailure -> PlatformSessionApplyOutcome.Failed("cookie persistence failed")
         }
+    }
+
+    override suspend fun applyGroup(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        extraMaterials: List<AuthMaterialItem>,
+        expectedPreimage: PlatformSessionApplyPreimage,
+        clearScope: Boolean,
+        permit: PlatformSessionApplyPermit?,
+    ): PlatformSessionApplyOutcome = if (isToken(candidate)) {
+        tokens?.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
+            ?: PlatformSessionApplyOutcome.NeedsAdapter
+    } else {
+        super.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
+    }
+
+    override suspend fun clearLocallyRevokedGroup(
+        candidate: SourceSessionExchangeCandidate,
+        expectedPreimage: PlatformSessionApplyPreimage,
+    ): PlatformSessionApplyOutcome = if (isToken(candidate)) {
+        tokens?.clearLocallyRevokedGroup(candidate, expectedPreimage) ?: PlatformSessionApplyOutcome.NeedsAdapter
+    } else {
+        super.clearLocallyRevokedGroup(candidate, expectedPreimage)
     }
 
     private fun authorized(candidate: SourceSessionExchangeCandidate): SourceSessionCookieContract? =

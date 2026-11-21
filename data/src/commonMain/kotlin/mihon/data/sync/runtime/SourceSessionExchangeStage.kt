@@ -62,6 +62,9 @@ data class SourceSessionExchangeContext(
 interface SourceSessionExchangePort {
     fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate>
 
+    fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String? =
+        candidate.cookieContract?.canonicalScopeKey()
+
     fun localCookieChanges(authorizationVersion: () -> String): Flow<Map<String, LocalCookieChange>> = emptyFlow()
 
     fun localCookieCatalogVersion(): String = ""
@@ -171,7 +174,7 @@ class SourceSessionExchangeStage(
         if (scopes.isEmpty() || descriptor.protection !is SyncSpaceProtection.Password) return emptyMap()
         val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES } ?: return emptyMap()
         return current.mapNotNull { candidate ->
-            val scope = candidate.cookieContract?.canonicalScopeKey()?.takeIf { it in scopes }
+            val scope = port.canonicalScopeKey(candidate)?.takeIf { it in scopes }
                 ?: return@mapNotNull null
             val decision = evaluate(candidate, descriptor, { true })
             (scope to decision.stamp).takeIf { decision.effective }

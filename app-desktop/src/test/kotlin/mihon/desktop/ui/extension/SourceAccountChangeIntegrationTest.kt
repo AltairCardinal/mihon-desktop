@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -36,6 +37,7 @@ import tachiyomi.core.common.preference.DesktopPreferenceStore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URLDecoder
 import java.util.Base64
@@ -44,6 +46,198 @@ import java.util.concurrent.atomic.AtomicInteger
 @Isolated
 @Tag("real-source-account")
 class SourceAccountChangeIntegrationTest {
+    @Test
+    @Tag("live-network")
+    fun `live fixed Zaimanhua logs in through original settings and validates passwordless token`(@TempDir root: File) =
+        runBlocking<Unit> {
+            assumeTrue(System.getenv("MIHON_TEST_ZAIMANHUA_LIVE") == "1")
+            Sb07RealExtensionFixture.isolatePreferences()
+            val previous = Injekt
+            val context = initDesktopDIForTest(File(root, "profile"), DesktopPreferenceStore())
+            val client = Injekt.get<NetworkHelper>().client.newBuilder()
+                .proxy(
+                    Proxy(
+                        Proxy.Type.valueOf(System.getProperty("mihon.liveProxyType", "HTTP")),
+                        InetSocketAddress(
+                            "127.0.0.1",
+                            System.getProperty("mihon.liveProxyPort")?.toInt()
+                                ?: System.getenv("MIHON_TEST_PROXY_PORT")?.toInt() ?: 10808,
+                        ),
+                    ),
+                )
+                .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                .cache(null)
+                .callTimeout(java.time.Duration.ofSeconds(30))
+                .eventListener(object : okhttp3.EventListener() {
+                    override fun connectStart(call: okhttp3.Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+                        println(
+                            "ZAIMANHUA_LIVE transportPhase=connect " +
+                                "proxyPort=${(proxy.address() as? InetSocketAddress)?.port}",
+                        )
+                    }
+
+                    override fun secureConnectStart(call: okhttp3.Call) {
+                        println("ZAIMANHUA_LIVE transportPhase=tls")
+                    }
+
+                    override fun requestHeadersStart(call: okhttp3.Call) {
+                        println("ZAIMANHUA_LIVE transportPhase=request")
+                    }
+                })
+                .addNetworkInterceptor { chain ->
+                    val response = chain.proceed(chain.request())
+                    val path = chain.request().url.encodedPath
+                    val category = when {
+                        path == "/v1/login/passwd" -> "login"
+                        path == "/v1/userInfo/get" -> "account"
+                        path.contains("/comic/chapter/") -> "chapter"
+                        else -> "directory"
+                    }
+                    println("ZAIMANHUA_LIVE responseCategory=$category http=${response.code}")
+                    response
+                }
+                .build()
+            var preferences: SharedPreferences? = null
+            var loaded: List<mihon.desktop.extension.LoadedExtension> = emptyList()
+            var phase = "credentials"
+            try {
+                val credentials = Sb07RealExtensionFixture.readWindowsTestCredential("Mihon-Test-Zaimanhua")
+                Sb07RealExtensionFixture.bindNetworkClient(client)
+                phase = "fixed-plugin-load"
+                loaded = Sb07RealExtensionFixture.load("zaimanhua", File(root, "extension"))
+                val source = loaded.single().source as HttpSource
+                val prefs = Context().getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+                preferences = prefs
+                prefs.edit().clear().commit()
+                phase = "anonymous-account"
+                val anonymousAccountAccepted = source.client.newCall(
+                    Request.Builder().url("https://account-api.zaimanhua.com/v1/userInfo/get")
+                        .headers(source.headers).build(),
+                ).execute().use { response ->
+                    val result = Json.parseToJsonElement(response.body.string()).jsonObject
+                    result["errno"]?.jsonPrimitive?.content == "0"
+                }
+                println("ZAIMANHUA_LIVE anonymousAccountAccepted=$anonymousAccountAccepted")
+                assertTrue(!anonymousAccountAccepted, "The account endpoint did not establish an anonymous rejection")
+                phase = "original-settings"
+                SourcePreferenceBindingRuntime({ true }).use { binding ->
+                    val settings = items(source)
+                    assertTrue(
+                        binding.execute(
+                            settings.single {
+                                it.key == "USERNAME"
+                            },
+                            credentials.username,
+                        ).feedback == null,
+                    )
+                    assertTrue(
+                        binding.execute(
+                            settings.single {
+                                it.key == "PASSWORD"
+                            },
+                            credentials.password,
+                        ).feedback == null,
+                    )
+                }
+                phase = "original-login-and-directory"
+                val directory = source.getPopularManga(1)
+                val token = prefs.getString("TOKEN", "").orEmpty()
+                assertTrue(token.isNotBlank(), "Original plugin did not persist an access token")
+                val payload = Json.parseToJsonElement(
+                    String(Base64.getUrlDecoder().decode(token.split('.')[1]), Charsets.UTF_8),
+                ).jsonObject
+                val expiry = payload.getValue("exp").jsonPrimitive.content.toLong()
+                println(
+                    "ZAIMANHUA_LIVE originalLogin=true directoryCount=${directory.mangas.size} " +
+                        "tokenTtlSeconds=${expiry - System.currentTimeMillis() / 1000}",
+                )
+                phase = "protected-account-before-clear"
+                fun account(): kotlinx.serialization.json.JsonObject = source.client.newCall(
+                    Request.Builder().url("https://account-api.zaimanhua.com/v1/userInfo/get")
+                        .headers(source.headers).header("Authorization", "Bearer $token").build(),
+                ).execute().use { response ->
+                    assertTrue(response.isSuccessful, "Protected account request was rejected")
+                    Json.parseToJsonElement(checkNotNull(response.body).string()).jsonObject.also {
+                        assertTrue(
+                            it["errno"]?.jsonPrimitive?.content == "0",
+                            "Protected account response was rejected",
+                        )
+                    }
+                }
+                val originalAccount = account()
+                prefs.edit().putString("USERNAME", "").putString("PASSWORD", "").commit()
+                phase = "passwordless-protected-account"
+                val passwordlessAccount = account()
+                assertTrue(
+                    originalAccount["data"] == passwordlessAccount["data"],
+                    "Passwordless token changed account identity",
+                )
+                assertTrue(prefs.getString("PASSWORD", null).isNullOrEmpty())
+                println("ZAIMANHUA_LIVE passwordlessAccount=true sameAccount=true")
+                if (System.getenv("MIHON_TEST_ZAIMANHUA_PROTECTED_CHAPTER") == "1") {
+                    phase = "protected-chapter"
+                    var examined = 0
+                    var protectedChapter = false
+                    for (manga in directory.mangas.take(3)) {
+                        prefs.edit().putString("TOKEN", token).commit()
+                        val chapters = source.getMangaUpdate(
+                            manga,
+                            chapters = emptyList(),
+                            fetchDetails = false,
+                            fetchChapters = true,
+                        ).chapters
+                        val chapter = chapters.firstOrNull() ?: continue
+                        examined++
+                        prefs.edit().putString("TOKEN", "").commit()
+                        val anonymousPages = runCatching { source.getPageList(chapter) }.getOrNull()
+                        prefs.edit().putString("TOKEN", token).commit()
+                        val authenticatedPages = runCatching { source.getPageList(chapter) }.getOrNull()
+                        println(
+                            "ZAIMANHUA_LIVE chapterAttempt=$examined " +
+                                "anonymousReadable=${!anonymousPages.isNullOrEmpty()} " +
+                                "authenticatedReadable=${!authenticatedPages.isNullOrEmpty()}",
+                        )
+                        if (anonymousPages.isNullOrEmpty() && !authenticatedPages.isNullOrEmpty()) {
+                            source.getImage(authenticatedPages.first()).use { image ->
+                                assertTrue(image.isSuccessful, "Original plugin protected image request failed")
+                                assertTrue(image.body.byteStream().read(ByteArray(32)) > 0, "Protected image was empty")
+                            }
+                            protectedChapter = true
+                            break
+                        }
+                    }
+                    val receiverPasswordEmpty = prefs.getString("PASSWORD", null).isNullOrEmpty()
+                    println(
+                        "ZAIMANHUA_LIVE protectedChapter=$protectedChapter examined=$examined " +
+                            "receiverPasswordEmpty=$receiverPasswordEmpty",
+                    )
+                    assertTrue(
+                        protectedChapter,
+                        "The bounded public-directory candidates did not establish a protected chapter",
+                    )
+                }
+            } catch (error: Exception) {
+                println("ZAIMANHUA_LIVE failedPhase=$phase exceptionType=${error.javaClass.simpleName}")
+                error.stackTrace.take(6).forEach {
+                    println("ZAIMANHUA_LIVE failureFrame=${it.className}.${it.methodName}:${it.lineNumber}")
+                }
+                generateSequence(error.cause) { it.cause }.take(8).forEachIndexed { index, cause ->
+                    println("ZAIMANHUA_LIVE causeDepth=$index causeType=${cause.javaClass.simpleName}")
+                    cause.stackTrace.take(4).forEach {
+                        println("ZAIMANHUA_LIVE causeFrame=${it.className}.${it.methodName}:${it.lineNumber}")
+                    }
+                }
+                error("Live Zaimanhua probe failed during $phase; sensitive server output suppressed")
+            } finally {
+                preferences?.edit()?.clear()?.commit()
+                loaded.map { it.classLoader }.distinct().filterIsInstance<AutoCloseable>().forEach { it.close() }
+                client.connectionPool.evictAll()
+                client.dispatcher.executorService.shutdown()
+                context.closeAndJoin()
+                Injekt = previous
+            }
+        }
+
     @Test
     fun `fixed signed Zaimanhua renews expired tokens and recovers from a chapter 401`(@TempDir root: File) =
         runBlocking<Unit> {

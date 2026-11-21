@@ -128,6 +128,10 @@ class DesktopExtensionManager(
     @Volatile private var runtimeRevision = 0L
     private var publishedRuntimeRevision = -1L
 
+    init {
+        loader.zaimanhuaSessionTrust = ::sourceSessionTrust
+    }
+
     /** Returns all loaded sources. */
     fun getInstalledSources(): List<Source> = synchronized(runtimeLock) { loadedExtensions.map { it.source } }
 
@@ -187,11 +191,11 @@ class DesktopExtensionManager(
             ),
             signer != null,
             runtimeRevision.toString(),
+            loaded?.metadata?.versionCode,
         )
     }
 
     fun getExtensionVersion(sourceId: Long): String? = synchronized(runtimeLock) {
-            loaded?.metadata?.versionCode,
         loadedExtensions.find { it.registeredSourceId == sourceId }?.let { loaded ->
             val meta = loaded.metadata
             "${meta?.versionName.orEmpty()}+${meta?.versionCode ?: 0L}"

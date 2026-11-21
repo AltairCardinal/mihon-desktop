@@ -1,5 +1,6 @@
 package mihon.desktop.ui.extension
 
+import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.preference.ActionPreference
 import eu.kanade.tachiyomi.source.preference.CheckBoxPreference
 import eu.kanade.tachiyomi.source.preference.EditTextPreference
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import mihon.desktop.extension.DesktopZaimanhuaSessionAuthority
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class PreferenceActionFeedback { Failed, Unavailable, Rejected, Busy }
@@ -31,6 +33,7 @@ internal class PreferenceBindingResult(
 internal class SourcePreferenceBindingRuntime(
     private val sourceIsCurrent: () -> Boolean,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val source: Source? = null,
 ) : AutoCloseable {
     private val active = AtomicBoolean(true)
     private val mutableBusy = MutableStateFlow(false)
@@ -56,37 +59,44 @@ internal class SourcePreferenceBindingRuntime(
         }
         return try {
             guarded {
-                if (!current()) return@guarded unavailable()
-                val binding = item.binding ?: return@guarded unavailable()
-                val before = copyValue(binding.read())
-                if (item is EditTextPreference) {
-                    val error = item.validator?.invoke(candidate as String)
-                    if (error != null) {
-                        return@guarded PreferenceBindingResult(before, PreferenceActionFeedback.Rejected, error)
-                    }
-                }
-                val accepted = if (item is ActionPreference) {
-                    // False is Android's click propagation result, not an authentication failure.
-                    binding.click()
-                    true
-                } else {
-                    binding.change(candidate)
-                }
-                if (!current()) return@guarded unavailable()
-                val afterCallback = copyValue(binding.read())
-                if (item !is ActionPreference && accepted && afterCallback == before && afterCallback != candidate) {
-                    // A listener may have saved a canonical value or removed a credential itself.
+                val admission = source?.let { DesktopZaimanhuaSessionAuthority.enterSettings(it, item.key) }
+                try {
                     if (!current()) return@guarded unavailable()
-                    binding.write(copyValue(candidate))
+                    val binding = item.binding ?: return@guarded unavailable()
+                    val before = copyValue(binding.read())
+                    if (item is EditTextPreference) {
+                        val error = item.validator?.invoke(candidate as String)
+                        if (error != null) {
+                            return@guarded PreferenceBindingResult(before, PreferenceActionFeedback.Rejected, error)
+                        }
+                    }
+                    val accepted = if (item is ActionPreference) {
+                        // False is Android's click propagation result, not an authentication failure.
+                        binding.click()
+                        true
+                    } else {
+                        binding.change(candidate)
+                    }
+                    if (!current()) return@guarded unavailable()
+                    val afterCallback = copyValue(binding.read())
+                    if (item !is ActionPreference && accepted && afterCallback == before &&
+                        afterCallback != candidate
+                    ) {
+                        // A listener may have saved a canonical value or removed a credential itself.
+                        if (!current()) return@guarded unavailable()
+                        binding.write(copyValue(candidate))
+                    }
+                    if (!current()) return@guarded unavailable()
+                    binding.refresh()
+                    val transientBooleanAction =
+                        item.key.isEmpty() && (item is SwitchPreference || item is CheckBoxPreference)
+                    PreferenceBindingResult(
+                        copyValue(binding.read()),
+                        PreferenceActionFeedback.Rejected.takeUnless { accepted || transientBooleanAction },
+                    )
+                } finally {
+                    admission?.close()
                 }
-                if (!current()) return@guarded unavailable()
-                binding.refresh()
-                val transientBooleanAction =
-                    item.key.isEmpty() && (item is SwitchPreference || item is CheckBoxPreference)
-                PreferenceBindingResult(
-                    copyValue(binding.read()),
-                    PreferenceActionFeedback.Rejected.takeUnless { accepted || transientBooleanAction },
-                )
             }
         } finally {
             mutableBusy.value = false

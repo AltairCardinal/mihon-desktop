@@ -178,6 +178,10 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
                 }
                 if (source is ConfigurableSource) {
                     AndroidPluginAccountSessions.attachPreferenceListeners(source, sourceScreen)
+                    eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.attachPreferenceListeners(
+                        source,
+                        sourceScreen,
+                    )
                 }
             }
             is SourcePreferenceScreenSetup.Failure -> throw setup.error

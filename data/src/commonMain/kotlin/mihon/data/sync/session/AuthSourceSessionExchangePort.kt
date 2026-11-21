@@ -112,6 +112,8 @@ class PlatformSessionApplyPermit internal constructor(
 interface SourceSessionPlatformAdapter {
     val supportsHotApply: Boolean
 
+    fun supportsHotApply(sourceId: Long): Boolean = supportsHotApply
+
     fun localCookieChanges(authorizationVersion: () -> String): Flow<Map<String, LocalCookieChange>> = emptyFlow()
 
     fun localCookieCatalogVersion(): String = ""
@@ -164,6 +166,19 @@ interface SourceSessionPlatformAdapter {
             applyAuthorized(candidate, cookies, expectedPreimage.cookies, clearScope, emptyList(), permit)
         }
     }
+
+    /** Local revoke was durably queued by the host; separate from remote transfer admission. */
+    suspend fun clearLocallyRevokedGroup(
+        candidate: SourceSessionExchangeCandidate,
+        expectedPreimage: PlatformSessionApplyPreimage,
+    ): PlatformSessionApplyOutcome = applyGroup(
+        candidate,
+        emptyList(),
+        emptyList(),
+        expectedPreimage,
+        clearScope = true,
+        permit = null,
+    )
 }
 
 enum class AuthScopeDeliveryState {
@@ -398,6 +413,9 @@ class AuthSourceSessionExchangePort(
         )
         SourceLogoutEnqueueResult.Queued(recordId)
     }
+
+    override fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String =
+        platformAdapter.canonicalScopeKey(candidate)
 
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         platformAdapter.candidates(spaceId, generation)
@@ -1069,7 +1087,7 @@ class AuthSourceSessionExchangePort(
         }
         val preimage = platformAdapter.capture(candidate)?.let(::PlatformSessionApplyPreimage)
         if (preimage != null) {
-            platformAdapter.applyGroup(candidate, emptyList(), emptyList(), preimage, clearScope = true, permit = null)
+            platformAdapter.clearLocallyRevokedGroup(candidate, preimage)
         }
         val updatedScope = store.scope(spaceId, generation, opaqueScopeId)!!
         val channel = AuthGitChannel(transport, aeadEngine)
@@ -1531,7 +1549,7 @@ class AuthSourceSessionExchangePort(
             sourceId = sourceId,
             opaqueScopeId = opaqueScopeId,
             deliveryState = state,
-            supportsHotApply = platformAdapter.supportsHotApply,
+            supportsHotApply = platformAdapter.supportsHotApply(sourceId),
             appliedHeadId = appliedHeadId ?: next[sourceId]?.appliedHeadId,
             conflictOptions = conflictOptions,
             lastError = lastError,

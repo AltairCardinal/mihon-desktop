@@ -31,7 +31,7 @@ class SourceSessionRequestGate(private val isRecoveryPending: () -> Boolean = { 
             } catch (_: Exception) {
                 true
             }
-            if (unavailable || requests == Int.MAX_VALUE) throw IOException("CCC session recovery is required")
+            if (unavailable || requests == Int.MAX_VALUE) throw IOException("Source session recovery is required")
             requests++
             object : AutoCloseable {
                 private val released = AtomicBoolean()
@@ -53,7 +53,7 @@ class SourceSessionRequestGate(private val isRecoveryPending: () -> Boolean = { 
             } catch (_: Exception) {
                 false
             }
-            if (!open) throw IOException("CCC session recovery is required")
+            if (!open) throw IOException("Source session recovery is required")
             admitted = true
             return lease
         } finally {
@@ -62,20 +62,37 @@ class SourceSessionRequestGate(private val isRecoveryPending: () -> Boolean = { 
     }
 
     /** Create once per registration and install outside its entire original interceptor chain. */
-    fun interceptor(isRegistrationOpen: () -> Boolean): Interceptor = Interceptor { chain ->
+    fun interceptor(isRegistrationOpen: () -> Boolean): Interceptor =
+        observingInterceptor(isRegistrationOpen) {}
+
+    /** Persist source-local observations before releasing the last ownership of the original response. */
+    fun observingInterceptor(
+        isRegistrationOpen: () -> Boolean,
+        beforeRelease: () -> Unit,
+    ): Interceptor = Interceptor { chain ->
         val lease = enter(isRegistrationOpen)
+        val released = AtomicBoolean()
+        fun release() {
+            if (released.compareAndSet(false, true)) {
+                try {
+                    beforeRelease()
+                } finally {
+                    lease.close()
+                }
+            }
+        }
         var received: Response? = null
         try {
             val response = chain.proceed(chain.request())
             received = response
             val body = response.body
             if (body.contentLength() == 0L) {
-                lease.close()
+                release()
                 response
             } else {
                 val source = object : ForwardingSource(body.source()) {
                     override fun read(sink: Buffer, byteCount: Long): Long = try {
-                        super.read(sink, byteCount).also { if (it == -1L) lease.close() }
+                        super.read(sink, byteCount).also { if (it == -1L) release() }
                     } catch (failure: Throwable) {
                         try {
                             close()
@@ -89,7 +106,7 @@ class SourceSessionRequestGate(private val isRecoveryPending: () -> Boolean = { 
                         try {
                             super.close()
                         } finally {
-                            lease.close()
+                            release()
                         }
                     }
                 }.buffer()
@@ -107,7 +124,7 @@ class SourceSessionRequestGate(private val isRecoveryPending: () -> Boolean = { 
             } catch (closeFailure: Throwable) {
                 failure.addSuppressed(closeFailure)
             } finally {
-                lease.close()
+                release()
             }
             throw failure
         }

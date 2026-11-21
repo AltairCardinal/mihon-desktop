@@ -81,6 +81,22 @@ class AndroidSourceManager(
                             trust.identity.ownerPackage == AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE &&
                             trust.identity.signerSha256 == AndroidPluginAccountSessions.ZAIMANHUA_SIGNER_SHA256
                     }
+                    try {
+                        mutableMap[AndroidPluginAccountSessions.ZAIMANHUA_SOURCE_ID]?.let { registered ->
+                            eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.registration(
+                                registered,
+                            )?.let {
+                                mihon.data.sync.session.ZaimanhuaTokenSessionPort.restoreLocal(
+                                    it,
+                                    Injekt.get<mihon.domain.sync.security.SyncSecureStore>(),
+                                )
+                            }
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Unreadable local recovery keeps this source's marker gate closed, not the whole catalog.
+                    }
                     sourcesMapFlow.value = mutableMap
                     _isInitialized.value = true
                 }

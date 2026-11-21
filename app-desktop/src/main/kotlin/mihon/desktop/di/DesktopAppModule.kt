@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import mihon.data.repository.ExtensionRepoRepositoryImpl
 import mihon.desktop.BuildInfo
@@ -1598,8 +1600,17 @@ internal suspend fun initUILayer(
             contracts = Injekt.get(),
             registrationRevision = Injekt.get<DesktopExtensionManager>()::sourceSessionCatalogRevision,
             logoutContracts = Injekt.get(),
+            tokenSecureStore = syncSecureStore.takeIf { com.sun.jna.Platform.isWindows() },
+            tokenClientProvider = {
+                networkHelper.clientForSource(mihon.domain.sync.session.ZaimanhuaAccessTokenContract.SOURCE_ID)
+            },
         )
         Injekt.addSingleton<mihon.data.sync.session.SourceSessionPlatformAdapter>(desktopSourceSessionAdapter)
+        applicationScope.launch {
+            extensionRuntime.installedExtensions.collect {
+                desktopSourceSessionAdapter.recoverLocalTokenJournal()
+            }
+        }
         val authSessionExchangePort = mihon.data.sync.session.AuthSourceSessionExchangePort(
             store = authSessionStore,
             platformAdapter = desktopSourceSessionAdapter,

@@ -10,13 +10,19 @@ import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onStart
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
 import mihon.data.sync.session.DeclaredCookieSessionCatalog
 import mihon.data.sync.session.InstalledCookieSessionSource
 import mihon.data.sync.session.PlatformSessionApplyOutcome
 import mihon.data.sync.session.PlatformSessionApplyPermit
+import mihon.data.sync.session.PlatformSessionApplyPreimage
 import mihon.data.sync.session.PlatformSessionCapture
 import mihon.data.sync.session.SourceSessionPlatformAdapter
+import mihon.data.sync.session.ZaimanhuaAccountProof
+import mihon.data.sync.session.ZaimanhuaTokenSessionPort
+import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.session.AuthMaterialItem
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
@@ -27,7 +33,9 @@ import mihon.domain.sync.session.SourceSessionLogoutTicket
 import mihon.domain.sync.session.SourceSessionScope
 import mihon.domain.sync.session.SourceSessionSourceIdentity
 import mihon.domain.sync.session.SourceSessionSourceTrust
+import mihon.domain.sync.session.ZaimanhuaAccessTokenContract
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import java.util.UUID
 
 /** Declared-key projection over the native authority. Hot imports require a host-owned local preservation policy. */
@@ -41,15 +49,47 @@ class AndroidSourceSessionPlatformAdapter(
     private val registrationRevision: () -> String = { "" },
     private val logoutContracts: SourceSessionLogoutContracts = SourceSessionLogoutContracts(),
     hotProfilePreserveKeys: Map<SourceSessionCookieContract, Set<CookieKey>> = emptyMap(),
+    tokenSecureStore: SyncSecureStore? = null,
+    tokenClient: OkHttpClient? = null,
+    tokenClientProvider: (() -> OkHttpClient)? = null,
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
     private val observedKeys = contracts.observedKeysByScope()
     private val logout = AndroidSourceLogoutCoordinator(this, clock)
     private val localPreserveKeys = hotProfilePreserveKeys.mapValues { it.value.toSet() }
     override val supportsHotApply get() = localPreserveKeys.isNotEmpty()
+    override fun supportsHotApply(sourceId: Long): Boolean =
+        (sourceId == ZaimanhuaAccessTokenContract.SOURCE_ID && tokens != null) || supportsHotApply
+    private val tokens = tokenSecureStore?.let { store ->
+        val proof = tokenClientProvider?.let(::ZaimanhuaAccountProof)
+            ?: ZaimanhuaAccountProof(requireNotNull(tokenClient))
+        ZaimanhuaTokenSessionPort(
+            { sourceProvider().mapNotNull(AndroidZaimanhuaSessionAuthority::registration) },
+            registrationRevision,
+            store,
+            proof::accepts,
+            clock,
+            processEpoch,
+            AndroidZaimanhuaSessionAuthority.localChanges,
+        )
+    }
+
+    private fun isToken(candidate: SourceSessionExchangeCandidate) =
+        candidate.scope.adapter == ZaimanhuaAccessTokenContract.ADAPTER
 
     override fun localCookieChanges(authorizationVersion: () -> String) =
-        AndroidCookieChanges.localChanges.revisions(observedKeys, authorizationVersion)
+        if (tokens ==
+            null
+        ) {
+            AndroidCookieChanges.localChanges.revisions(observedKeys, authorizationVersion)
+        } else {
+            combine(
+                AndroidCookieChanges.localChanges.revisions(observedKeys, authorizationVersion).onStart {
+                    emit(emptyMap())
+                },
+                tokens.localCookieChanges(authorizationVersion).onStart { emit(emptyMap()) },
+            ) { cookies, token -> cookies + token }
+        }
 
     override fun localCookieCatalogVersion(): String = registrationRevision()
 
@@ -82,7 +122,8 @@ class AndroidSourceSessionPlatformAdapter(
         return logout.execute(source, candidate, contract, ticket, { authorized(candidate) != null }, permitted)
     }
 
-    override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean = authorized(candidate) != null
+    override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
+        if (isToken(candidate)) tokens?.isCandidateCurrent(candidate) == true else authorized(candidate) != null
 
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         catalog.candidates(
@@ -100,12 +141,21 @@ class AndroidSourceSessionPlatformAdapter(
                 )
             },
             registrationRevision(),
-        )
+        ).let { cookies ->
+            val tokenCandidates = tokens?.candidates(spaceId, generation).orEmpty()
+            cookies.filterNot { cookie -> tokenCandidates.any { it.scope.source == cookie.scope.source } } +
+                tokenCandidates
+        }
 
     override fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String =
-        candidate.cookieContract?.canonicalScopeKey() ?: "unavailable-cookie-v2:${candidate.scope.source.sourceId}"
+        if (isToken(candidate)) {
+            ZaimanhuaAccessTokenContract.canonicalScopeKey()
+        } else {
+            candidate.cookieContract?.canonicalScopeKey() ?: "unavailable-cookie-v2:${candidate.scope.source.sourceId}"
+        }
 
     override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture? {
+        if (isToken(candidate)) return tokens?.capture(candidate)
         val contract = authorized(candidate) ?: return null
         val before = AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return null
         val cookieScope = CookieScope("host:${contract.host}", setOf(contract.host))
@@ -140,6 +190,7 @@ class AndroidSourceSessionPlatformAdapter(
         candidate: SourceSessionExchangeCandidate,
         expectedGen: Long,
     ): Boolean {
+        if (isToken(candidate)) return tokens?.isLocalGenerationCurrent(candidate, expectedGen) == true
         val contract = authorized(candidate) ?: return false
         return AndroidCookieChanges.hostOperationGeneration(contract.host) == expectedGen
     }
@@ -174,6 +225,29 @@ class AndroidSourceSessionPlatformAdapter(
         extraMaterials,
         permit,
     )
+
+    override suspend fun applyGroup(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        extraMaterials: List<AuthMaterialItem>,
+        expectedPreimage: PlatformSessionApplyPreimage,
+        clearScope: Boolean,
+        permit: PlatformSessionApplyPermit?,
+    ): PlatformSessionApplyOutcome = if (isToken(candidate)) {
+        tokens?.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
+            ?: PlatformSessionApplyOutcome.NeedsAdapter
+    } else {
+        super.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
+    }
+
+    override suspend fun clearLocallyRevokedGroup(
+        candidate: SourceSessionExchangeCandidate,
+        expectedPreimage: PlatformSessionApplyPreimage,
+    ): PlatformSessionApplyOutcome = if (isToken(candidate)) {
+        tokens?.clearLocallyRevokedGroup(candidate, expectedPreimage) ?: PlatformSessionApplyOutcome.NeedsAdapter
+    } else {
+        super.clearLocallyRevokedGroup(candidate, expectedPreimage)
+    }
 
     private suspend fun applyCookies(
         candidate: SourceSessionExchangeCandidate,

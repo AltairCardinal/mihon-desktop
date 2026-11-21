@@ -376,6 +376,13 @@ internal object ExtensionLoader {
         val sessionArtifactModifiedAt = sessionArtifact.lastModified()
         val classLoader = try {
             guardSourceOperation(SourceOperationPhase.CONSTRUCTION) {
+                eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.assertLoadAllowed(
+                    context,
+                    pkgName,
+                    versionCode,
+                    getCurrentSigner(pkgInfo),
+                    sessionArtifact,
+                )
                 classLoaderFactory(appInfo.sourceDir, context.classLoader)
             }
         } catch (e: Throwable) {
@@ -439,6 +446,19 @@ internal object ExtensionLoader {
                 currentSigner,
                 sessionArtifact,
                 classLoader,
+                sources,
+            )
+            eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.bindIfPinned(
+                pkgName,
+                versionCode,
+                currentSigner,
+                sessionArtifact,
+                classLoader,
+                sources,
+            )
+            eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.ensureBoundWhenPending(
+                context,
+                pkgName,
                 sources,
             )
         } catch (error: Throwable) {

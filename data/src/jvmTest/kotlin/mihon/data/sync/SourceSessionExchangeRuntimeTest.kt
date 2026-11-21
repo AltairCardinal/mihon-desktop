@@ -47,6 +47,24 @@ import tachiyomi.data.UpdateStrategyColumnAdapter
 
 class SourceSessionExchangeRuntimeTest {
     @Test
+    fun `a declared token mutation uses the adapter scope for local publication`() = runBlocking<Unit> {
+        val port = RecordingPort().apply {
+            materialKind = SourceSessionMaterialKind.ACCESS_TOKEN
+            materialDeclared = true
+            declaration = SourceSessionPortabilityDeclaration(
+                declaredStorage = mapOf("https://source.test:443" to setOf(materialKey)),
+            )
+        }
+        withFixture("fixture-password", port) { setup ->
+            val descriptor = checkNotNull(
+                setup.runtime.onboarding.storage.connection("space", 1),
+            ).material.material().descriptor
+            val changes = setup.runtime.sourceSessions.authorizedLocalChanges(descriptor, setOf("fixture-token-group"))
+            assertEquals(setOf("fixture-token-group"), changes.keys)
+        }
+    }
+
+    @Test
     fun `confirmed action rejects oversized catalog initially and after admission`() = runBlocking {
         val port = RecordingPort()
         withFixture("fixture-password", port) { setup ->
@@ -365,11 +383,13 @@ class SourceSessionExchangeRuntimeTest {
         var extraMaterials = emptyList<SourceSessionMaterialMetadata>()
         var materialKey = "login"
         var materialKind = SourceSessionMaterialKind.PERSISTENT_COOKIE
+        var materialDeclared = false
         var onReconcile: suspend () -> Unit = {}
         var deviceBound = false
         var sharing = setOf(SOURCE)
         var onExchange: suspend (SourceSessionExchangeLease) -> Unit = {}
         val exchangedCandidates = mutableListOf<SourceSessionExchangeCandidate>()
+        override fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate) = "fixture-token-group"
 
         override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> {
             candidateCalls++
@@ -395,6 +415,9 @@ class SourceSessionExchangeRuntimeTest {
                             origin = "https://source.test:443",
                             key = materialKey,
                             attributesComplete = true,
+                            declared = materialDeclared,
+                            accountValidated = materialDeclared,
+                            expiryValidated = materialDeclared,
                             knownDeviceBound = deviceBound,
                         ),
                     ) + extraMaterials,

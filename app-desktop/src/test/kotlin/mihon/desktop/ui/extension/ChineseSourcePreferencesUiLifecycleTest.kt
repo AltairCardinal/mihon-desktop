@@ -34,10 +34,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import mihon.desktop.DesktopUiDependencies
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.initDesktopDIForTest
+import mihon.desktop.extension.DesktopZaimanhuaSessionAuthority
 import mihon.desktop.extension.Sb07LoopbackTransport
 import mihon.desktop.extension.Sb07RealExtensionFixture
+import mihon.desktop.extension.withSignedZaimanhuaSessionFixture
 import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
@@ -53,12 +56,65 @@ import uy.kohesive.injekt.api.get
 import java.io.File
 import java.io.IOException
 import java.net.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @Isolated
 @Tag("real-source-account")
 @OptIn(ExperimentalComposeUiApi::class)
 class ChineseSourcePreferencesUiLifecycleTest {
+    @Test
+    fun `the original Zaimanhua settings callback holds receive admission through its persisted edit`(
+        @TempDir root: File,
+    ) =
+        runBlocking<Unit> {
+            Sb07RealExtensionFixture.isolatePreferences()
+            val previous = Injekt
+            val profile = initDesktopDIForTest(root.resolve("profile"), DesktopPreferenceStore())
+            val callbackStarted = CountDownLatch(1)
+            val releaseCallback = CountDownLatch(1)
+            try {
+                withSignedZaimanhuaSessionFixture(root.resolve("extensions")) { _, source ->
+                    val preferences = Context().getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+                    preferences.edit().clear().putString("USERNAME", "fixture-account-a")
+                        .putString("TOKEN", "fixture-token-a").commit()
+                    withSettingsScene(
+                        source,
+                        beforeChange = {
+                            callbackStarted.countDown()
+                            check(releaseCallback.await(10, TimeUnit.SECONDS)) { "Synthetic callback was not released" }
+                        },
+                    ) { scene ->
+                        click(scene, OPEN)
+                        click(scene, "用户名")
+                        replace(scene, "fixture-account-b")
+                        click(scene, MR.strings.action_ok.localized(), last = true)
+                        try {
+                            assertTrue(withContext(Dispatchers.IO) { callbackStarted.await(5, TimeUnit.SECONDS) })
+                            assertFalse(
+                                DesktopZaimanhuaSessionAuthority.requestGate.closeAndAwait(200),
+                                "Receive admission must cover the original callback and its subsequent preference write",
+                            )
+                        } finally {
+                            releaseCallback.countDown()
+                            DesktopZaimanhuaSessionAuthority.requestGate.resumeUnchanged()
+                            await(scene, "the original accepted preference must finish persisting") {
+                                preferences.getString("USERNAME", null) == "fixture-account-b" &&
+                                    preferences.getString("TOKEN", null) == ""
+                            }
+                        }
+                    }
+                    preferences.edit().clear().commit()
+                }
+            } finally {
+                releaseCallback.countDown()
+                DesktopZaimanhuaSessionAuthority.requestGate.resumeUnchanged()
+                profile.closeAndJoin()
+                Injekt = previous
+            }
+        }
+
     @Test
     fun `installed Zaimanhua settings reopen and cancel preserve the authenticated state`(@TempDir root: File) =
         runBlocking<Unit> {
@@ -233,6 +289,7 @@ class ChineseSourcePreferencesUiLifecycleTest {
         source: Source,
         changes: AtomicInteger? = null,
         setups: AtomicInteger = AtomicInteger(),
+        beforeChange: (() -> Unit)? = null,
         action: suspend (ImageComposeScene) -> Unit,
     ) {
         val dependencies = mockk<DesktopUiDependencies>(relaxed = true)
@@ -240,12 +297,13 @@ class ChineseSourcePreferencesUiLifecycleTest {
         val resolver: (Source?) -> SourcePreferencesState = { current ->
             resolveSourcePreferencesState(current).also { result ->
                 setups.incrementAndGet()
-                if (changes != null && result is SourcePreferencesState.Content) {
+                if ((changes != null || beforeChange != null) && result is SourcePreferencesState.Content) {
                     result.items.filter { it.key == "USERNAME" }.forEach { item ->
                         val original = requireNotNull(item.binding)
                         item.binding = object : JvmPreferenceBinding by original {
                             override fun change(value: Any?): Boolean {
-                                changes.incrementAndGet()
+                                beforeChange?.invoke()
+                                changes?.incrementAndGet()
                                 return original.change(value)
                             }
                         }
