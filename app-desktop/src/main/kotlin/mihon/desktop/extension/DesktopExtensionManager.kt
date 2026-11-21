@@ -191,6 +191,7 @@ class DesktopExtensionManager(
     }
 
     fun getExtensionVersion(sourceId: Long): String? = synchronized(runtimeLock) {
+            loaded?.metadata?.versionCode,
         loadedExtensions.find { it.registeredSourceId == sourceId }?.let { loaded ->
             val meta = loaded.metadata
             "${meta?.versionName.orEmpty()}+${meta?.versionCode ?: 0L}"

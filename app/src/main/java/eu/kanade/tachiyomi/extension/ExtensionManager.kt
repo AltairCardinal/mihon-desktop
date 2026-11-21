@@ -368,6 +368,7 @@ class ExtensionManager internal constructor(
                 sameArtifact && owner != null && installedExtensionMapFlow.value[owner.pkgName] === owner &&
                     owner.pkgName !in sourceSessionBlockedLoads,
                 owner?.sourceSessionLoadId ?: "unregistered",
+                owner?.versionCode,
             )
         }
     }

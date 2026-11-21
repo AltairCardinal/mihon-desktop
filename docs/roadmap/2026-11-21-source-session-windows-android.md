@@ -14,7 +14,7 @@
 
 - [x] **A · Android CCC 进入隔离登录失败时保留原账号。** 从审查发现入手，在已识别固定 CCC、已有测试声明的条件下，让打开候选时的安全存储读取抛错。经实际网页入口确认是否误入普通 profile。复现后在识别出 CCC 的边界保留失败状态，提供退出或重试；核对默认网页未加载、原会话可继续请求、候选未发布。保留无线上声明时既有的普通网页和受限提示，以及其他图源的常规入口。覆盖对应原生用例及受影响的已有成功路径。若无法复现，记录触发条件和实测行为，不凭静态怀疑改代码。[网页入口](../../app/src/main/java/eu/kanade/presentation/webview/WebViewScreenContent.kt) · [既有原生测试](../../app/src/androidTest/java/eu/kanade/tachiyomi/data/sync/AndroidCreativeComicBrowserReturnInstrumentationTest.kt)
 - [ ] **B · 再漫画 1.6.2，优先完成一个真实源。** 复用已固定签名的 JAR/APK、原插件设置回调和原偏好节点，用获准账号先取得本机登录和受保护章节的基线。再核对访问令牌的有效期、轮换及跨设备使用条件，仅为证据支持的材料接入按源导入/导出。以同一账号做两个独立方向：Windows 登录 → 空白 Android 接收 → 原插件读同账号保护资源；Android 经原回调产生新会话 → 空白 Windows 接收 → 再读保护资源。反向测试清除的是隔离接收配置，保留可识别的同步代次，排除缓存和沿用旧账号。密码留在本机；第二账号切换、过期、开关停用及退出撤销可复用对应夹具，明确实测层级。若本机可读而对端被拒，核对插件版本、令牌是否仍有效以及是否确由该次同步应用，再用一次受控对照判定设备绑定。证据不足时保留未判定，已证实绑定则交付本机支持边界。[现有插件和双端证据](2026-11-19-source-session-followup.md)
-- [ ] **C · Komiic 1.6.11。** 复用固定插件的成功读图、临期刷新、刷新 401 时零图片请求证据；对比当前两端的 Cookie 应用、退出与同名不同路径保留。只对具体缺口补一个定向失败场景。按上方入口自行注册，登录后确认线上最小 Cookie 组及期限，验证双向接收和重启后读图，随后启用经证实的生产声明。注册受阻时记录具体步骤，继续 D。
+- [x] **C · Komiic 1.6.11。** 复用固定插件的成功读图、临期刷新、刷新 401 时零图片请求证据；对比当前两端的 Cookie 应用、退出与同名不同路径保留。只对具体缺口补一个定向失败场景。按上方入口自行注册，登录后确认线上最小 Cookie 组及期限，验证双向接收和重启后读图，随后启用经证实的生产声明。注册受阻时记录具体步骤，继续 D。
 - [ ] **D · CCC 1.6.4。** 复用 A 与 S3b 的签名插件、原生 WebView 归还、原目录使用新实例和取消保留旧账号的证据。从 CCC 登录页进入注册，成功后核实线上令牌、伴随 Cookie 和刷新关系；证据充分后补生产声明，经同一同步空间分别向 Windows、Android 归还，原插件读取同账号目录及图片，再核对撤销和相邻域数据保留。夹具里的空认证 Cookie 组只用于本地测试。注册受阻时交付本地归还证据和具体断点。
 
 ## 无人值守时如何推进
@@ -48,6 +48,8 @@ B、C、D 均为「夹具通过、线上待验」。三源实际登录和受保�
 
 再漫画独立 HTTPS 对照使用原插件的登录参数，`/v1/login/passwd` 与随后的令牌登录账号接口均返回 HTTP 200、业务码 0。收到的 JWT 有效期约 30 天。用两个独立客户端再次登录时签发了新旧两个令牌，两者当场都能返回同一账号。Windows 从固定签名 1.6.2 原设置回调登录得到目录，清空本机设置里的用户名及密码后原客户端仍用令牌读到同一账号。匿名账号请求返回 HTTP 200、业务码 99，账号数据为空。受控检查的榜单章节在两种状态下均可读，登录专属章节、实际设备绑定和同步双向仍待验。证据见 `.gradle-coordinator/zaimanhua-live-socks.log`。
 
+Android API 36 也经固定签名 1.6.2 的原设置回调登录成功。清空本机账号与密码字段后，原插件仍通过访问令牌读取同一账号和目录。该用例使用全新隔离应用配置，结果见 `.gradle-coordinator/zaimanhua-live-android-art/`。双端该轮各自登录，只证明服务器能识别该账号和令牌。携带本轮同步代次在空白接收端打开源，以及保护章节差异，另行验收。
+
 Komiic 线上 HTTPS 探针中，匿名 `accountQuery` 返回 HTTP 200 且无账号，登录及复制到独立 HTTP 客户端后均读到同一账号。登录响应签发一枚持久 `komiic-access-token`，属性为 `Domain=komiic.com`、`Path=/`、`Secure`，`Max-Age=2592000`，同时发送两枚旧范围删除指令。`/auth/refresh` 返回 200 并更换该 Cookie，账号保持一致。`/auth/logout` 返回 200 并清除当前客户端的账号状态，独立客户端留存的副本仍返回同一账号。以原插件使用的阅读页 Referer 请求一个站点可访问图片，匿名和登录均为 200，因此图片字节需与账号查询共同验证。以上为独立 HTTP 探针。当前生产同步合同只接收 host-only Cookie，Komiic 实际域 Cookie 无法直接使用该合同。原插件及双端同步结果另验。
 
 Windows 的固定 Komiic APK 线上基线发现真实目录排序抛出 `ClassCastException`。`komiic-directory-red` 用该签名 APK 和两章回环夹具复现，原 DEX 创建的比较器对象在 APK 转换后退化为普通 `Object`。修复只对原 APK 摘要完全匹配的转换恢复原本的比较器分配。旧转换经 `komiic-reconversion-red` 复现缺少重转换提示，现通过现有入口提示该固定版本重新转换。最终 `komiic-directory-final` 通过两项 Komiic 用例、44 项转换及元数据定向回归和格式检查。线上用例从真实登录和账号查询继续，经原插件读取目录、页列表和图片字节。此项证实 Windows 读图，跨端同步与冷启动后的读图证据仍待补。
@@ -55,3 +57,9 @@ Windows 的固定 Komiic APK 线上基线发现真实目录排序抛出 `ClassCa
 CCC 在注册后同一隔离浏览器的独立标签页仍显示已登录。精确网站来源存在 JWT 访问令牌、不透明刷新令牌和账号 ID，本轮未观察到 `isTaskSign`。首页与登录页 URL 观察到六项网页统计 Cookie。`/member` 使用应用同款 `device: web_desktop` 请求头复验时，匿名返回 401，仅加访问令牌并禁用 Cookie 后返回 200，账号 ID 一致。该对照只支持账号证明的最小材料，令牌刷新、保护目录和图片是否依赖伴随材料，以及 Windows／Android 原生归还和跨端接收仍待验。
 
 Komiic 精确域 Cookie 本地接线已验证。Windows 在生产签名安装和平台适配器上复现旧 host-only 声明拒绝站点域 Cookie，随后验证精确采集、替换、清除及同名异路径保留。Android API 36 用原生 Cookie 属性读回验证冷写入，后续独立进程验证冷删除，并回归原签名插件的读图与刷新。第二阶段首次在测试执行前遇到既有通知初始化崩溃，重启同一隔离配置、重装同一测试 APK 后两项通过。证据见 `.gradle-coordinator/komiic-exact-domain-red3.log`、`.gradle-coordinator/komiic-domain-android-green-apks.log`、`.gradle-coordinator/komiic-domain-android-green-native-apks-art/` 及同名 `-resume-install-test-art/`。当前仍需两端经同一同步空间交换真实站点会话。
+
+Komiic 在全新 Android API 36 隔离配置用固定签名 APK 验证了匿名账号查询为空、真实网站登录后账号存在、原插件读取目录、页列表和实际图片字节。原生读取核对了域 Cookie 的作用域、Secure 属性和有效期。用例通过后清理了隔离应用数据，证据见 `.gradle-coordinator/komiic-online-android-art/`。
+
+Komiic 用 Windows 与 Android 的生产声明经同一受密码保护的 Git API 夹具双向接收。空白 Android 重启后收到 Windows 发布的同一枚 Cookie，读取同一账号及原插件目录和图片。Android 在官网刷新出新 Cookie 后发布，另一套空白 Windows 配置核对了新 Cookie、本测试账号和原插件读图。重新打开接收配置后仍可读图。逐次材料和账号比对使用本轮随机 HMAC，记录仅保留测试结果。Windows 官网退出经生产确认链发布撤销，Android 应用撤销后回到匿名，两端均保留同名异路径 Cookie。早期 Android 复跑在测试夹具的双运行时接管同一同步任务时触发所有权检查。隔离夹具改为单运行时后通过，生产所有权检查继续生效。退出 HTTP 证据的八项定向测试、范围内格式检查、Android 两个 APK 构建和 Windows／Android 实际双向验收均通过。证据见 `.gradle-coordinator/komiic-production-and-logout-final.log`、`.gradle-coordinator/komiic-isolated-owner-apks.log` 与 `.gradle-coordinator/komiic-production-live-9/`。
+
+CCC 官网网页脚本通过 `POST /token` 和 `refresh_token` 授权刷新，会把响应中的访问令牌与刷新令牌写回本地，并用 `GET /member` 读取账号。退出调用 `DELETE /token` 并清除网页会话键。后续重新打开隔离浏览器时官网跳到登录页，重新登录需要 CAPTCHA，尚无实际服务端刷新轮换、旧令牌失效、跨设备刷新与撤销证据。原生归还和相邻数据保留继续由 S3b 和本地清除夹具覆盖，线上 CCC 同步声明保持待验。[官网脚本](https://www.creative-comic.tw/js/app.3733dbea.js) · [S3b 原生归还与清除证据](2026-11-20-source-session-delivery.md)

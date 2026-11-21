@@ -14,6 +14,7 @@ data class InstalledCookieSessionSource(
     val origin: String,
     val trusted: Boolean,
     val registrationId: String,
+    val versionCode: Long? = null,
 )
 
 /** Metadata-only catalog shared by both platforms. No Cookie authority is read during enumeration. */
@@ -33,12 +34,17 @@ class DeclaredCookieSessionCatalog(
                 it.origin,
                 it.trusted.toString(),
                 it.registrationId,
+                it.versionCode?.toString().orEmpty(),
             )
         }
         val revision = digest(listOf(processEpoch, registrationRevision) + catalogIdentity)
         return sources.map { item ->
-            val contract = contracts.find(item.identity, item.origin)
-            val group = if (contract == null) listOf(item) else sources.filter { contract.owns(it.identity, it.origin) }
+            val contract = contracts.find(item.identity, item.origin, item.versionCode)
+            val group = if (contract == null) {
+                listOf(item)
+            } else {
+                sources.filter { contract.owns(it.identity, it.origin, it.versionCode) }
+            }
             val complete = contract != null && group.map { it.identity.sourceId }.toSet() == contract.sourceIds &&
                 group.size == contract.sourceIds.size
             val sharing = group.mapTo(linkedSetOf()) { it.identity }

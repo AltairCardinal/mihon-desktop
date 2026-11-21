@@ -20,6 +20,7 @@ class SourceSessionCookieContract(
     val origin: String,
     cookieKeys: Set<CookieKey>,
     val domain: SourceSessionCookieDomain = SourceSessionCookieDomain.HOST_ONLY,
+    val ownerVersionCode: Long? = null,
 ) {
     val sourceIds = sourceIds.toSet()
     val cookieKeys = cookieKeys.toSet()
@@ -31,6 +32,7 @@ class SourceSessionCookieContract(
         require(signerSha256.matches(Regex("[0-9a-f]{64}")) && signerSha256 != "0".repeat(64))
         require(this.sourceIds.isNotEmpty() && this.sourceIds.size <= 256 && this.sourceIds.all { it >= 0 })
         require(SourceSessionScope.canonicalOrigin(origin) == origin)
+        require(ownerVersionCode == null || ownerVersionCode > 0L)
         if (domain == SourceSessionCookieDomain.EXACT_SITE_DOMAIN) {
             val site = checkNotNull(origin.toHttpUrlOrNull())
             require(site.isHttps && site.port == 443 && site.topPrivateDomain() == host)
@@ -47,9 +49,10 @@ class SourceSessionCookieContract(
         )
     }
 
-    fun owns(source: SourceSessionSourceIdentity, sourceOrigin: String): Boolean =
+    fun owns(source: SourceSessionSourceIdentity, sourceOrigin: String, versionCode: Long? = null): Boolean =
         source.ownerPackage == ownerPackage && source.signerSha256 == signerSha256 &&
-            source.sourceId in sourceIds && sourceOrigin == origin
+            source.sourceId in sourceIds && sourceOrigin == origin &&
+            (ownerVersionCode == null || ownerVersionCode == versionCode)
 
     fun project(cookies: List<SessionCookie>): List<SessionCookie> = cookies.filter { it.key in cookieKeys }
 
@@ -94,8 +97,11 @@ class SourceSessionCookieContract(
 class SourceSessionCookieContracts(contracts: List<SourceSessionCookieContract> = emptyList()) {
     private val contracts = contracts.toList()
 
-    fun find(source: SourceSessionSourceIdentity, origin: String): SourceSessionCookieContract? =
-        contracts.filter { it.owns(source, origin) }.singleOrNull()
+    fun find(
+        source: SourceSessionSourceIdentity,
+        origin: String,
+        versionCode: Long? = null,
+    ): SourceSessionCookieContract? = contracts.filter { it.owns(source, origin, versionCode) }.singleOrNull()
 
     fun observedKeysByScope(): Map<String, Set<CookieKey>> = if (contracts.size <= 32) {
         contracts.groupBy(SourceSessionCookieContract::canonicalScopeKey).mapNotNull { (scope, declarations) ->
@@ -104,4 +110,22 @@ class SourceSessionCookieContracts(contracts: List<SourceSessionCookieContract> 
     } else {
         emptyMap()
     }
+
+    companion object {
+        fun production() = SourceSessionCookieContracts(listOf(KomiicSourceSession.cookieContract))
+    }
+}
+
+object KomiicSourceSession {
+    val cookieContract = SourceSessionCookieContract(
+        id = "komiic-access",
+        version = 1,
+        ownerPackage = "eu.kanade.tachiyomi.extension.zh.komiic",
+        signerSha256 = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2",
+        sourceIds = setOf(792_932_060_924_485_302L),
+        origin = "https://komiic.com:443",
+        cookieKeys = setOf(CookieKey("komiic-access-token", "komiic.com", "/")),
+        domain = SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
+        ownerVersionCode = 106011L,
+    )
 }

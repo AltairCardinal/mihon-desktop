@@ -11,10 +11,39 @@ import mihon.domain.sync.session.SourceSessionScope
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 
 class SourceSessionLogoutHttpTest {
+    @Test
+    fun `default host-only contract proves only the complete HTTP 204 deletion`() {
+        MockWebServer().use { server ->
+            server.start()
+            val contract = contract(server, setOf("sid"))
+            val client = OkHttpClient()
+            for (code in listOf(204, 200)) {
+                server.enqueue(
+                    MockResponse.Builder().code(code)
+                        .addHeader("Set-Cookie", "sid=; Path=/; Max-Age=0").build(),
+                )
+                val request = SourceSessionLogoutHttp.request(contract).newBuilder()
+                    .header("Cookie", "sid=value").build()
+                client.newCall(request).execute().use { response ->
+                    assertEquals(
+                        code == 204,
+                        SourceSessionLogoutHttp.verifies(
+                            contract,
+                            listOf(cookie(server)),
+                            response,
+                            System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     @Test
     fun `partial preimage cannot prove logout of a complete declared group`() {
         MockWebServer().use { server ->

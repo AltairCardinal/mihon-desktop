@@ -11,6 +11,7 @@ data class SourceSessionSourceTrust(
     val identity: SourceSessionSourceIdentity,
     val trusted: Boolean,
     val registrationId: String,
+    val versionCode: Long? = null,
 ) {
     override fun toString() = "SourceSessionSourceTrust(<redacted>)"
 }

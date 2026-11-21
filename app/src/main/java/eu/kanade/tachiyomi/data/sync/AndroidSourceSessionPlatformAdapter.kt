@@ -91,7 +91,13 @@ class AndroidSourceSessionPlatformAdapter(
                 val origin = SourceSessionScope.canonicalOrigin(url.newBuilder().encodedPath("/").build().toString())
                     ?: return@mapNotNull null
                 val trust = trustResolver(source)
-                InstalledCookieSessionSource(trust.identity, origin, trust.trusted, trust.registrationId)
+                InstalledCookieSessionSource(
+                    trust.identity,
+                    origin,
+                    trust.trusted,
+                    trust.registrationId,
+                    trust.versionCode,
+                )
             },
             registrationRevision(),
         )

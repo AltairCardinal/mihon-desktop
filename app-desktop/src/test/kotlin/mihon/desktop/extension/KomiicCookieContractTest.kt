@@ -25,7 +25,6 @@ import mihon.domain.extension.model.ExtensionArtifact
 import mihon.domain.extension.model.ExtensionSourceDescriptor
 import mihon.domain.extension.model.RepositoryIdentity
 import mihon.domain.extension.service.ExtensionInstallState
-import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
 import mihon.domain.sync.session.SourceSessionCookieDomain
 import mihon.domain.sync.session.SourceSessionScope
@@ -91,66 +90,24 @@ class KomiicCookieContractTest {
                         artifactProvider = { _, destination -> apk.copyTo(destination, overwrite = true) },
                     ).use { manager ->
                         phase = "fixed-signed-install"
-                        check(manager.installExtension(artifact(host)) is ExtensionInstallState.Installed)
+                        val artifact = KomiicWebsiteFixture.artifact(host)
+                        check(manager.installExtension(artifact) is ExtensionInstallState.Installed)
                         val source = manager.getInstalledSources().filterIsInstance<HttpSource>().single()
                         check(source.baseUrl == "https://$host" && manager.sourceSessionTrust(source).trusted)
 
                         phase = "anonymous-account"
-                        check(accountId(anonymous) == null)
+                        check(KomiicWebsiteFixture.accountId(anonymous) == null)
                         phase = "website-login"
-                        val credential = Sb07RealExtensionFixture.readWindowsTestCredential("Mihon-Test-Komiic")
-                        val login = buildJsonObject {
-                            put("email", credential.username)
-                            put("password", credential.password)
-                        }
-                        post(client, "/api/login", login.toString()).use { response ->
-                            check(response.isSuccessful) { "Login HTTP ${response.code}" }
-                        }
+                        KomiicWebsiteFixture.signIn(client)
                         val cookie = helper.cookieJar.get("https://$host/".toHttpUrl())
                             .single { it.name == "komiic-access-token" }
                         check(cookie.domain == host && cookie.path == "/" && cookie.secure && cookie.persistent)
                         check(!cookie.hostOnly)
 
                         phase = "authenticated-account"
-                        check(accountId(client) != null)
-                        phase = "eligible-catalog-item"
-                        val listing = buildJsonObject {
-                            put("operationName", "recentUpdate")
-                            put(
-                                "query",
-                                "query recentUpdate(\$pagination: Pagination!){recentUpdate(pagination:\$pagination){id warnings}}",
-                            )
-                            putJsonObject("variables") {
-                                putJsonObject("pagination") {
-                                    put("limit", 8)
-                                    put("offset", 0)
-                                    put("orderBy", "DATE_UPDATED")
-                                    put("asc", false)
-                                }
-                            }
-                        }
-                        val comicId = query(client, listing.toString()).getValue("recentUpdate").jsonArray
-                            .map { it.jsonObject }
-                            .first {
-                                it["warnings"] == null || it["warnings"] == JsonNull ||
-                                    it["warnings"]?.jsonArray?.isEmpty() == true
-                            }
-                            .getValue("id").jsonPrimitive.content
-                        check(comicId.matches(Regex("[A-Za-z0-9_-]+")))
-                        val manga = SManga.create().apply { url = "/comic/$comicId" }
+                        check(KomiicWebsiteFixture.accountId(client) != null)
                         phase = "original-plugin-image"
-                        val chapter = source.getMangaUpdate(
-                            manga,
-                            chapters = emptyList(),
-                            fetchDetails = false,
-                            fetchChapters = true,
-                        ).chapters.first()
-                        val page = source.getPageList(chapter).first()
-                        checkNotNull(resolveSourceImageResponse(source, page)).use { response ->
-                            check(response.isSuccessful)
-                            check(response.body.contentType()?.type == "image")
-                            check(!response.body.source().exhausted())
-                        }
+                        KomiicWebsiteFixture.readImage(source, client)
                         println(
                             "KOMIIC_LIVE signedOriginal=true accountPresent=true imageReceived=true exactDomainCookie=true",
                         )
@@ -189,48 +146,6 @@ class KomiicCookieContractTest {
                 }
             })
 
-    private suspend fun post(client: OkHttpClient, path: String, json: String) = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url("https://komiic.com$path")
-            .header("Origin", "https://komiic.com")
-            .header("Accept", "application/json")
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-            )
-            .post(json.toRequestBody("application/json".toMediaType()))
-            .build()
-        client.newCall(request).execute()
-    }
-
-    private suspend fun query(client: OkHttpClient, json: String) = post(client, "/api/query", json).use {
-        check(it.isSuccessful) { "Query HTTP ${it.code}" }
-        Json.parseToJsonElement(it.body.string()).jsonObject["data"]
-            ?.takeUnless { data -> data == JsonNull }?.jsonObject ?: buildJsonObject {}
-    }
-
-    private suspend fun accountId(client: OkHttpClient): String? =
-        query(client, """{"operationName":"accountQuery","query":"query accountQuery { account { id } }"}""")["account"]
-            ?.takeUnless { it == JsonNull }?.jsonObject?.get("id")?.jsonPrimitive?.content?.takeUnless { it == "0" }
-
-    private fun artifact(host: String) = ExtensionArtifact(
-        name = "Komiic",
-        packageName = "eu.kanade.tachiyomi.extension.zh.komiic",
-        versionCode = 106011L,
-        versionName = "1.6.11",
-        language = "zh",
-        isNsfw = false,
-        sources = listOf(ExtensionSourceDescriptor(792_932_060_924_485_302L, "zh", "Komiic", "https://$host")),
-        repository = RepositoryIdentity(
-            "https://fixture.invalid/repo",
-            "Komiic",
-            Sb07RealExtensionFixture.SIGNER,
-        ),
-        downloadUrl = "https://fixture.invalid/komiic.apk",
-        iconUrl = "",
-        declaredSha256 = "25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e",
-    )
-
     @Test
     fun `signed APK refreshes the image Cookie through the production desktop client`(@TempDir root: File) =
         runBlocking<Unit> {
@@ -241,6 +156,7 @@ class KomiicCookieContractTest {
                 val host = "komiic.com"
                 val origin = "https://$host/".toHttpUrl()
                 val helper = Injekt.get<DesktopNetworkHelper>()
+                val contracts = Injekt.get<SourceSessionCookieContracts>()
                 val apk = Sb07RealExtensionFixture.artifact("komiic", "apk")
                 val fresh = token(expiresInSeconds = 7200)
                 val expiring = token(expiresInSeconds = 120)
@@ -289,7 +205,7 @@ class KomiicCookieContractTest {
                         loader = DesktopExtensionLoader(root.resolve("extensions")),
                         artifactProvider = { _, destination -> apk.copyTo(destination, overwrite = true) },
                     ).use { manager ->
-                        val artifact = artifact(host)
+                        val artifact = KomiicWebsiteFixture.artifact(host)
                         val descriptor = artifact.sources.single()
                         suspend fun assertRejected(candidate: ExtensionArtifact, message: String) {
                             val failure = assertInstanceOf(
@@ -374,21 +290,21 @@ class KomiicCookieContractTest {
                         putCookie("$domainCookie=; Max-Age=0; Secure; Path=/")
                         putCookie("$domainCookie=$fresh; Domain=$host; Max-Age=3600; Secure; Path=/")
                         putCookie("$domainCookie=neighbor; Max-Age=3600; Secure; Path=/local")
-                        val contract = SourceSessionCookieContract(
-                            id = "komiic-1.6.11",
-                            version = 1,
-                            ownerPackage = artifact.packageName,
-                            signerSha256 = Sb07RealExtensionFixture.SIGNER,
-                            sourceIds = setOf(source.id),
-                            origin = checkNotNull(SourceSessionScope.canonicalOrigin(origin.toString())),
-                            cookieKeys = setOf(CookieKey(domainCookie, host, "/")),
-                            domain = SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
-                        )
+                        val trust = manager.sourceSessionTrust(source)
+                        val canonicalOrigin = checkNotNull(SourceSessionScope.canonicalOrigin(origin.toString()))
+                        val contract =
+                            checkNotNull(contracts.find(trust.identity, canonicalOrigin, trust.versionCode)) {
+                                "The production catalog must declare the fixed Komiic session"
+                            }
+                        assertEquals(null, contracts.find(trust.identity, canonicalOrigin, 106012L))
+                        assertEquals(null, contracts.find(trust.identity, canonicalOrigin))
+                        assertEquals(SourceSessionCookieDomain.EXACT_SITE_DOMAIN, contract.domain)
+                        assertEquals(setOf(CookieKey(domainCookie, host, "/")), contract.cookieKeys)
                         val adapter = DesktopSourceSessionPlatformAdapter(
                             helper.cookieJar,
                             { listOf(source) },
                             manager::sourceSessionTrust,
-                            contracts = SourceSessionCookieContracts(listOf(contract)),
+                            contracts = contracts,
                         )
                         val candidate = adapter.candidates("komiic-domain-cookie-fixture", 1).single()
                         val captured = checkNotNull(adapter.capture(candidate)) {
@@ -442,4 +358,99 @@ class KomiicCookieContractTest {
         val payload = Base64.getEncoder().withoutPadding().encodeToString("{\"exp\":$expires}".encodeToByteArray())
         return "test.$payload.fake"
     }
+}
+
+internal object KomiicWebsiteFixture {
+    suspend fun signIn(client: OkHttpClient) {
+        val credential = Sb07RealExtensionFixture.readWindowsTestCredential("Mihon-Test-Komiic")
+        val login = buildJsonObject {
+            put("email", credential.username)
+            put("password", credential.password)
+        }
+        post(client, "/api/login", login.toString()).use { response ->
+            check(response.isSuccessful) { "Login HTTP ${response.code}" }
+        }
+    }
+
+    suspend fun readImage(source: HttpSource, client: OkHttpClient) {
+        val listing = buildJsonObject {
+            put("operationName", "recentUpdate")
+            put(
+                "query",
+                "query recentUpdate(\$pagination: Pagination!){recentUpdate(pagination:\$pagination){id warnings}}",
+            )
+            putJsonObject("variables") {
+                putJsonObject("pagination") {
+                    put("limit", 8)
+                    put("offset", 0)
+                    put("orderBy", "DATE_UPDATED")
+                    put("asc", false)
+                }
+            }
+        }
+        val comicId = query(client, listing.toString()).getValue("recentUpdate").jsonArray
+            .map { it.jsonObject }
+            .first {
+                it["warnings"] == null || it["warnings"] == JsonNull ||
+                    it["warnings"]?.jsonArray?.isEmpty() == true
+            }
+            .getValue("id").jsonPrimitive.content
+        check(comicId.matches(Regex("[A-Za-z0-9_-]+")))
+        val manga = SManga.create().apply { url = "/comic/$comicId" }
+        val chapter = source.getMangaUpdate(
+            manga,
+            chapters = emptyList(),
+            fetchDetails = false,
+            fetchChapters = true,
+        ).chapters.first()
+        val page = source.getPageList(chapter).first()
+        checkNotNull(resolveSourceImageResponse(source, page)).use { response ->
+            check(response.isSuccessful)
+            check(response.body.contentType()?.type == "image")
+            check(!response.body.source().exhausted())
+        }
+    }
+
+    private suspend fun post(client: OkHttpClient, path: String, json: String) = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("https://komiic.com$path")
+            .header("Origin", "https://komiic.com")
+            .header("Accept", "application/json")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            )
+            .post(json.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(request).execute()
+    }
+
+    private suspend fun query(client: OkHttpClient, json: String) = post(client, "/api/query", json).use {
+        check(it.isSuccessful) { "Query HTTP ${it.code}" }
+        Json.parseToJsonElement(it.body.string()).jsonObject["data"]
+            ?.takeUnless { data -> data == JsonNull }?.jsonObject ?: buildJsonObject {}
+    }
+
+    suspend fun accountId(client: OkHttpClient): String? =
+        query(client, """{"operationName":"accountQuery","query":"query accountQuery { account { id } }"}""")["account"]
+            ?.takeUnless { it == JsonNull }?.jsonObject?.get("id")?.takeUnless { it == JsonNull }
+            ?.jsonPrimitive?.content?.takeUnless { it.isBlank() || it == "0" }
+
+    fun artifact(host: String) = ExtensionArtifact(
+        name = "Komiic",
+        packageName = "eu.kanade.tachiyomi.extension.zh.komiic",
+        versionCode = 106011L,
+        versionName = "1.6.11",
+        language = "zh",
+        isNsfw = false,
+        sources = listOf(ExtensionSourceDescriptor(792_932_060_924_485_302L, "zh", "Komiic", "https://$host")),
+        repository = RepositoryIdentity(
+            "https://fixture.invalid/repo",
+            "Komiic",
+            Sb07RealExtensionFixture.SIGNER,
+        ),
+        downloadUrl = "https://fixture.invalid/komiic.apk",
+        iconUrl = "",
+        declaredSha256 = "25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e",
+    )
 }

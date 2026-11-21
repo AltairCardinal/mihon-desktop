@@ -2,7 +2,9 @@ package mihon.data.sync.session
 
 import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.network.SessionCookie
+import mihon.domain.sync.session.SourceSessionCookieDomain
 import mihon.domain.sync.session.SourceSessionLogoutContract
+import mihon.domain.sync.session.SourceSessionLogoutResponseEvidence
 import okhttp3.CacheControl
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -36,13 +38,48 @@ object SourceSessionLogoutHttp {
                     listOf("${cookie.name}=${cookie.value}")
             }
         val rawDeletionHeaders = network.headers.values("Set-Cookie")
+        val commonEvidence = response.priorResponse == null &&
+            network.request.url == endpoint && network.request.method == "POST" && exactPreimage &&
+            response.headers.values("Set-Cookie") == rawDeletionHeaders
+        if (!commonEvidence) return false
+        if (contract.responseEvidence == SourceSessionLogoutResponseEvidence.KOMIIC_EXACT_SITE_DOMAIN) {
+            return response.code == 200 && network.code == 200 && response.cacheResponse == null &&
+                response.request.url == endpoint && response.request.method == "POST" &&
+                preimage.all { contract.cookieContract.accepts(it, nowMillis) } &&
+                verifiesKomiicDeletions(rawDeletionHeaders, nowMillis)
+        }
         val deletes = rawDeletionHeaders.mapNotNull { line ->
             Cookie.parse(endpoint, line)?.takeIf { it.persistent && it.hostOnly && it.expiresAt <= nowMillis }
                 ?.let { CookieKey(it.name, it.domain, it.path) }
         }.toSet()
-        return response.code == 204 && network.code == 204 && response.priorResponse == null &&
-            network.request.url == endpoint && network.request.method == "POST" && exactPreimage &&
-            deletes == contract.cookieContract.cookieKeys && rawDeletionHeaders.size == deletes.size &&
-            response.headers.values("Set-Cookie") == rawDeletionHeaders
+        return contract.cookieContract.domain == SourceSessionCookieDomain.HOST_ONLY &&
+            response.code == 204 && network.code == 204 &&
+            deletes == contract.cookieContract.cookieKeys && rawDeletionHeaders.size == deletes.size
+    }
+
+    /** The legacy test-domain header is recognized as evidence only; it never becomes a native write target. */
+    private fun verifiesKomiicDeletions(headers: List<String>, nowMillis: Long): Boolean {
+        if (headers.size != 3) return false
+        val scopes = headers.map { line ->
+            val attributes = line.split(';').drop(1).map { it.trim() }
+            val names = attributes.map { it.substringBefore('=').lowercase() }
+            if (names.distinct().size != names.size || "partitioned" in names) return false
+            val maxAge = attributes.singleOrNull { it.substringBefore('=').equals("max-age", ignoreCase = true) }
+                ?.substringAfter('=', "")?.trim()
+            if (maxAge != "0") return false
+            val domain = attributes.singleOrNull { it.substringBefore('=').equals("domain", ignoreCase = true) }
+                ?.substringAfter('=', "")?.trim()?.removePrefix(".")?.lowercase()
+            if (domain != null && domain !in setOf("komiic.com", "komiic.test")) return false
+            // Parse the otherwise inapplicable legacy Domain header without requesting or mutating that domain.
+            val url = checkNotNull("https://${domain ?: "komiic.com"}/auth/logout".toHttpUrlOrNull())
+            val cookie = Cookie.parse(url, line) ?: return false
+            if (cookie.name != "komiic-access-token" || !cookie.persistent || !cookie.secure ||
+                cookie.path != "/" || cookie.expiresAt > nowMillis || cookie.hostOnly != (domain == null)
+            ) {
+                return false
+            }
+            cookie.domain to cookie.hostOnly
+        }
+        return scopes.toSet() == setOf("komiic.test" to false, "komiic.com" to true, "komiic.com" to false)
     }
 }

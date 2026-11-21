@@ -149,8 +149,8 @@ class DomainModule : InjektModule {
     override fun InjektRegistrar.registerInjectables() {
         addSingletonFactory<SyncSecureStore> { AndroidSyncSecureStore(get<Application>()) }
         addSingletonFactory { mihon.data.sync.session.AuthSessionStore(get()) }
-        addSingletonFactory { mihon.domain.sync.session.SourceSessionCookieContracts() }
-        addSingletonFactory { mihon.domain.sync.session.SourceSessionLogoutContracts() }
+        addSingletonFactory { mihon.domain.sync.session.SourceSessionCookieContracts.production() }
+        addSingletonFactory { mihon.domain.sync.session.SourceSessionLogoutContracts.production() }
         addSingletonFactory<mihon.data.sync.session.SourceSessionPlatformAdapter> {
             val sources = get<SourceManager>()
             val extensions = get<ExtensionManager>()

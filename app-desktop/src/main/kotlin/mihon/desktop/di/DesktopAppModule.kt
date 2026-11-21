@@ -3,6 +3,7 @@ package mihon.desktop.di
 import android.app.Application
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.sun.jna.Platform
 import dev.mihon.injekt.patchInjekt
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -364,9 +365,9 @@ internal suspend fun initDesktopDIForTest(
     deviceConditionsOverride: mihon.desktop.platform.DesktopDeviceConditions? = null,
     syncRepositoryScope: mihon.data.sync.auth.SyncRepositoryScope = mihon.data.sync.auth.SyncRepositoryScope.Default,
     sourceSessionCookieContracts: mihon.domain.sync.session.SourceSessionCookieContracts =
-        mihon.domain.sync.session.SourceSessionCookieContracts(),
+        mihon.domain.sync.session.SourceSessionCookieContracts.production(),
     sourceSessionLogoutContracts: mihon.desktop.sync.DesktopSourceLogoutContracts =
-        mihon.desktop.sync.DesktopSourceLogoutContracts(),
+        mihon.desktop.sync.DesktopSourceLogoutContracts.production(),
 ): DesktopTestDIContext {
     activeDesktopTestDIContext?.closeAndJoin()
     patchInjekt()
@@ -894,9 +895,17 @@ private fun registerDesktopTracking(
 internal fun initDomainLayer(
     handler: DatabaseHandler,
     sourceSessionCookieContracts: mihon.domain.sync.session.SourceSessionCookieContracts =
-        mihon.domain.sync.session.SourceSessionCookieContracts(),
+        if (Platform.isWindows()) {
+            mihon.domain.sync.session.SourceSessionCookieContracts.production()
+        } else {
+            mihon.domain.sync.session.SourceSessionCookieContracts()
+        },
     sourceSessionLogoutContracts: mihon.desktop.sync.DesktopSourceLogoutContracts =
-        mihon.desktop.sync.DesktopSourceLogoutContracts(),
+        if (Platform.isWindows()) {
+            mihon.desktop.sync.DesktopSourceLogoutContracts.production()
+        } else {
+            mihon.desktop.sync.DesktopSourceLogoutContracts()
+        },
 ) {
     Injekt.addSingleton(sourceSessionCookieContracts)
     Injekt.addSingleton(sourceSessionLogoutContracts)

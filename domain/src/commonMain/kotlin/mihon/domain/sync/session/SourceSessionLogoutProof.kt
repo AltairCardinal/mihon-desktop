@@ -41,16 +41,27 @@ class SourceSessionLogoutProof(
     override fun toString() = "SourceSessionLogoutProof(<redacted>)"
 }
 
+enum class SourceSessionLogoutResponseEvidence { HOST_ONLY_NO_CONTENT, KOMIIC_EXACT_SITE_DOMAIN }
+
 /** Host-owned evidence for a particular signed source, not an extension-authored URL callback. */
 data class SourceSessionLogoutContract(
     val cookieContract: SourceSessionCookieContract,
     val encodedPath: String,
+    val responseEvidence: SourceSessionLogoutResponseEvidence =
+        SourceSessionLogoutResponseEvidence.HOST_ONLY_NO_CONTENT,
 ) {
     init {
         val root = requireNotNull(cookieContract.origin.toHttpUrlOrNull())
         require(encodedPath.startsWith('/') && !encodedPath.startsWith("//"))
         require(encodedPath.length <= 2048 && encodedPath.none { it <= ' ' || it in "?#\\" })
         require(root.newBuilder().encodedPath(encodedPath).build().encodedPath == encodedPath)
+        if (responseEvidence == SourceSessionLogoutResponseEvidence.KOMIIC_EXACT_SITE_DOMAIN) {
+            require(
+                cookieContract.canonicalScopeKey() == KomiicSourceSession.cookieContract.canonicalScopeKey() &&
+                    cookieContract.ownerVersionCode == KomiicSourceSession.cookieContract.ownerVersionCode &&
+                    encodedPath == "/auth/logout",
+            )
+        }
     }
 }
 
@@ -61,4 +72,16 @@ class SourceSessionLogoutContracts(contracts: List<SourceSessionLogoutContract> 
         cookieContract?.let { cookie ->
             contracts.singleOrNull { it.cookieContract.canonicalScopeKey() == cookie.canonicalScopeKey() }
         }
+
+    companion object {
+        fun production() = SourceSessionLogoutContracts(
+            listOf(
+                SourceSessionLogoutContract(
+                    KomiicSourceSession.cookieContract,
+                    "/auth/logout",
+                    SourceSessionLogoutResponseEvidence.KOMIIC_EXACT_SITE_DOMAIN,
+                ),
+            ),
+        )
+    }
 }
