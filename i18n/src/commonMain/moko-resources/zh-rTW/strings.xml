@@ -379,6 +379,7 @@
     <string name="requires_app_restart">需要重新啟動應用程式以套用</string>
     <string name="source_session_ccc_clear_title">清除這部裝置的 CCC 登入？</string>
     <string name="source_session_ccc_return_limited">CCC 登入歸還需要已驗證的工作階段資料宣告。你仍可繼續使用網頁。</string>
+    <string name="source_session_ccc_prepare_failed">暫時無法準備 CCC 隔離登入，原帳號已保留。請重試或關閉此頁面。</string>
     <string name="source_session_ccc_clear_body">重新啟動 Mihon 後，應用程式會清除儲存的 CCC 網頁登入資料，以及此頁面可見且只限目前主機的 Cookie。其他裝置仍保持登入。</string>
     <string name="label_network">網路</string>
     <string name="tapping_inverted_both">全部</string>

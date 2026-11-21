@@ -167,7 +167,11 @@ internal class AndroidCreativeComicBrowserReturn private constructor(
     private fun unchangedCookies(): Boolean = snapshot(network, contract)?.toSet() == originalCookies.toSet()
 
     companion object {
-        data class Entry(val relevant: Boolean, val session: AndroidCreativeComicBrowserReturn? = null)
+        data class Entry(
+            val relevant: Boolean,
+            val session: AndroidCreativeComicBrowserReturn? = null,
+            val preparationFailed: Boolean = false,
+        )
 
         suspend fun open(context: Context, sourceId: Long?, url: String): Entry {
             val source = sourceId?.let { Injekt.get<SourceManager>().get(it) } ?: return Entry(false)
@@ -179,18 +183,25 @@ internal class AndroidCreativeComicBrowserReturn private constructor(
             ) {
                 return Entry(false)
             }
-            val contract = Injekt.get<AndroidCreativeComicReturnContracts>().find(source) ?: return Entry(true)
-            val network = Injekt.get<NetworkHelper>()
-            val base = snapshot(network, contract) ?: return Entry(true)
-            val store = Injekt.get<SyncSecureStore>()
-            val before = withContext(Dispatchers.IO) { store.read(AndroidCreativeComicReturnStorage.KEY) }
-            val lease = AndroidCreativeComicCandidate.open(source) ?: return Entry(true)
-            return Entry(
-                true,
-                AndroidCreativeComicBrowserReturn(
-                    context.applicationContext, source, lease, contract, base, before, store, network, extensions,
-                ),
-            )
+            return try {
+                val contract = Injekt.get<AndroidCreativeComicReturnContracts>().find(source) ?: return Entry(true)
+                val network = Injekt.get<NetworkHelper>()
+                val base = snapshot(network, contract) ?: return Entry(relevant = true, preparationFailed = true)
+                val store = Injekt.get<SyncSecureStore>()
+                val before = withContext(Dispatchers.IO) { store.read(AndroidCreativeComicReturnStorage.KEY) }
+                val lease = AndroidCreativeComicCandidate.open(source)
+                    ?: return Entry(relevant = true, preparationFailed = true)
+                Entry(
+                    true,
+                    AndroidCreativeComicBrowserReturn(
+                        context.applicationContext, source, lease, contract, base, before, store, network, extensions,
+                    ),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Entry(relevant = true, preparationFailed = true)
+            }
         }
 
         private fun snapshot(

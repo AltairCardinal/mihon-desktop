@@ -770,6 +770,7 @@
     <string name="source_session_recovery_pending">Website session recovery is pending. Close this page and retry after recovery.</string>
     <string name="source_session_ccc_clear_title">Clear CCC login on this device?</string>
     <string name="source_session_ccc_return_limited">CCC login return needs a verified session contract. You can continue using the webpage.</string>
+    <string name="source_session_ccc_prepare_failed">Could not prepare isolated CCC login. Your current account is preserved. Retry or close this page.</string>
     <string name="source_session_ccc_clear_body">Restart Mihon to clear the saved CCC website login and the host-only cookies visible on this page. Other devices stay signed in.</string>
     <string name="pref_auto_clear_chapter_cache">Clear chapter cache on app launch</string>
     <string name="export">Export</string>

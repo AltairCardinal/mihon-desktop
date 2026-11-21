@@ -3,16 +3,20 @@ package eu.kanade.tachiyomi.data.sync
 import android.content.Context
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.Profile
 import androidx.webkit.WebViewCompat
 import cafe.adriel.voyager.navigator.CurrentScreen
 import cafe.adriel.voyager.navigator.Navigator
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
+import eu.kanade.presentation.util.Screen
 import eu.kanade.presentation.webview.WebViewScreenContent
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
@@ -46,6 +50,7 @@ import uy.kohesive.injekt.api.addFactory
 import uy.kohesive.injekt.api.get
 import java.io.IOException
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
@@ -157,7 +162,170 @@ class AndroidCreativeComicBrowserReturnInstrumentationTest {
     }
 
     @Test
+    fun failedCandidatePreparationKeepsTheOriginalAccountAndRetriesInIsolation() =
+        failedCandidatePreparation(AndroidCreativeComicReturnStorage.KEY, retry = true)
+
+    @Test
+    fun failedCandidateJournalKeepsTheOriginalAccountAndAllowsSystemBack() =
+        failedCandidatePreparation("source-session.android.ccc-candidate.v1", retry = false)
+
+    private fun failedCandidatePreparation(failedKey: String, retry: Boolean) = runBlocking<Unit> {
+        compose.waitUntil(10_000) {
+            CreativeComicAndroidClient.clearAdmissionStatus == CreativeComicAndroidClient.ClearAdmissionStatus.Ready
+        }
+        val declaration = Injekt.get<AndroidCreativeComicReturnContracts>()
+        val store = Injekt.get<SyncSecureStore>()
+        val before = store.read(AndroidCreativeComicReturnStorage.KEY)
+        val contract = AndroidCreativeComicReturnContract(
+            setOf(SITE.toHttpUrl(), "https://api.creative-comic.tw/book".toHttpUrl()),
+            setOf(CookieKey("sid", "api.creative-comic.tw", "/")),
+        )
+        val reads = AtomicInteger()
+        val fixture = AndroidCreativeComicStorageContractInstrumentationTest()
+        Injekt.addFactory<AndroidCreativeComicReturnContracts> { AndroidCreativeComicReturnContracts { contract } }
+        try {
+            fixture.exerciseSignedFixture(null) { original, _ ->
+                val failingStore = object : SyncSecureStore by store {
+                    override suspend fun read(key: String): String? {
+                        if (key == failedKey) {
+                            reads.incrementAndGet()
+                            throw IOException("Synthetic candidate preparation read failure")
+                        }
+                        return store.read(key)
+                    }
+                }
+                Injekt.addFactory<SyncSecureStore> { failingStore }
+                val peer = AtomicReference<WebView?>()
+                val home = PreparationHome()
+                var navigation: Navigator? = null
+                compose.setContent {
+                    TachiyomiPreviewTheme {
+                        Navigator(home) { navigator ->
+                            navigation = navigator
+                            val current = navigator.lastItem
+                            if (current is WebViewScreen) {
+                                current.Content { context -> fixturePage(context, fixture.accountFixture.tokenB, peer) }
+                            } else {
+                                CurrentScreen()
+                            }
+                        }
+                    }
+                }
+                try {
+                    compose.runOnIdle { navigation!!.push(WebViewScreen(SITE, "CCC preparation fixture", original.id)) }
+                    compose.waitUntil(15_000) { reads.get() > 0 }
+                    compose.waitUntil(15_000) {
+                        peer.get() != null || compose.onAllNodes(
+                            androidx.compose.ui.test.hasText(
+                                compose.activity.getString(MR.strings.source_session_ccc_prepare_failed.resourceId),
+                            ),
+                        ).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    compose.waitForIdle()
+                    assertEquals(
+                        "Preparation failure must never construct the ordinary-profile webpage",
+                        null,
+                        peer.get(),
+                    )
+                    assertEquals(before, store.read(AndroidCreativeComicReturnStorage.KEY))
+                    assertTrue(fixture.accountFixture.accountRequests.isEmpty())
+                    assertEquals("alpha-key", original.getImageUrl(Page(0, "fixture-page")).substringAfter('#'))
+                    assertEquals(
+                        "Bearer ${fixture.accountFixture.tokenA}",
+                        fixture.accountFixture.requests.last().headers["Authorization"],
+                    )
+                    compose.onNodeWithText(
+                        compose.activity.getString(MR.strings.source_session_ccc_prepare_failed.resourceId),
+                    ).assertIsDisplayed()
+                    Injekt.addFactory<SyncSecureStore> { store }
+                    if (retry) {
+                        compose.onNodeWithText(
+                            compose.activity.getString(MR.strings.action_retry.resourceId),
+                        ).performClick()
+                        compose.waitUntil(15_000) { peer.get() != null }
+                        assertTrue(
+                            withContext(Dispatchers.Main) {
+                                WebViewCompat.getProfile(peer.get()!!).name.startsWith("mihon-ccc-candidate-")
+                            },
+                        )
+                    } else {
+                        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+                        compose.waitUntil(15_000) { navigation?.lastItem === home }
+                        assertEquals(null, peer.get())
+                    }
+                } finally {
+                    Injekt.addFactory<SyncSecureStore> { store }
+                    compose.runOnIdle { compose.activity.setContentView(android.widget.FrameLayout(compose.activity)) }
+                }
+                false
+            }
+        } finally {
+            Injekt.addFactory<SyncSecureStore> { store }
+            Injekt.addFactory<AndroidCreativeComicReturnContracts> { declaration }
+        }
+    }
+
+    @Test
     fun nativeReturnCommitsTheCandidateAndTheFixedPluginReadsItsProtectedImage() = exercise(Outcome.Return)
+
+    @Test
+    fun missingReturnDeclarationKeepsTheOrdinaryWebsiteAndLimitedNotice() = runBlocking<Unit> {
+        compose.waitUntil(10_000) {
+            CreativeComicAndroidClient.clearAdmissionStatus == CreativeComicAndroidClient.ClearAdmissionStatus.Ready
+        }
+        val declaration = Injekt.get<AndroidCreativeComicReturnContracts>()
+        val fixture = AndroidCreativeComicStorageContractInstrumentationTest()
+        Injekt.addFactory<AndroidCreativeComicReturnContracts> { AndroidCreativeComicReturnContracts { null } }
+        try {
+            fixture.exerciseSignedFixture(null) { original, _ ->
+                val peer = AtomicReference<WebView?>()
+                compose.setContent {
+                    TachiyomiPreviewTheme {
+                        WebViewScreenContent(
+                            onNavigateUp = {},
+                            initialTitle = "CCC limited website fixture",
+                            url = SITE,
+                            sourceId = original.id,
+                            onShare = {},
+                            onOpenInBrowser = {},
+                            onClearCookies = {},
+                            nativeWebViewFactory = { context ->
+                                object : WebView(context) {
+                                    override fun loadUrl(url: String, additionalHttpHeaders: Map<String, String>) =
+                                        loadUrl(url)
+
+                                    override fun loadUrl(url: String) {
+                                        loadDataWithBaseURL(
+                                            SITE,
+                                            "<html>Ordinary CCC website</html>",
+                                            "text/html",
+                                            "UTF-8",
+                                            null,
+                                        )
+                                    }
+                                }.also { peer.set(it) }
+                            },
+                        )
+                    }
+                }
+                try {
+                    compose.waitUntil(15_000) { peer.get() != null }
+                    assertEquals(
+                        Profile.DEFAULT_PROFILE_NAME,
+                        withContext(Dispatchers.Main) { WebViewCompat.getProfile(peer.get()!!).name },
+                    )
+                    compose.onNodeWithText(
+                        compose.activity.getString(MR.strings.source_session_ccc_return_limited.resourceId),
+                    ).assertIsDisplayed()
+                } finally {
+                    compose.runOnIdle { compose.activity.setContentView(android.widget.FrameLayout(compose.activity)) }
+                }
+                false
+            }
+        } finally {
+            Injekt.addFactory<AndroidCreativeComicReturnContracts> { declaration }
+        }
+    }
 
     @Test
     fun cancellingTheNativeCandidateKeepsTheOriginalAccountAndPublishesNothing() = exercise(Outcome.Cancel)
@@ -435,5 +603,10 @@ class AndroidCreativeComicBrowserReturnInstrumentationTest {
 
     private companion object {
         const val SITE = "https://www.creative-comic.tw/"
+    }
+
+    private class PreparationHome : Screen() {
+        @Composable
+        override fun Content() = Text("CCC preparation fixture home")
     }
 }

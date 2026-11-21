@@ -101,9 +101,11 @@ fun WebViewScreenContent(
     var returnEntry by remember(sourceId, url) {
         mutableStateOf<AndroidCreativeComicBrowserReturn.Companion.Entry?>(null)
     }
-    LaunchedEffect(sourceId, url) {
+    var openAttempt by remember(sourceId, url) { mutableStateOf(0) }
+    LaunchedEffect(sourceId, url, openAttempt) {
         var opened: AndroidCreativeComicBrowserReturn.Companion.Entry? = null
         try {
+            returnEntry = null
             opened = try {
                 AndroidCreativeComicBrowserReturn.open(context, sourceId, url)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -120,6 +122,26 @@ fun WebViewScreenContent(
     val entry = returnEntry
     if (entry == null) {
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        return
+    }
+    if (entry.preparationFailed) {
+        Scaffold(
+            topBar = {
+                AppBar(
+                    title = initialTitle,
+                    subtitle = url,
+                    navigateUp = onNavigateUp,
+                    navigationIcon = Icons.Outlined.Close,
+                )
+            },
+        ) { contentPadding ->
+            Column(Modifier.padding(contentPadding)) {
+                WarningBanner(textRes = MR.strings.source_session_ccc_prepare_failed)
+                TextButton(onClick = { openAttempt++ }) {
+                    Text(stringResource(MR.strings.action_retry))
+                }
+            }
+        }
         return
     }
     val returnedSession = entry.session
