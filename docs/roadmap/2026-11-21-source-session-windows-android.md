@@ -94,3 +94,5 @@ CCC 双向采用同一受密码保护的本机 Git API 测试空间。原生网�
 python scripts/gradle-coordinator.py run --key ccc-native-pair-<run> -- .\gradlew.bat :app-desktop:nativeWindowTest --tests 'mihon.desktop.sync.CreativeComicLiveSessionPairTest.native website login returns through production sync to empty Android' -PincludeSourceBrowserNative=true -PincludeSourceBrowserVisibleFixture=true --offline --no-parallel --max-workers=1 --console=plain --no-daemon
 python scripts/ccc-native-pair-receive.py --serial <emulator-NNNN> --avd <专用AVD名> --host-apk <app-x86_64-debug.apk> --test-apk <app-debug-androidTest.apk> --ccc-apk <原版CCC-1.6.4.apk>
 ```
+
+**B 再漫画补充选样。** 2026-11-22，通过账号接口确认专用账号已登录后，以匿名和登录两种状态分别请求固定插件使用的作品详情。《嗜癖者的玛丽亚》（87281）在官网和插件详情接口都返回空目录。另从官网最近更新选取六部日漫，逐一以官网作品编号核对；再核对已登录个人中心一页推荐的全部六项。两组的每一项在两种状态下均返回零章节，其中推荐页有三部标记需要登录。先前四部原创的受测章节则均可匿名读完页表。官网等级页显示测试账号为 Lv0，升一级的条件包含绑定手机号和积分达到 1；作品接口没有说明不可读与等级之间的关系。此次未取得登录后开放的章节，因此没有请求这些作品的图片，也没有重跑双端冷接收。脱敏记录位于工作树的 `.gradle-coordinator/` 下，包括 `zaimanhua-maria-website-control.log`、`zaimanhua-japanese-directed.log`、`zaimanhua-official-recommendations.log`、`zaimanhua-official-recommendations-rest.log` 和 `zaimanhua-official-level.log`。
