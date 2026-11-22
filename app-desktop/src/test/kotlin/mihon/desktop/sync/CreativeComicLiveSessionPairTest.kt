@@ -1,8 +1,11 @@
 package mihon.desktop.sync
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.window.launchApplication
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -17,6 +20,8 @@ import mihon.data.sync.session.AuthSourceSessionExchangePort
 import mihon.data.sync.session.CreativeComicAccessContract
 import mihon.data.sync.session.CreativeComicAccountProof
 import mihon.data.sync.transport.GitHubSyncTransport
+import mihon.desktop.DesktopUiDependencies
+import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.extension.CreativeComicBrowserStorage
 import mihon.desktop.extension.DesktopExtensionManager
@@ -25,10 +30,14 @@ import mihon.desktop.extension.Sb07RealExtensionFixture
 import mihon.desktop.extension.resolveSourceImageResponse
 import mihon.desktop.platform.CredentialBackend
 import mihon.desktop.platform.DesktopNetworkHelper
+import mihon.desktop.platform.browser.DesktopSourceBrowserController
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.reader.SourcePageFetcher
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.GlobalNetworkMode
 import mihon.desktop.settings.PluginNetworkMode
+import mihon.desktop.ui.browse.SourceBrowserEntryPort
+import mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost
 import mihon.domain.extension.model.ExtensionArtifact
 import mihon.domain.extension.model.ExtensionSourceDescriptor
 import mihon.domain.extension.model.RepositoryIdentity
@@ -62,7 +71,116 @@ import javax.crypto.spec.SecretKeySpec
 @EnabledOnOs(OS.WINDOWS)
 class CreativeComicLiveSessionPairTest {
     @Test
-    fun `short lived signed CCC session returns through both production peers`(@TempDir root: File) = runBlocking<Unit> {
+    @Tag("native-window")
+    @Tag("source-browser-visible-fixture")
+    fun `native website login returns through production sync to empty Android`(
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        val handoff = System.getenv("MIHON_CCC_NATIVE_EXCHANGE_DIR")?.let(::File)
+        assumeTrue(handoff?.isDirectory == true)
+        checkNotNull(handoff)
+        Sb07RealExtensionFixture.isolatePreferences()
+        val jar = Sb07RealExtensionFixture.artifact("creativecomic")
+        val key = ByteArray(32).also(SecureRandom()::nextBytes)
+        var phase = "windows-native-login"
+        try {
+            SourceSessionCrossDeviceFixture(jar).use { fixture ->
+                val api = "http://127.0.0.1:${fixture.git.server.port}"
+                MemoryCredentials().use { credentials ->
+                    withProfile(
+                        root.resolve("native-sender"),
+                        credentials,
+                        fixture,
+                        api,
+                        jar,
+                        nativeBrowser = true,
+                    ) { profile ->
+                        val material = SyncSpaceCrypto.create(SPACE, 1, PASSWORD)
+                        check(
+                            GitHubSyncTransport(profile.network.client, {
+                                FIXTURE_TOKEN
+                            }, api, spaceMaterial = material)
+                                .initialize(fixture.repository, SPACE, 1) is SyncInitializationResult.Initialized,
+                        )
+                        join(profile.runtime)
+                        val original = profile.source()
+                        check(profile.token() == null && fixture.sessionWires().isEmpty())
+                        awaitNativeReturn(original, handoff)
+                        check(profile.source() !== original)
+                        val token = checkNotNull(profile.token())
+                        val verified =
+                            CreativeComicAccountProof().verify(profile.network.clientForSource(original.id), token)
+                                as? CreativeComicAccountProof.Result.Verified ?: error("CCC account proof failed")
+                        val first = proof(key, "token", token)
+                        val uid = proof(key, "account", verified.accountId)
+                        profile.proveAndRead(key, first, uid)
+                        phase = "windows-publish"
+                        syncUntil(profile.runtime) { fixture.sessionWires().isNotEmpty() }
+                        check(fixture.sessionWires().single().size > 0)
+                        handoff.resolve("account-proof.bin").writeBytes(key + uid + first)
+                        handoff.resolve("windows-ready.properties").writeText("gitPort=${fixture.git.server.port}\n")
+                        phase = "android-receive-and-reopen"
+                        await(handoff, "android-received")
+                        await(handoff, "android-reopened")
+                        println(
+                            "CCC_NATIVE_PAIR windowsNativeReturned=true windowsPublished=true androidBlankReceived=true androidReopened=true",
+                        )
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            println("CCC_NATIVE_PAIR interruptedPhase=$phase")
+            handoff.resolve("windows-failed").createNewFile()
+            throw cancelled
+        } catch (error: Exception) {
+            println("CCC_NATIVE_PAIR failedPhase=$phase exceptionType=${error.javaClass.simpleName}")
+            error.stackTrace.firstOrNull()?.let { println("CCC_NATIVE_PAIR frame=${it.className}:${it.lineNumber}") }
+            handoff.resolve("windows-failed").createNewFile()
+            error("CCC native pair failed during $phase")
+        } finally {
+            key.fill(0)
+            handoff.resolve("account-proof.bin").delete()
+        }
+    }
+
+    private suspend fun awaitNativeReturn(source: HttpSource, handoff: File) = coroutineScope {
+        val controller = Injekt.get<DesktopSourceBrowserController>()
+        val ui = DesktopUiDependencies.fromInjekt()
+        val browser = launchApplication {
+            CompositionLocalProvider(LocalDesktopUiDependencies provides ui) {
+                DesktopSourceBrowserRuntimeHost(controller, Injekt.get(), ui.securityPreferences, ui.appPreferences)
+            }
+        }
+        try {
+            Injekt.get<SourceBrowserEntryPort>().open(source.id, source, "$WEBSITE/zh/login").getOrThrow()
+            val session = checkNotNull(controller.activeSession.value)
+            val ready = withTimeout(45_000) {
+                session.state.first { it.phase != DesktopSourceBrowserSession.Phase.Opening }
+            }
+            println("CCC_NATIVE_PAIR browserPhase=${ready.phase} openReason=${ready.openReason}")
+            check(ready.phase == DesktopSourceBrowserSession.Phase.Ready) { "Native CCC browser failed: $ready" }
+            handoff.resolve("windows-native-browser-ready").writeText("pid=${ProcessHandle.current().pid()}\n")
+            val returned = withTimeout(900_000) {
+                session.state.first {
+                    it.phase == DesktopSourceBrowserSession.Phase.Closed ||
+                        it.phase == DesktopSourceBrowserSession.Phase.Failed ||
+                        it.phase == DesktopSourceBrowserSession.Phase.CleanupPending
+                }
+            }
+            println("CCC_NATIVE_PAIR browserPhase=${returned.phase} feedback=${controller.feedback.value}")
+            check(returned.phase == DesktopSourceBrowserSession.Phase.Closed && controller.feedback.value == null) {
+                "Native CCC return failed: ${returned.phase} / ${controller.feedback.value}"
+            }
+        } finally {
+            controller.closeAndJoin()
+            browser.cancel()
+        }
+    }
+
+    @Test
+    fun `short lived signed CCC session returns through both production peers`(
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
         val exchange = System.getenv("MIHON_CCC_EXCHANGE_DIR")?.let(::File)
         assumeTrue(exchange?.isDirectory == true)
         val handoff = checkNotNull(exchange)
@@ -81,7 +199,9 @@ class CreativeComicLiveSessionPairTest {
                     withProfile(root.resolve("sender"), credentials, fixture, api, jar, seed = token) { profile ->
                         val material = SyncSpaceCrypto.create(SPACE, 1, PASSWORD)
                         check(
-                            GitHubSyncTransport(profile.network.client, { FIXTURE_TOKEN }, api, spaceMaterial = material)
+                            GitHubSyncTransport(profile.network.client, {
+                                FIXTURE_TOKEN
+                            }, api, spaceMaterial = material)
                                 .initialize(fixture.repository, SPACE, 1) is SyncInitializationResult.Initialized,
                         )
                         join(profile.runtime)
@@ -117,10 +237,13 @@ class CreativeComicLiveSessionPairTest {
                         join(profile.runtime)
                         val original = profile.source()
                         (profile.runtime.panel as SyncPanelController)
-                            .dispatch(SyncPanelAction.RevokeSourceSessionAcrossDevices(CreativeComicAccessContract.SOURCE_ID))
+                            .dispatch(
+                                SyncPanelAction.RevokeSourceSessionAcrossDevices(CreativeComicAccessContract.SOURCE_ID),
+                            )
                         withTimeout(20_000) {
                             profile.port.scopeStates.first {
-                                it[CreativeComicAccessContract.SOURCE_ID]?.deliveryState == AuthScopeDeliveryState.REVOKED
+                                it[CreativeComicAccessContract.SOURCE_ID]?.deliveryState ==
+                                    AuthScopeDeliveryState.REVOKED
                             }
                         }
                         check(profile.token() == null && profile.source() !== original)
@@ -130,7 +253,9 @@ class CreativeComicLiveSessionPairTest {
                 handoff.resolve("windows-revoked").createNewFile()
                 phase = "android-receives-revoke"
                 await(handoff, "android-revoked")
-                println("CCC_PAIR windowsPublished=true androidPublished=true bothOriginalImages=true revokeApplied=true")
+                println(
+                    "CCC_PAIR windowsPublished=true androidPublished=true bothOriginalImages=true revokeApplied=true",
+                )
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -155,6 +280,7 @@ class CreativeComicLiveSessionPairTest {
         jar: File,
         install: Boolean = true,
         seed: String? = null,
+        nativeBrowser: Boolean = false,
         action: suspend (Profile) -> Unit,
     ) {
         val previous = Injekt
@@ -162,7 +288,8 @@ class CreativeComicLiveSessionPairTest {
             val routing = DesktopAppPreferences(preferences.store)
             routing.globalNetworkMode.set(GlobalNetworkMode.DIRECT)
             routing.pluginNetworkMode(CreativeComicAccessContract.PACKAGE).set(PluginNetworkMode.MANUAL)
-            routing.pluginProxyUrl(CreativeComicAccessContract.PACKAGE).set("socks5://127.0.0.1:10808")
+            val proxyScheme = if (nativeBrowser) "http" else "socks5"
+            routing.pluginProxyUrl(CreativeComicAccessContract.PACKAGE).set("$proxyScheme://127.0.0.1:10808")
             val profile = initDesktopDIForTest(
                 directory,
                 preferences.store,
@@ -226,7 +353,10 @@ class CreativeComicLiveSessionPairTest {
             val chapter = source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = true)
                 .chapters.single { it.url == "591" }
             val page = source.getPageList(chapter).first()
-            if (page.imageUrl.isNullOrBlank()) page.imageUrl = SourcePageFetcher(source, source.client).resolveImageUrl(page)
+            if (page.imageUrl.isNullOrBlank()) {
+                page.imageUrl =
+                    SourcePageFetcher(source, source.client).resolveImageUrl(page)
+            }
             checkNotNull(resolveSourceImageResponse(source, page)).use { response ->
                 check(response.isSuccessful && response.body.contentType()?.type == "image")
                 check(response.body.source().readByteArray(16).size == 16)

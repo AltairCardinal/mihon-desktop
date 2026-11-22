@@ -13,9 +13,9 @@
 ## 实施与验收
 
 - [x] **A · Android CCC 进入隔离登录失败时保留原账号。** 从审查发现入手，在已识别固定 CCC、已有测试声明的条件下，让打开候选时的安全存储读取抛错。经实际网页入口确认是否误入普通 profile。复现后在识别出 CCC 的边界保留失败状态，提供退出或重试；核对默认网页未加载、原会话可继续请求、候选未发布。保留无线上声明时既有的普通网页和受限提示，以及其他图源的常规入口。覆盖对应原生用例及受影响的已有成功路径。若无法复现，记录触发条件和实测行为，不凭静态怀疑改代码。[网页入口](../../app/src/main/java/eu/kanade/presentation/webview/WebViewScreenContent.kt) · [既有原生测试](../../app/src/androidTest/java/eu/kanade/tachiyomi/data/sync/AndroidCreativeComicBrowserReturnInstrumentationTest.kt)
-- [x] **B · 再漫画 1.6.2，优先完成一个真实源。** 复用已固定签名的 JAR/APK、原插件设置回调和原偏好节点，用获准账号先取得本机登录和受保护章节的基线。再核对访问令牌的有效期、轮换及跨设备使用条件，仅为证据支持的材料接入按源导入/导出。以同一账号做两个独立方向：Windows 登录 → 空白 Android 接收 → 原插件读同账号保护资源；Android 经原回调产生新会话 → 空白 Windows 接收 → 再读保护资源。反向测试清除的是隔离接收配置，保留可识别的同步代次，排除缓存和沿用旧账号。密码留在本机；第二账号切换、过期、开关停用及退出撤销可复用对应夹具，明确实测层级。若本机可读而对端被拒，核对插件版本、令牌是否仍有效以及是否确由该次同步应用，再用一次受控对照判定设备绑定。证据不足时保留未判定，已证实绑定则交付本机支持边界。[现有插件和双端证据](2026-11-19-source-session-followup.md)
+- [ ] **B · 再漫画 1.6.2，优先完成一个真实源。** 复用已固定签名的 JAR/APK、原插件设置回调和原偏好节点，用获准账号先取得本机登录和受保护章节的基线。再核对访问令牌的有效期、轮换及跨设备使用条件，仅为证据支持的材料接入按源导入/导出。以同一账号做两个独立方向：Windows 登录 → 空白 Android 接收 → 原插件读同账号保护资源；Android 经原回调产生新会话 → 空白 Windows 接收 → 再读保护资源。反向测试清除的是隔离接收配置，保留可识别的同步代次，排除缓存和沿用旧账号。密码留在本机；第二账号切换、过期、开关停用及退出撤销可复用对应夹具，明确实测层级。若本机可读而对端被拒，核对插件版本、令牌是否仍有效以及是否确由该次同步应用，再用一次受控对照判定设备绑定。证据不足时保留未判定，已证实绑定则交付本机支持边界。[现有插件和双端证据](2026-11-19-source-session-followup.md)
 - [x] **C · Komiic 1.6.11。** 复用固定插件的成功读图、临期刷新、刷新 401 时零图片请求证据；对比当前两端的 Cookie 应用、退出与同名不同路径保留。只对具体缺口补一个定向失败场景。按上方入口自行注册，登录后确认线上最小 Cookie 组及期限，验证双向接收和重启后读图，随后启用经证实的生产声明。注册受阻时记录具体步骤，继续 D。
-- [x] **D · CCC 1.6.4。** 复用 A 与 S3b 的签名插件、原生 WebView 归还、原目录使用新实例和取消保留旧账号的证据。从 CCC 登录页进入注册，成功后核实线上令牌、伴随 Cookie 和刷新关系；证据充分后补生产声明，经同一同步空间分别向 Windows、Android 归还，原插件读取同账号目录及图片，再核对撤销和相邻域数据保留。夹具里的空认证 Cookie 组只用于本地测试。注册受阻时交付本地归还证据和具体断点。
+- [ ] **D · CCC 1.6.4。** 复用 A 与 S3b 的签名插件、原生 WebView 归还、原目录使用新实例和取消保留旧账号的证据。从 CCC 登录页进入注册，成功后核实线上令牌、伴随 Cookie 和刷新关系；证据充分后补生产声明，经同一同步空间分别向 Windows、Android 归还，原插件读取同账号目录及图片，再核对撤销和相邻域数据保留。夹具里的空认证 Cookie 组只用于本地测试。注册受阻时交付本地归还证据和具体断点。
 
 ## 无人值守时如何推进
 
@@ -81,3 +81,16 @@ CCC 专用账号通过官网登录验证码后，`/token` 和 `/member` 均返�
 CCC 双向采用同一受密码保护的本机 Git API 测试空间。原生网页归还用受控候选页面复验。线上双向以官网签发的访问令牌作为既有归还槽的测试输入，使用生产同步传送。全新 Android 接收 Windows 发布的会话并重启复验。官网轮换后，Android 发送新令牌，全新 Windows 接收并重新打开。两端均核对了同账号、实际令牌 HMAC、签名原插件的新实例、目录和实际图片字节。Windows 经应用的按源撤销入口清除会话，Android 同步后以新原插件实例保持匿名，两端保留相邻路径数据。双向验收结束后，官网退出清空会话键，留存的访问令牌请求 `/member` 返回 401。证据见 `.gradle-coordinator/ccc-d-pair-windows-1.log` 和 `.gradle-coordinator/ccc-d-pair-live-1/android-art/result.json`。
 
 首次识别账号导致同轮同步提前退出的问题已修复，定向测试验证一次有界重授权，停用再启用产生的新授权不能在旧运行中使用。Android 排空超时和取消、Windows 排空取消导致原实例无法继续请求的问题已修复，持有真实原插件响应的回归均通过。最终定向格式、共享合同、Windows 原生和生产接线、Android 两个 Debug APK 构建、Android API 36 排空和 S3b 原生归还复验均通过。证据见 `.gradle-coordinator/ccc-d-final-focused.log`、`.gradle-coordinator/ccc-d-android-drain-final-art/` 和 `.gradle-coordinator/ccc-d-final-s3b-art/`。
+
+## 2026-11-22 剩余线上验收
+
+**B 再漫画。** 已复核双向同步、重启及账号判据。专用账号无会员权益，匿名与登录查询账号的业务码分别为 99 与 0。此次从官网排行、最近更新选择四部原创作品，通过站点接口逐一比较；其目录分别含 127、10、1、1 个免费章节，各取最新一话，两种状态均允许读取，页数分别为 10、15、34、75。另两部候选在插件搜索中均无精确匹配。当前仍缺一话该账号可读且匿名被拒的站内样本；取得样本后可直接沿用已有双向接收用例验证。结果见工作树内 `.gradle-coordinator/zaimanhua-directed-catalog-probe-v2.log`。
+
+**D CCC。** Windows 专用配置调用生产浏览器入口后，Compose/WebView2 已在官网显示登录表单。官网对此邮箱登录要求人机验证。前次官网测试结束时已经退出，本轮没有可恢复的已认证应用内会话。此次在窗口就绪后取消，未发布令牌，Android 未执行接收、重启读图。本轮仅验证了接收器准备及清理路径。原有真实令牌双向和受控网页归还证据继续有效。记录见工作树内的 `.gradle-coordinator/ccc-native-pair-windows-live3.log`、`.gradle-coordinator/ccc-native-pair-live3/android-art/result.json` 和 `.gradle-coordinator/ccc-native-pair-close-verified.log`。
+
+**连续验收入口。** 复用上轮固定插件和隔离测试环境。在 Windows 发送端与 Android 接收脚本的环境中，将 `MIHON_CCC_NATIVE_EXCHANGE_DIR` 设为同一全新用户私有目录。Windows 经协调器运行以下定向测试；接收器使用已启动的专用空白 API 36 x86_64 模拟器。官网完成登录并点击返回后，测试自动检查原插件实例、账号与图片，发布会话，再等 Android 接收和重启后的验证结果。
+
+```powershell
+python scripts/gradle-coordinator.py run --key ccc-native-pair-<run> -- .\gradlew.bat :app-desktop:nativeWindowTest --tests 'mihon.desktop.sync.CreativeComicLiveSessionPairTest.native website login returns through production sync to empty Android' -PincludeSourceBrowserNative=true -PincludeSourceBrowserVisibleFixture=true --offline --no-parallel --max-workers=1 --console=plain --no-daemon
+python scripts/ccc-native-pair-receive.py --serial <emulator-NNNN> --avd <专用AVD名> --host-apk <app-x86_64-debug.apk> --test-apk <app-debug-androidTest.apk> --ccc-apk <原版CCC-1.6.4.apk>
+```
