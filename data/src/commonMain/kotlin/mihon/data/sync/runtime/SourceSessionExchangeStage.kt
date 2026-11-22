@@ -222,35 +222,103 @@ class SourceSessionExchangeStage(
             for ((index, candidate) in catalog.withIndex()) {
                 val initial = decisions[index]
                 if (!initial.effective) continue
-                // Every attempt reconciles first, including a newly enabled scope. No previous payload
-                // or reconciliation acknowledgement is reused by this provisional consumer.
-                val portable = portable(candidate) ?: continue
-                val admitted = candidate.copy(materials = candidate.materials.filter { it.id in portable.ids })
-                val active = AtomicBoolean(true)
-                val lease = createLease(
+                runCandidate(
                     descriptor,
                     candidate,
-                    initial.stamp,
+                    initial,
                     stillConnected,
                     owner,
-                    active,
                     nativeCommitUnderConnectionLock,
+                    localOnly,
+                    material,
                 )
-                try {
-                    if (localOnly) {
-                        if (lease.canTransfer(SourceSessionDirection.APPLY)) {
-                            port.recoverLocal(material, admitted, lease)
-                        }
-                    } else {
-                        if (!port.reconcile(admitted, initial.stamp, lease)) continue
-                        if (lease.canTransfer(SourceSessionDirection.PUBLISH)) port.exchange(admitted, lease)
-                    }
-                } finally {
-                    active.set(false)
+                val learned = candidateWithLearnedAccount(candidate, initial, descriptor, stillConnected)
+                if (learned != null) {
+                    runCandidate(
+                        descriptor,
+                        learned.first,
+                        learned.second,
+                        stillConnected,
+                        owner,
+                        nativeCommitUnderConnectionLock,
+                        localOnly,
+                        material,
+                    )
                 }
-                decisions[index] = evaluate(candidate, descriptor, stillConnected)
+                decisions[index] = evaluate(learned?.first ?: candidate, descriptor, stillConnected)
                 mutableDecisions.value = decisions.toList()
             }
+        }
+    }
+
+    private suspend fun runCandidate(
+        descriptor: SyncSpaceDescriptor,
+        candidate: SourceSessionExchangeCandidate,
+        decision: SourceSessionPolicyDecision,
+        stillConnected: suspend () -> Boolean,
+        owner: kotlinx.coroutines.Job,
+        nativeCommitUnderConnectionLock: Boolean,
+        localOnly: Boolean,
+        material: SyncSpaceMaterial,
+    ) {
+        if (!decision.effective) return
+        // A newly admitted consumer must reconcile under its own lease.
+        val portable = portable(candidate) ?: return
+        val admitted = candidate.copy(materials = candidate.materials.filter { it.id in portable.ids })
+        val active = AtomicBoolean(true)
+        val lease = createLease(
+            descriptor,
+            candidate,
+            decision.stamp,
+            stillConnected,
+            owner,
+            active,
+            nativeCommitUnderConnectionLock,
+        )
+        try {
+            if (localOnly) {
+                if (lease.canTransfer(SourceSessionDirection.APPLY)) port.recoverLocal(material, admitted, lease)
+            } else if (port.reconcile(admitted, decision.stamp, lease) && lease.canTransfer(SourceSessionDirection.PUBLISH)) {
+                port.exchange(admitted, lease)
+            }
+        } finally {
+            active.set(false)
+        }
+    }
+
+    /** A capture may resolve the current local account once. Any other change needs a later run. */
+    private suspend fun candidateWithLearnedAccount(
+        candidate: SourceSessionExchangeCandidate,
+        initial: SourceSessionPolicyDecision,
+        descriptor: SyncSpaceDescriptor,
+        stillConnected: suspend () -> Boolean,
+    ): Pair<SourceSessionExchangeCandidate, SourceSessionPolicyDecision>? {
+        if (candidate.scope.account != SourceSessionAccountIdentity.Unknown) return null
+        val current = catalog(descriptor)?.takeIf { it.size <= MAX_CANDIDATES } ?: return null
+        val learned = current.singleOrNull {
+            it.scope.source == candidate.scope.source && it.catalogRevision == candidate.catalogRevision &&
+                it.scope.account is SourceSessionAccountIdentity.Known
+        } ?: return null
+        val scope = learned.scope
+        val originalProjection = SourceSessionScope(
+            source = scope.source,
+            adapter = scope.adapter,
+            origins = scope.origins,
+            sharingSources = scope.sharingSources,
+            sharingComplete = scope.sharingComplete,
+            account = SourceSessionAccountIdentity.Unknown,
+            localEpoch = scope.localEpoch,
+        )
+        val connected = stillConnected()
+        // Compare and bind the learned projection under one policy snapshot. A grant changed before
+        // this lock cannot be renewed from the old run, and the new lease rechecks later changes.
+        return preferences.withCommittedPolicy {
+            val old = evaluateSnapshot(
+                learned.copy(scope = originalProjection), descriptor, connected, SourceSessionDirection.PUBLISH, null,
+            )
+            if (old != initial) return@withCommittedPolicy null
+            val fresh = evaluateSnapshot(learned, descriptor, connected, SourceSessionDirection.PUBLISH, null)
+            (learned to fresh).takeIf { fresh.effective }
         }
     }
 

@@ -576,7 +576,8 @@ class DesktopSourceBrowserController(
         } else {
             null
         }
-        owned.webProof = captured
+        val commitSnapshot = material?.cookieSnapshot ?: captured
+        owned.webProof = commitSnapshot
         val operation = DesktopPreparedBrowserCommit { claim ->
             val result = if (material == null) {
                 helper.sourceSessionApplier.apply(base, captured) {
@@ -588,7 +589,7 @@ class DesktopSourceBrowserController(
             }
             owned.result = result
             if (result is CookieApplyResult.Applied) {
-                owned.browserChanges.committed(base, captured, result.snapshot)
+                owned.browserChanges.committed(base, commitSnapshot, result.snapshot)
                 owned.imported.set(true)
                 BrowserCommitResult.Applied(
                     result.snapshot.cookies.mapTo(linkedSetOf()) {
@@ -658,6 +659,7 @@ class DesktopSourceBrowserController(
                 val client = helper.clientForSource(owned.sourceId).newBuilder().proxy(proxy).build()
                 creativeComicAccountProof.verify(client, token, owned.context.userAgent)
             },
+            runtime = creativeComicClearRuntime(),
             reject = { throw failWork(it) },
         )
     }

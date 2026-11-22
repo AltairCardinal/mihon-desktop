@@ -234,9 +234,14 @@ class ExtensionManager internal constructor(
     /** Load and validate the replacement before the single durable return decision. */
     internal suspend fun replaceCreativeComicAfterReturn(
         original: eu.kanade.tachiyomi.source.Source,
-        returnedToken: String,
+        returnedToken: String?,
         canCommit: () -> Boolean,
         persist: suspend () -> Boolean,
+        authorizeCommit: ((() -> Unit) -> Boolean) = { submit ->
+            submit()
+            true
+        },
+        onReplaced: (previousCatalogVersion: String, currentCatalogVersion: String) -> Unit = { _, _ -> },
     ): Boolean {
         if (withTimeoutOrNull(8_000) { isInitialized.first { it } } != true) return false
         val pkgName = CreativeComicAndroidClient.PACKAGE
@@ -256,20 +261,26 @@ class ExtensionManager internal constructor(
             val ready = replacement.withUpdateCheck()
             // Cancellation and installation replacement can win until this finite local CAS is claimed.
             // A successful CAS is durable even if a later inventory refresh or UI notification fails.
-            return synchronized(installationStateLock) {
-                if (!installationEventsLive || loadTokens[pkgName] !== token ||
-                    installedExtensionMapFlow.value[pkgName] !== old || pkgName in sourceSessionBlockedLoads ||
-                    !canCommit()
-                ) {
-                    return@synchronized false
+            var committed = false
+            val authorized = authorizeCommit {
+                synchronized(installationStateLock) {
+                    if (!installationEventsLive || loadTokens[pkgName] !== token ||
+                        installedExtensionMapFlow.value[pkgName] !== old || pkgName in sourceSessionBlockedLoads
+                    ) {
+                        return@synchronized
+                    }
+                    if (canCommit() && kotlinx.coroutines.runBlocking { persist() }) {
+                        val previousCatalogVersion = sourceSessionCatalogGeneration.toString()
+                        invalidateLoadToken(pkgName)
+                        installedExtensionMapFlow.update { it + (pkgName to ready) }
+                        sourceSessionBlockedLoads.remove(pkgName)
+                        sourceSessionCatalogGeneration++
+                        committed = true
+                        onReplaced(previousCatalogVersion, sourceSessionCatalogGeneration.toString())
+                    }
                 }
-                if (!kotlinx.coroutines.runBlocking { persist() }) return@synchronized false
-                invalidateLoadToken(pkgName)
-                installedExtensionMapFlow.update { it + (pkgName to ready) }
-                sourceSessionBlockedLoads.remove(pkgName)
-                sourceSessionCatalogGeneration++
-                true
-            }.also { committed ->
+            }
+            return (authorized && committed).also { committed ->
                 if (committed) {
                     runCatching { requestInventoryRefresh() }
                     runCatching { updatePendingUpdatesCount() }

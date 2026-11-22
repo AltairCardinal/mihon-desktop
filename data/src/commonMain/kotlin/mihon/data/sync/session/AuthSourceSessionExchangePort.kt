@@ -70,6 +70,8 @@ data class PlatformSessionCapture(
     val rawPreimageCookies: List<SessionCookie> = cookies,
     val logoutProof: SourceSessionLogoutProof? = null,
     val rawPreimageExtraMaterials: List<AuthMaterialItem> = extraMaterials,
+    /** A retained local preimage may be invalid for publication, for example after server-side expiry. */
+    val canPublish: Boolean = true,
 ) {
     override fun toString(): String =
         "PlatformSessionCapture(opGen=$localOperationGeneration, explicitDelete=$explicitDelete, cookies=${cookies.size})"
@@ -98,6 +100,7 @@ class PlatformSessionApplyPermit internal constructor(
     val expectedLocalGeneration: Long,
     private val lease: SourceSessionExchangeLease,
     private val existingAccount: SourceSessionAccountIdentity?,
+    val incomingAccount: SourceSessionAccountIdentity? = null,
 ) {
     suspend fun stillAllowed() = lease.canTransfer(SourceSessionDirection.APPLY, existingAccount)
 
@@ -696,6 +699,7 @@ class AuthSourceSessionExchangePort(
             }
             return
         }
+        if (!capture.canPublish) return
         val scope = store.scope(spaceId, generation, opaqueScopeId)
         val causal = scope?.causalState ?: AuthScopeCausalState()
         if (reportPausedScope(sourceId, opaqueScopeId, causal.status)) return
@@ -945,6 +949,7 @@ class AuthSourceSessionExchangePort(
                 }
                 val capture = platformAdapter.capture(candidate)
                     ?: return PlatformSessionApplyOutcome.Failed("local session unavailable")
+                if (!capture.canPublish) return PlatformSessionApplyOutcome.Failed("local session unavailable")
                 val causal = scope.causalState
                 val nextSeq = (causal.actorWatermarks[actorId] ?: 0L) + 1L
                 val parentRefs = (causal.heads.keys + causal.unacknowledgedRevokeIds).sorted()
@@ -1346,7 +1351,12 @@ class AuthSourceSessionExchangePort(
         }
         val clearScope = record.kind == AuthRecordKind.REVOKE
         val permit = if (lease?.allowsNativeCommit == true) {
-            PlatformSessionApplyPermit(expectedPreimage.localOperationGeneration, lease, existingAccountForLease)
+            PlatformSessionApplyPermit(
+                expectedPreimage.localOperationGeneration,
+                lease,
+                existingAccountForLease,
+                record.accountIdentity,
+            )
         } else {
             null
         }

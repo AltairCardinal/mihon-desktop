@@ -142,6 +142,9 @@ internal object AndroidCreativeComicCandidate {
         /** Exact declared request URLs only. Unknown native metadata is never interpreted as an empty group. */
         fun hasNoCookies(urls: Set<HttpUrl>): Boolean = isCurrent() && profile.hasNoCookies(urls) && isCurrent()
 
+        fun hasOnlyNonAccountCookies(contract: AndroidCreativeComicReturnContract): Boolean =
+            isCurrent() && profile.hasOnlyCookies(contract.urls, contract::accepts) && isCurrent()
+
         fun releaseBrowser(view: WebView, onReleased: () -> Unit = {}) {
             checkMain()
             val callbacks = browsers[view]

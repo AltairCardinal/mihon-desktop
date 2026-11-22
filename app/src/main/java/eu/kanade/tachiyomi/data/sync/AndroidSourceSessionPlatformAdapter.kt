@@ -7,13 +7,17 @@ import eu.kanade.tachiyomi.network.AndroidCookieJar
 import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.LocalCookieChange
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
 import mihon.data.sync.session.DeclaredCookieSessionCatalog
+import mihon.data.sync.session.CreativeComicAccessContract
 import mihon.data.sync.session.InstalledCookieSessionSource
 import mihon.data.sync.session.PlatformSessionApplyOutcome
 import mihon.data.sync.session.PlatformSessionApplyPermit
@@ -52,6 +56,7 @@ class AndroidSourceSessionPlatformAdapter(
     tokenSecureStore: SyncSecureStore? = null,
     tokenClient: OkHttpClient? = null,
     tokenClientProvider: (() -> OkHttpClient)? = null,
+    private val creativeComic: SourceSessionPlatformAdapter? = null,
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
     private val observedKeys = contracts.observedKeysByScope()
@@ -59,7 +64,8 @@ class AndroidSourceSessionPlatformAdapter(
     private val localPreserveKeys = hotProfilePreserveKeys.mapValues { it.value.toSet() }
     override val supportsHotApply get() = localPreserveKeys.isNotEmpty()
     override fun supportsHotApply(sourceId: Long): Boolean =
-        (sourceId == ZaimanhuaAccessTokenContract.SOURCE_ID && tokens != null) || supportsHotApply
+        (sourceId == ZaimanhuaAccessTokenContract.SOURCE_ID && tokens != null) ||
+            (sourceId == CreativeComicAccessContract.SOURCE_ID && creativeComic != null) || supportsHotApply
     private val tokens = tokenSecureStore?.let { store ->
         val proof = tokenClientProvider?.let(::ZaimanhuaAccountProof)
             ?: ZaimanhuaAccountProof(requireNotNull(tokenClient))
@@ -77,19 +83,14 @@ class AndroidSourceSessionPlatformAdapter(
     private fun isToken(candidate: SourceSessionExchangeCandidate) =
         candidate.scope.adapter == ZaimanhuaAccessTokenContract.ADAPTER
 
-    override fun localCookieChanges(authorizationVersion: () -> String) =
-        if (tokens ==
-            null
-        ) {
-            AndroidCookieChanges.localChanges.revisions(observedKeys, authorizationVersion)
-        } else {
-            combine(
-                AndroidCookieChanges.localChanges.revisions(observedKeys, authorizationVersion).onStart {
-                    emit(emptyMap())
-                },
-                tokens.localCookieChanges(authorizationVersion).onStart { emit(emptyMap()) },
-            ) { cookies, token -> cookies + token }
-        }
+    private fun isCreativeComic(candidate: SourceSessionExchangeCandidate) =
+        candidate.scope.adapter == CreativeComicAccessContract.ADAPTER
+
+    override fun localCookieChanges(authorizationVersion: () -> String): Flow<Map<String, LocalCookieChange>> = combine(
+        AndroidCookieChanges.localChanges.revisions(observedKeys, authorizationVersion).onStart { emit(emptyMap()) },
+        tokens?.localCookieChanges(authorizationVersion)?.onStart { emit(emptyMap()) } ?: flowOf(emptyMap()),
+        creativeComic?.localCookieChanges(authorizationVersion)?.onStart { emit(emptyMap()) } ?: flowOf(emptyMap()),
+    ) { cookies, token, ccc -> cookies + token + ccc }
 
     override fun localCookieCatalogVersion(): String = registrationRevision()
 
@@ -123,7 +124,8 @@ class AndroidSourceSessionPlatformAdapter(
     }
 
     override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
-        if (isToken(candidate)) tokens?.isCandidateCurrent(candidate) == true else authorized(candidate) != null
+        if (isCreativeComic(candidate)) creativeComic?.isCandidateCurrent(candidate) == true
+        else if (isToken(candidate)) tokens?.isCandidateCurrent(candidate) == true else authorized(candidate) != null
 
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         catalog.candidates(
@@ -142,19 +144,23 @@ class AndroidSourceSessionPlatformAdapter(
             },
             registrationRevision(),
         ).let { cookies ->
-            val tokenCandidates = tokens?.candidates(spaceId, generation).orEmpty()
+            val tokenCandidates = tokens?.candidates(spaceId, generation).orEmpty() +
+                creativeComic?.candidates(spaceId, generation).orEmpty()
             cookies.filterNot { cookie -> tokenCandidates.any { it.scope.source == cookie.scope.source } } +
                 tokenCandidates
         }
 
     override fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String =
-        if (isToken(candidate)) {
+        if (isCreativeComic(candidate)) {
+            CreativeComicAccessContract.SCOPE_KEY
+        } else if (isToken(candidate)) {
             ZaimanhuaAccessTokenContract.canonicalScopeKey()
         } else {
             candidate.cookieContract?.canonicalScopeKey() ?: "unavailable-cookie-v2:${candidate.scope.source.sourceId}"
         }
 
     override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture? {
+        if (isCreativeComic(candidate)) return creativeComic?.capture(candidate)
         if (isToken(candidate)) return tokens?.capture(candidate)
         val contract = authorized(candidate) ?: return null
         val before = AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return null
@@ -190,6 +196,7 @@ class AndroidSourceSessionPlatformAdapter(
         candidate: SourceSessionExchangeCandidate,
         expectedGen: Long,
     ): Boolean {
+        if (isCreativeComic(candidate)) return creativeComic?.isLocalGenerationCurrent(candidate, expectedGen) == true
         if (isToken(candidate)) return tokens?.isLocalGenerationCurrent(candidate, expectedGen) == true
         val contract = authorized(candidate) ?: return false
         return AndroidCookieChanges.hostOperationGeneration(contract.host) == expectedGen
@@ -233,7 +240,10 @@ class AndroidSourceSessionPlatformAdapter(
         expectedPreimage: PlatformSessionApplyPreimage,
         clearScope: Boolean,
         permit: PlatformSessionApplyPermit?,
-    ): PlatformSessionApplyOutcome = if (isToken(candidate)) {
+    ): PlatformSessionApplyOutcome = if (isCreativeComic(candidate)) {
+        creativeComic?.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
+            ?: PlatformSessionApplyOutcome.NeedsAdapter
+    } else if (isToken(candidate)) {
         tokens?.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
             ?: PlatformSessionApplyOutcome.NeedsAdapter
     } else {
@@ -243,7 +253,9 @@ class AndroidSourceSessionPlatformAdapter(
     override suspend fun clearLocallyRevokedGroup(
         candidate: SourceSessionExchangeCandidate,
         expectedPreimage: PlatformSessionApplyPreimage,
-    ): PlatformSessionApplyOutcome = if (isToken(candidate)) {
+    ): PlatformSessionApplyOutcome = if (isCreativeComic(candidate)) {
+        creativeComic?.clearLocallyRevokedGroup(candidate, expectedPreimage) ?: PlatformSessionApplyOutcome.NeedsAdapter
+    } else if (isToken(candidate)) {
         tokens?.clearLocallyRevokedGroup(candidate, expectedPreimage) ?: PlatformSessionApplyOutcome.NeedsAdapter
     } else {
         super.clearLocallyRevokedGroup(candidate, expectedPreimage)

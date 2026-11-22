@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -20,9 +21,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import mihon.data.sync.session.CreativeComicAccessContract
 import mihon.data.sync.session.CreativeComicAccountProof
 import mihon.domain.sync.security.SyncSecureStore
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
@@ -33,7 +36,9 @@ import java.util.concurrent.atomic.AtomicReference
 internal class AndroidCreativeComicReturnContract(
     val urls: Set<HttpUrl>,
     val nonAccountCookies: Set<CookieKey>,
+    private val acceptsCookie: (SessionCookie) -> Boolean = { it.key in nonAccountCookies },
 ) {
+    fun accepts(cookie: SessionCookie): Boolean = cookie.key in nonAccountCookies && acceptsCookie(cookie)
     init {
         require(urls.isNotEmpty() && urls.size <= 16)
         require(
@@ -50,9 +55,43 @@ internal class AndroidCreativeComicReturnContract(
     }
 }
 
-/** Real-site companion Cookies remain unknown. Local fixtures can supply their independently verified contract. */
+/** Only the pinned real-site build may discard the six independently observed statistics Cookies. */
 internal fun interface AndroidCreativeComicReturnContracts {
     fun find(source: Source): AndroidCreativeComicReturnContract?
+
+    companion object {
+        fun production(): AndroidCreativeComicReturnContracts {
+            val contract = AndroidCreativeComicReturnContract(
+                setOf(
+                    "https://www.creative-comic.tw/".toHttpUrl(),
+                    "https://www.creative-comic.tw/zh/".toHttpUrl(),
+                    "https://api.creative-comic.tw/".toHttpUrl(),
+                    "https://api.creative-comic.tw/book".toHttpUrl(),
+                    "https://api.creative-comic.tw/book/chapter".toHttpUrl(),
+                ),
+                setOf(
+                    CookieKey("_ga", "creative-comic.tw", "/"),
+                    CookieKey("_ga_MM3XQ691MT", "creative-comic.tw", "/"),
+                    CookieKey("_fbp", "creative-comic.tw", "/"),
+                    CookieKey("_gcl_au", "creative-comic.tw", "/"),
+                    CookieKey("__lt__cid", CreativeComicAccessContract.HOST, "/"),
+                    CookieKey("__lt__sid", CreativeComicAccessContract.HOST, "/"),
+                ),
+                CreativeComicAccessContract::isStatisticsCookie,
+            )
+            return AndroidCreativeComicReturnContracts { source ->
+                val manager = Injekt.get<ExtensionManager>()
+                val trust = manager.sourceSessionTrust(source)
+                contract.takeIf {
+                    manager.pinCreativeComicPublication(source) != null && trust.trusted &&
+                        trust.versionCode == CreativeComicAccessContract.VERSION_CODE &&
+                        trust.identity.sourceId == CreativeComicAccessContract.SOURCE_ID &&
+                        trust.identity.ownerPackage == CreativeComicAccessContract.PACKAGE &&
+                        trust.identity.signerSha256 == CreativeComicAccessContract.SIGNER
+                }
+            }
+        }
+    }
 }
 
 internal object AndroidCreativeComicSessionOperations {
@@ -84,19 +123,21 @@ internal class AndroidCreativeComicBrowserReturn private constructor(
     suspend fun complete(): Boolean {
         if (!operation.tryLock()) return false
         val caller = currentCoroutineContext()
+        val changes = AndroidCreativeComicAccessAuthority.localChanges
+        val authorization = changes.captureScopeAuthorization()
         val gate = CreativeComicAndroidClient.requestGate
         var closedGate = false
         var ownsSession = false
         try {
             if (!current() || !withContext(Dispatchers.Main.immediate) { lease.freeze() } ||
-                !unchangedCookies() || !lease.hasNoCookies(contract.urls)
+                !unchangedCookies() || !lease.hasOnlyNonAccountCookies(contract)
             ) {
                 return false
             }
             val captured = lease.captureAccessToken(context) as? AndroidCreativeComicSiteStorage.ReadResult.Value
                 ?: return false
             val proof = CreativeComicAccountProof().verify(
-                network.nonCloudflareClient,
+                (source as? HttpSource)?.client ?: return false,
                 captured.value,
                 lease.frozenUserAgent,
             )
@@ -119,7 +160,7 @@ internal class AndroidCreativeComicBrowserReturn private constructor(
                     canCommit = {
                         caller.isActive && current() && proof.expiresAtMillis > System.currentTimeMillis() &&
                             captured.isCurrent() && verified.isCurrent() && unchangedCookies() &&
-                            lease.hasNoCookies(contract.urls) &&
+                            lease.hasOnlyNonAccountCookies(contract) &&
                             state.compareAndSet(State.Open, State.Applying)
                     },
                     persist = {
@@ -132,6 +173,14 @@ internal class AndroidCreativeComicBrowserReturn private constructor(
                                 else -> throw error
                             }
                         }
+                    },
+                    onReplaced = { previous, current ->
+                        changes.recordScopesAfterCatalogReplacement(
+                            setOf(mihon.data.sync.session.CreativeComicAccessContract.SCOPE_KEY),
+                            authorization,
+                            previous,
+                            current,
+                        )
                     },
                 ).let { applied ->
                     state.compareAndSet(State.Applying, if (applied) State.Applied else State.Open)
@@ -211,7 +260,7 @@ internal class AndroidCreativeComicBrowserReturn private constructor(
             val scope = CookieScope("ccc-browser-return", contract.urls.mapTo(linkedSetOf()) { it.host })
             val exported = network.cookieJar.exportSession(scope, contract.urls) as? AndroidCookieExportResult.Exported
                 ?: return null
-            return exported.snapshot.cookies.takeIf { cookies -> cookies.all { it.key in contract.nonAccountCookies } }
+            return exported.snapshot.cookies.takeIf { cookies -> cookies.all(contract::accepts) }
         }
     }
 }

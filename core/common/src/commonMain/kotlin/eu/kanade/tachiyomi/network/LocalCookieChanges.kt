@@ -51,6 +51,26 @@ class LocalCookieChanges {
         authorization = authorization,
     )
 
+    /** Carries a captured grant across the exact catalog transition committed by a local source replacement. */
+    fun recordScopesAfterCatalogReplacement(
+        scopes: Set<String>,
+        authorization: Authorization,
+        previousCatalogVersion: String,
+        currentCatalogVersion: String,
+    ) {
+        if (listOf(previousCatalogVersion, currentCatalogVersion).any { it.isEmpty() || ':' in it }) return
+        record(
+            scopes = scopes,
+            authorization = authorization,
+            replacement = CatalogReplacement(":$previousCatalogVersion", ":$currentCatalogVersion"),
+        )
+    }
+
+    private class CatalogReplacement(private val before: String, private val after: String) {
+        fun accepts(initial: String, current: String): Boolean =
+            initial.endsWith(before) && current == initial.removeSuffix(before) + after
+    }
+
     private fun observe(
         keysByScope: Map<String, Set<CookieKey>>,
         authorizationVersion: () -> String,
@@ -80,6 +100,14 @@ class LocalCookieChanges {
         browserHosts: Set<String> = emptySet(),
         authorization: Authorization = authorization(),
         scopes: Set<String> = emptySet(),
+    ) = record(keys, browserHosts, authorization, scopes, replacement = null)
+
+    private fun record(
+        keys: Set<CookieKey> = emptySet(),
+        browserHosts: Set<String> = emptySet(),
+        authorization: Authorization,
+        scopes: Set<String>,
+        replacement: CatalogReplacement?,
     ) {
         if (keys.isEmpty() && browserHosts.isEmpty() && scopes.isEmpty()) return
         synchronized(lock) {
@@ -87,12 +115,14 @@ class LocalCookieChanges {
             val revision = ++version
             observers.forEach { observer ->
                 val initial = authorization.byObserver[observer.identity] ?: return@forEach
-                if (initial != observer.authorizationVersion()) return@forEach
+                val current = observer.authorizationVersion()
+                val authorized = if (replacement == null) initial == current else replacement.accepts(initial, current)
+                if (!authorized) return@forEach
                 val affected = observer.keysByScope.filter { (scope, scopeKeys) ->
                     scope in scopes || scopeKeys.any { it in keys || it.canonicalDomain in browserHosts }
                 }.keys
                 if (affected.isNotEmpty()) {
-                    val change = LocalCookieChange(revision, initial)
+                    val change = LocalCookieChange(revision, current)
                     observer.revisions.value = observer.revisions.value + affected.associateWith { change }
                 }
             }

@@ -36,7 +36,7 @@ class CreativeComicAccountProof(private val clock: () -> Long = System::currentT
     }
 
     suspend fun verify(client: OkHttpClient, token: String, userAgent: String? = null): Result {
-        val expiry = expiresAt(token) ?: return Result.Rejected
+        val expiry = payload(token)?.let(::expiry) ?: return Result.Rejected
         if (!current(expiry) || (userAgent != null && !validHeader(userAgent))) return Result.Rejected
         val pool = ConnectionPool()
         val sent = AtomicBoolean()
@@ -122,35 +122,36 @@ class CreativeComicAccountProof(private val clock: () -> Long = System::currentT
         return if (current(expiry)) Result.Verified(identity, expiry) else Result.Rejected
     }
 
-    private fun expiresAt(token: String): Long? {
-        return try {
-            if (token.length !in 1..MAX_TOKEN_CHARS) return null
-            val segments = token.split('.')
-            if (segments.size != 3 || segments.any { !base64Url.matches(it) }) return null
-            val payloadBytes = Base64.getUrlDecoder().decode(segments[1])
-            if (Base64.getUrlEncoder().withoutPadding().encodeToString(payloadBytes) != segments[1]) return null
-            val payload = parseUniqueJsonObject(payloadBytes, MAX_TOKEN_CHARS, MAX_JSON_DEPTH)
-            val exp = payload["exp"] as? JsonPrimitive ?: return null
-            if (exp.isString || !positiveInteger.matches(exp.content)) return null
-            val seconds = exp.content.toLongOrNull() ?: return null
-            if (seconds > Long.MAX_VALUE / 1000) return null
-            seconds * 1000
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun current(expiry: Long): Boolean = clock().let { it >= 0 && it < expiry }
 
     private fun validHeader(value: String): Boolean = value.length in 1..2048 && value.all { it in ' '..'~' }
 
-    private companion object {
-        const val MAX_CALL_MILLIS = 10_000
-        const val MAX_RESPONSE_BYTES = 16_384
-        const val MAX_ID_CHARS = 128
-        const val MAX_TOKEN_CHARS = 8192
-        const val MAX_JSON_DEPTH = 16
-        val positiveInteger = Regex("[1-9][0-9]*")
-        val base64Url = Regex("[A-Za-z0-9_-]+")
+    companion object {
+        internal fun payload(token: String): JsonObject? {
+            if (token.length !in 1..MAX_TOKEN_CHARS) return null
+            val segments = token.split('.')
+            if (segments.size != 3 || segments.any { !base64Url.matches(it) }) return null
+            return try {
+                val bytes = Base64.getUrlDecoder().decode(segments[1])
+                if (Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) != segments[1]) return null
+                parseUniqueJsonObject(bytes, MAX_TOKEN_CHARS, MAX_JSON_DEPTH)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        internal fun expiry(payload: JsonObject): Long? {
+            val exp = payload["exp"] as? JsonPrimitive ?: return null
+            if (exp.isString || !positiveInteger.matches(exp.content)) return null
+            return exp.content.toLongOrNull()?.takeIf { it <= Long.MAX_VALUE / 1000 }?.times(1000)
+        }
+
+        private const val MAX_CALL_MILLIS = 10_000
+        private const val MAX_RESPONSE_BYTES = 16_384
+        private const val MAX_ID_CHARS = 128
+        private const val MAX_TOKEN_CHARS = 8192
+        private const val MAX_JSON_DEPTH = 16
+        private val positiveInteger = Regex("[1-9][0-9]*")
+        private val base64Url = Regex("[A-Za-z0-9_-]+")
     }
 }

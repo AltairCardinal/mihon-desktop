@@ -61,7 +61,7 @@ class AppModule(val app: Application) : InjektModule {
     override fun InjektRegistrar.registerInjectables() {
         addSingleton(app)
         addSingleton<eu.kanade.tachiyomi.data.sync.AndroidCreativeComicReturnContracts>(
-            eu.kanade.tachiyomi.data.sync.AndroidCreativeComicReturnContracts { null },
+            eu.kanade.tachiyomi.data.sync.AndroidCreativeComicReturnContracts.production(),
         )
         addSingleton(tachiyomi.domain.feedback.FeedbackDraftMemory())
         addSingletonFactory<tachiyomi.core.common.feedback.DiagnosticStore> {

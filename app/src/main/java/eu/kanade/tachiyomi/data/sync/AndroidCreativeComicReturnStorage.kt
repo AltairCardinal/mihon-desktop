@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mihon.domain.sync.security.SyncSecureStore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -23,14 +25,53 @@ internal object AndroidCreativeComicReturnStorage {
         override fun toString() = "CccLocalReturnRecord(<redacted>)"
     }
 
+    @Serializable
+    private data class ManagedRecord(
+        val version: Int = 2,
+        val token: String? = null,
+        val account: String? = null,
+        val expiresAtMillis: Long? = null,
+        val operationId: String,
+    ) {
+        override fun toString() = "CccManagedRecord(<redacted>)"
+    }
+
+    internal fun decode(raw: String): String? {
+        require(raw.length <= 16_384)
+        return when (json.parseToJsonElement(raw).jsonObject["version"]?.jsonPrimitive?.content) {
+            "1" -> json.decodeFromString<Record>(raw).let {
+                validate(it.token, it.account, it.expiresAtMillis)
+                it.token
+            }
+            "2" -> json.decodeFromString<ManagedRecord>(raw).let {
+                require(java.util.UUID.fromString(it.operationId).toString() == it.operationId)
+                if (it.token == null) {
+                    require(it.account == null && it.expiresAtMillis == null)
+                } else {
+                    validate(it.token, requireNotNull(it.account), requireNotNull(it.expiresAtMillis))
+                }
+                it.token
+            }
+            else -> error("Unsupported CCC local authority version")
+        }
+    }
+
+    internal fun encodeManaged(target: mihon.data.sync.session.CreativeComicVerifiedAccess?): String {
+        target?.let { validate(it.token, it.accountId, it.expiresAtMillis) }
+        return json.encodeToString(
+            ManagedRecord(
+                token = target?.token,
+                account = target?.accountId,
+                expiresAtMillis = target?.expiresAtMillis,
+                operationId = java.util.UUID.randomUUID().toString(),
+            ),
+        )
+    }
+
     /** An absent record leaves the original native WebStorage path in control. */
     fun read(): Pair<Boolean, String?> = runBlocking(Dispatchers.IO) {
         val raw = Injekt.get<SyncSecureStore>().read(KEY) ?: return@runBlocking false to null
-        require(raw.length <= 16_384)
-        val record = json.decodeFromString<Record>(raw)
-        require(record.version == 1)
-        validate(record.token, record.account, record.expiresAtMillis)
-        true to record.token
+        true to decode(raw)
     }
 
     fun encode(token: String, account: String, expiresAtMillis: Long): String {

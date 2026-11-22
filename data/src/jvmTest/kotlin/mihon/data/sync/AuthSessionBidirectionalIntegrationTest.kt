@@ -98,6 +98,75 @@ class AuthSessionBidirectionalIntegrationTest {
     lateinit var tempDir: File
 
     @Test
+    fun `first account discovery publishes with unchanged authorization in the same run`() = runBlocking<Unit> {
+        checkAccountDiscovery(changedAuthorization = false)
+    }
+
+    @Test
+    fun `account discovery does not reuse a grant changed during capture`() = runBlocking<Unit> {
+        checkAccountDiscovery(changedAuthorization = true)
+    }
+
+    private suspend fun checkAccountDiscovery(changedAuthorization: Boolean) {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "sender-account-discovery-$changedAuthorization",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                val (_, repository, _) = peer.connectionInfo()
+                val git = requireNotNull(peer.ownerFixture).git
+                assertEquals(200, peer.login("alice"))
+                peer.adapter.onAccountDiscovery = {
+                    if (changedAuthorization) {
+                        peer.runtime.preferences.sourceSessions.setGlobal(false)
+                        peer.runtime.preferences.sourceSessions.setGlobal(true)
+                    }
+                }
+                assertEquals(SyncRunStatus.SUCCESS, peer.runtime.coordinator.synchronize(SyncTrigger.MANUAL).status)
+                assertEquals(
+                    !changedAuthorization,
+                    git.files(repository.branch).keys.any { it.startsWith(".mihon-sync/auth-v1/scopes/") },
+                )
+                assertEquals(200, peer.getProtected().first)
+            }
+        }
+    }
+
+    @Test
+    fun `unpublishable local preimage creates no queued or remote session`() = runBlocking<Unit> {
+        startAuthServer().use { server ->
+            createPrimaryProfile(
+                "sender-unpublishable-session",
+                server.url("/").toString().trimEnd('/'),
+                "rs05-password",
+            ).use { peer ->
+                val (material, repository, actor) = peer.connectionInfo()
+                val space = material.descriptor.spaceId
+                val generation = material.descriptor.generation
+                val git = requireNotNull(peer.ownerFixture).git
+                val originalHead = git.head(repository.branch)
+                assertEquals(200, peer.login("alice"))
+                peer.adapter.canPublish = false
+                val candidate = peer.adapter.candidates(space, generation).single()
+                assertTrue(requireNotNull(peer.adapter.capture(candidate)).cookies.isNotEmpty())
+                val context = SourceSessionExchangeContext(repository, actor, material, peer.transport(material))
+                val lease = SourceSessionExchangeLease(SourceSessionPolicyStamp("retained-local-preimage")) { _, _ ->
+                    true
+                }
+                peer.port.withExecutionContext(context) { peer.port.exchange(candidate, lease) }
+                assertTrue(peer.store.queuedOutbox(space, generation).isEmpty())
+                assertEquals(originalHead, git.head(repository.branch))
+                assertEquals(200, peer.getProtected().first)
+
+                peer.adapter.canPublish = true
+                peer.port.withExecutionContext(context) { peer.port.exchange(candidate, lease) }
+                assertTrue(originalHead != git.head(repository.branch))
+            }
+        }
+    }
+
+    @Test
     fun `publisher reassembly does not republish a durable session head`() = runBlocking {
         startAuthServer().use { server ->
             createPrimaryProfile(
@@ -1561,6 +1630,9 @@ class AuthSessionBidirectionalIntegrationTest {
         override val supportsHotApply: Boolean = true
         var captureUnavailable = false
         var explicitDelete = false
+        var canPublish = true
+        var onAccountDiscovery: (() -> Unit)? = null
+        private var observedAccount: SourceSessionAccountIdentity = SourceSessionAccountIdentity.Unknown
 
         override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
             candidates("", 0).any {
@@ -1620,7 +1692,7 @@ class AuthSessionBidirectionalIntegrationTest {
                         origins = setOf(origin),
                         sharingSources = setOf(identity),
                         sharingComplete = true,
-                        account = SourceSessionAccountIdentity.Unknown,
+                        account = observedAccount,
                         localEpoch = snapshot.epoch,
                     ),
                     trustedSources = setOf(identity),
@@ -1638,14 +1710,21 @@ class AuthSessionBidirectionalIntegrationTest {
             val portable = snapshot.cookies.filter {
                 it.hostOnly && it.expiresAt != null && it.partitionKnowledge == CookiePartitionKnowledge.UNPARTITIONED
             }
+            val discover = onAccountDiscovery
+            if (discover != null && portable.isNotEmpty()) {
+                onAccountDiscovery = null
+                observedAccount = SourceSessionAccountIdentity.Known("local-test-account")
+                discover()
+            }
             return PlatformSessionCapture(
                 canonicalScopeKey = canonicalScopeKey(candidate),
                 host = host,
-                account = candidate.scope.account,
+                account = observedAccount,
                 localOperationGeneration = snapshot.revision,
                 explicitDelete = explicitDelete,
                 cookies = portable,
                 rawPreimageCookies = snapshot.cookies,
+                canPublish = canPublish,
             )
         }
 

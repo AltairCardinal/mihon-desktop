@@ -66,6 +66,23 @@ object AndroidCookieSessions {
     @Volatile private var defaultBrowserAuthority = Any()
 
     private val browserProfiles = mutableSetOf<BrowserProfile>()
+    private var defaultStorageReservation: Any? = null
+
+    /** A finite local storage read/CAS may proceed only with no live default-profile browser. */
+    fun reserveDefaultBrowserStorage(host: String): AutoCloseable? = synchronized(lock) {
+        if (phase != AndroidCookieSessionStatus.Ready || host in activationRoutes ||
+            defaultStorageReservation != null || browserProfiles.any { it.backend == null }
+        ) {
+            return@synchronized null
+        }
+        val reservation = Any()
+        defaultStorageReservation = reservation
+        AutoCloseable {
+            synchronized(lock) {
+                if (defaultStorageReservation === reservation) defaultStorageReservation = null
+            }
+        }
+    }
     private val sealedRetirements = mutableMapOf<Pair<String, String?>, Set<CookieKey>>()
     internal class CallRoutes(
         val call: Call,
@@ -152,10 +169,18 @@ object AndroidCookieSessions {
     /** This profile is never registered as the active Cookie route. */
     class IsolatedProfile internal constructor(private val profile: Profile) {
         /** Empty metadata at every declared request URL is the only token-only candidate we accept. */
-        fun hasNoCookies(urls: Set<HttpUrl>): Boolean = runCatching {
+        fun hasNoCookies(urls: Set<HttpUrl>): Boolean = hasOnlyCookies(urls) { false }
+
+        /** Values stay in the original isolated profile; only exact independently declared metadata is accepted. */
+        fun hasOnlyCookies(urls: Set<HttpUrl>, accepts: (SessionCookie) -> Boolean): Boolean = runCatching {
             status == AndroidCookieSessionStatus.Ready && urls.isNotEmpty() && urls.size <= 16 &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO) &&
-                urls.all { CookieManagerCompat.getCookieInfo(profile.cookieManager, it.toString()).isEmpty() }
+                urls.all { url ->
+                    val lines = CookieManagerCompat.getCookieInfo(profile.cookieManager, url.toString())
+                    lines.size <= 16 && lines.all { line ->
+                        AndroidNativeCookieInfo.parse(url, line)?.let(accepts) == true
+                    }
+                }
         }.getOrDefault(false)
 
         fun bind(view: WebView): Boolean = runCatching {
@@ -230,7 +255,9 @@ object AndroidCookieSessions {
         fun bind(view: WebView): Boolean {
             synchronized(lock) {
                 val pendingCall = originatingCall?.let { calls[it.call] === it } == true
-                if (released || phase != AndroidCookieSessionStatus.Ready || (!isCurrent() && !pendingCall)) {
+                if (released || phase != AndroidCookieSessionStatus.Ready || (!isCurrent() && !pendingCall) ||
+                    (backend == null && defaultStorageReservation != null)
+                ) {
                     return false
                 }
                 if (this !in browserProfiles && browserProfiles.size >= MAX_BROWSER_PROFILES) return false
@@ -289,6 +316,7 @@ object AndroidCookieSessions {
 
     private fun browserProfileAvailable(host: String?): Boolean =
         phase == AndroidCookieSessionStatus.Ready &&
+            (defaultStorageReservation == null || host?.let(activationRoutes::get) != null) &&
             eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible &&
             (activationRoutes.isEmpty() || host?.let(activationRoutes::get) != null)
 

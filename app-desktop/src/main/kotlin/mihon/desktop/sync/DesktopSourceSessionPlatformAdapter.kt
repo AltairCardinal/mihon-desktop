@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.flowOf
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
 import mihon.data.sync.session.DeclaredCookieSessionCatalog
 import mihon.data.sync.session.InstalledCookieSessionSource
@@ -20,6 +21,8 @@ import mihon.data.sync.session.PlatformSessionCapture
 import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.data.sync.session.ZaimanhuaAccountProof
 import mihon.data.sync.session.ZaimanhuaTokenSessionPort
+import mihon.data.sync.session.CreativeComicAccessSessionPort
+import mihon.data.sync.session.CreativeComicAccessContract
 import mihon.desktop.extension.DesktopZaimanhuaSessionAuthority
 import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.session.AuthMaterialItem
@@ -46,6 +49,7 @@ class DesktopSourceSessionPlatformAdapter(
     tokenSecureStore: SyncSecureStore? = null,
     tokenClient: OkHttpClient? = null,
     tokenClientProvider: (() -> OkHttpClient)? = null,
+    private val creativeComic: CreativeComicAccessSessionPort? = null,
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
     private val observedKeys = contracts.observedKeysByScope()
@@ -68,17 +72,19 @@ class DesktopSourceSessionPlatformAdapter(
     private fun isToken(candidate: SourceSessionExchangeCandidate) =
         candidate.scope.adapter == ZaimanhuaAccessTokenContract.ADAPTER
 
+    private fun isAccessToken(candidate: SourceSessionExchangeCandidate) =
+        isToken(candidate) || candidate.scope.adapter == CreativeComicAccessContract.ADAPTER
+
+    private fun accessPort(candidate: SourceSessionExchangeCandidate): SourceSessionPlatformAdapter? =
+        if (isToken(candidate)) tokens else creativeComic
+
     suspend fun recoverLocalTokenJournal() = tokens?.recoverLocally() ?: Unit
 
-    override fun localCookieChanges(authorizationVersion: () -> String) =
-        if (tokens == null) {
-            cookieJar.localChanges.revisions(observedKeys, authorizationVersion)
-        } else {
-            combine(
-                cookieJar.localChanges.revisions(observedKeys, authorizationVersion).onStart { emit(emptyMap()) },
-                tokens.localCookieChanges(authorizationVersion).onStart { emit(emptyMap()) },
-            ) { cookies, token -> cookies + token }
-        }
+    override fun localCookieChanges(authorizationVersion: () -> String) = combine(
+        cookieJar.localChanges.revisions(observedKeys, authorizationVersion).onStart { emit(emptyMap()) },
+        tokens?.localCookieChanges(authorizationVersion)?.onStart { emit(emptyMap()) } ?: flowOf(emptyMap()),
+        creativeComic?.localCookieChanges(authorizationVersion)?.onStart { emit(emptyMap()) } ?: flowOf(emptyMap()),
+    ) { cookies, token, browserAccess -> cookies + token + browserAccess }
 
     override fun localCookieCatalogVersion(): String = registrationRevision()
 
@@ -107,7 +113,7 @@ class DesktopSourceSessionPlatformAdapter(
     }
 
     override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
-        if (isToken(candidate)) tokens?.isCandidateCurrent(candidate) == true else authorized(candidate) != null
+        if (isAccessToken(candidate)) accessPort(candidate)?.isCandidateCurrent(candidate) == true else authorized(candidate) != null
 
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         catalog.candidates(
@@ -126,20 +132,23 @@ class DesktopSourceSessionPlatformAdapter(
             },
             registrationRevision(),
         ).let { cookies ->
-            val tokenCandidates = tokens?.candidates(spaceId, generation).orEmpty()
+            val tokenCandidates = tokens?.candidates(spaceId, generation).orEmpty() +
+                creativeComic?.candidates(spaceId, generation).orEmpty()
             cookies.filterNot { cookie -> tokenCandidates.any { it.scope.source == cookie.scope.source } } +
                 tokenCandidates
         }
 
     override fun canonicalScopeKey(candidate: SourceSessionExchangeCandidate): String =
-        if (isToken(candidate)) {
+        if (candidate.scope.adapter == CreativeComicAccessContract.ADAPTER) {
+            CreativeComicAccessContract.SCOPE_KEY
+        } else if (isToken(candidate)) {
             ZaimanhuaAccessTokenContract.canonicalScopeKey()
         } else {
             candidate.cookieContract?.canonicalScopeKey() ?: "unavailable-cookie-v2:${candidate.scope.source.sourceId}"
         }
 
     override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture? {
-        if (isToken(candidate)) return tokens?.capture(candidate)
+        if (isAccessToken(candidate)) return accessPort(candidate)?.capture(candidate)
         val contract = authorized(candidate) ?: return null
         val snapshot = cookieJar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host)))
         val managed = contract.project(snapshot.cookies)
@@ -161,7 +170,7 @@ class DesktopSourceSessionPlatformAdapter(
         candidate: SourceSessionExchangeCandidate,
         expectedGen: Long,
     ): Boolean {
-        if (isToken(candidate)) return tokens?.isLocalGenerationCurrent(candidate, expectedGen) == true
+        if (isAccessToken(candidate)) return accessPort(candidate)?.isLocalGenerationCurrent(candidate, expectedGen) == true
         val contract = authorized(candidate) ?: return false
         return cookieJar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host))).revision == expectedGen
     }
@@ -212,8 +221,8 @@ class DesktopSourceSessionPlatformAdapter(
         expectedPreimage: PlatformSessionApplyPreimage,
         clearScope: Boolean,
         permit: PlatformSessionApplyPermit?,
-    ): PlatformSessionApplyOutcome = if (isToken(candidate)) {
-        tokens?.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
+    ): PlatformSessionApplyOutcome = if (isAccessToken(candidate)) {
+        accessPort(candidate)?.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
             ?: PlatformSessionApplyOutcome.NeedsAdapter
     } else {
         super.applyGroup(candidate, cookies, extraMaterials, expectedPreimage, clearScope, permit)
@@ -222,8 +231,8 @@ class DesktopSourceSessionPlatformAdapter(
     override suspend fun clearLocallyRevokedGroup(
         candidate: SourceSessionExchangeCandidate,
         expectedPreimage: PlatformSessionApplyPreimage,
-    ): PlatformSessionApplyOutcome = if (isToken(candidate)) {
-        tokens?.clearLocallyRevokedGroup(candidate, expectedPreimage) ?: PlatformSessionApplyOutcome.NeedsAdapter
+    ): PlatformSessionApplyOutcome = if (isAccessToken(candidate)) {
+        accessPort(candidate)?.clearLocallyRevokedGroup(candidate, expectedPreimage) ?: PlatformSessionApplyOutcome.NeedsAdapter
     } else {
         super.clearLocallyRevokedGroup(candidate, expectedPreimage)
     }

@@ -761,7 +761,8 @@ private fun registerDesktopExtension(
     val creativeComicGate = CreativeComicRequestGate {
         val applier = networkHelper.sourceSessionApplier
         applier.isMaterialRecoveryPending(CreativeComicMaterialSettlement.PARTICIPANT_ID) ||
-            applier.isMaterialRecoveryPending(CreativeComicSessionRuntime.CLEAR_PARTICIPANT_ID)
+            applier.isMaterialRecoveryPending(CreativeComicSessionRuntime.CLEAR_PARTICIPANT_ID) ||
+            runCatching { profileInjekt.get<CreativeComicSessionRuntime>().publicationPending }.getOrDefault(true)
     }
     val extensionManager = DesktopExtensionManager(
         loader = DesktopExtensionLoader(paths.extensionsDir, networkHelper.extensionNetworkContext, creativeComicGate) {
@@ -1577,7 +1578,14 @@ internal suspend fun initUILayer(
         Injekt.addSingleton<mihon.domain.sync.security.SyncSecureStore>(syncSecureStore)
         val creativeComicGate = Injekt.get<CreativeComicRequestGate>()
         val extensionManager = Injekt.get<DesktopExtensionManager>()
-        val creativeComicRuntime = CreativeComicSessionRuntime(syncSecureStore, creativeComicGate, extensionManager)
+        val creativeComicRuntime = CreativeComicSessionRuntime(
+            syncSecureStore,
+            creativeComicGate,
+            extensionManager,
+            cookiesReady = {
+                networkHelper.cookieJar.status.value == eu.kanade.tachiyomi.network.CookieApplyStatus.Ready
+            },
+        )
         Injekt.addSingleton(creativeComicRuntime)
         networkHelper.sourceSessionApplier.bindMaterialParticipant(
             CreativeComicMaterialSettlement.PARTICIPANT_ID,
@@ -1593,6 +1601,20 @@ internal suspend fun initUILayer(
         )
         val authSessionStore = mihon.data.sync.session.AuthSessionStore(handler)
         Injekt.addSingleton(authSessionStore)
+        val creativeComicAccess = if (com.sun.jna.Platform.isWindows()) {
+            mihon.data.sync.session.CreativeComicAccessSessionPort(
+                registration = {
+                    extensionManager.getSource(CreativeComicBrowserStorage.SOURCE_ID)
+                        ?.let(creativeComicRuntime::accessAuthority)
+                },
+                client = { networkHelper.clientForSource(CreativeComicBrowserStorage.SOURCE_ID) },
+                changes = creativeComicRuntime.localChanges,
+                clock = System::currentTimeMillis,
+                processEpoch = java.util.UUID.randomUUID().toString(),
+            )
+        } else {
+            null
+        }
         val desktopSourceSessionAdapter = mihon.desktop.sync.DesktopSourceSessionPlatformAdapter(
             cookieJar = networkHelper.cookieJar,
             sourceProvider = { Injekt.get<SourceManager>().getOnlineSources() },
@@ -1604,11 +1626,13 @@ internal suspend fun initUILayer(
             tokenClientProvider = {
                 networkHelper.clientForSource(mihon.domain.sync.session.ZaimanhuaAccessTokenContract.SOURCE_ID)
             },
+            creativeComic = creativeComicAccess,
         )
         Injekt.addSingleton<mihon.data.sync.session.SourceSessionPlatformAdapter>(desktopSourceSessionAdapter)
         applicationScope.launch {
             extensionRuntime.installedExtensions.collect {
                 desktopSourceSessionAdapter.recoverLocalTokenJournal()
+                creativeComicRuntime.recoverAccessPublication()
             }
         }
         val authSessionExchangePort = mihon.data.sync.session.AuthSourceSessionExchangePort(

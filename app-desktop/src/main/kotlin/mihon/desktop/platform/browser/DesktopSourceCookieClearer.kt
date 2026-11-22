@@ -50,6 +50,22 @@ internal class DesktopSourceCookieClearer(
         confirmation: DesktopSourceBrowserClearConfirmation?,
         retry: Boolean,
         tryClaim: () -> Boolean,
+    ): CookieApplyResult = if (creativeComic == null) {
+        executeOwnedAttempt(confirmation, retry, tryClaim)
+    } else {
+        creativeComic.withOperation {
+            if (!creativeComic.canBeginLocalOperation()) {
+                CookieApplyResult.Rejected(CookieRejection.NeedsAdapter)
+            } else {
+                executeOwnedAttempt(confirmation, retry, tryClaim)
+            }
+        }
+    }
+
+    private suspend fun executeOwnedAttempt(
+        confirmation: DesktopSourceBrowserClearConfirmation?,
+        retry: Boolean,
+        tryClaim: () -> Boolean,
     ): CookieApplyResult {
         // Closing a previously completed attempt never starts a second Cookie clear.
         if (host != null) {

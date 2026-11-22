@@ -13,4 +13,6 @@ class CreativeComicRequestGate(isRecoveryPending: () -> Boolean = { false }) {
     suspend fun closeAndAwait(timeoutMillis: Long = 5000): Boolean = delegate.closeAndAwait(timeoutMillis)
 
     fun reopen(): Boolean = delegate.reopen()
+
+    internal fun resumeUnchanged(): Boolean = delegate.resumeUnchanged()
 }

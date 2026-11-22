@@ -158,10 +158,15 @@ class DesktopExtensionManager(
     }
 
     /** Serialize an authenticated CCC material replacement with install, removal and runtime reload. */
-    internal suspend fun replaceCreativeComicSession(settle: suspend () -> Boolean): Boolean =
+    internal suspend fun replaceCreativeComicSession(
+        onPublished: ((previousCatalog: String, currentCatalog: String) -> Unit)? = null,
+        settle: suspend () -> Boolean,
+    ): Boolean =
         lifecycleGate.withPublicOperation {
-            val current = synchronized(runtimeLock) {
-                loadedExtensions.singleOrNull { it.jarFile.nameWithoutExtension == CreativeComicBrowserStorage.PACKAGE }
+            val (current, previousCatalog) = synchronized(runtimeLock) {
+                loadedExtensions.singleOrNull {
+                    it.jarFile.nameWithoutExtension == CreativeComicBrowserStorage.PACKAGE
+                } to runtimeRevision.toString()
             }
             if (current?.isCreativeComicSessionSource() != true || !settle()) return@withPublicOperation false
 
@@ -169,6 +174,8 @@ class DesktopExtensionManager(
                 it.singleOrNull()?.isCreativeComicSessionSource() == true
             }
             publishInstalledExtensions()
+            val currentCatalog = synchronized(runtimeLock) { runtimeRevision.toString() }
+            onPublished?.invoke(previousCatalog, currentCatalog)
             true
         }
 

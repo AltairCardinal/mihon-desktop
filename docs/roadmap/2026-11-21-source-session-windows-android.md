@@ -15,7 +15,7 @@
 - [x] **A · Android CCC 进入隔离登录失败时保留原账号。** 从审查发现入手，在已识别固定 CCC、已有测试声明的条件下，让打开候选时的安全存储读取抛错。经实际网页入口确认是否误入普通 profile。复现后在识别出 CCC 的边界保留失败状态，提供退出或重试；核对默认网页未加载、原会话可继续请求、候选未发布。保留无线上声明时既有的普通网页和受限提示，以及其他图源的常规入口。覆盖对应原生用例及受影响的已有成功路径。若无法复现，记录触发条件和实测行为，不凭静态怀疑改代码。[网页入口](../../app/src/main/java/eu/kanade/presentation/webview/WebViewScreenContent.kt) · [既有原生测试](../../app/src/androidTest/java/eu/kanade/tachiyomi/data/sync/AndroidCreativeComicBrowserReturnInstrumentationTest.kt)
 - [x] **B · 再漫画 1.6.2，优先完成一个真实源。** 复用已固定签名的 JAR/APK、原插件设置回调和原偏好节点，用获准账号先取得本机登录和受保护章节的基线。再核对访问令牌的有效期、轮换及跨设备使用条件，仅为证据支持的材料接入按源导入/导出。以同一账号做两个独立方向：Windows 登录 → 空白 Android 接收 → 原插件读同账号保护资源；Android 经原回调产生新会话 → 空白 Windows 接收 → 再读保护资源。反向测试清除的是隔离接收配置，保留可识别的同步代次，排除缓存和沿用旧账号。密码留在本机；第二账号切换、过期、开关停用及退出撤销可复用对应夹具，明确实测层级。若本机可读而对端被拒，核对插件版本、令牌是否仍有效以及是否确由该次同步应用，再用一次受控对照判定设备绑定。证据不足时保留未判定，已证实绑定则交付本机支持边界。[现有插件和双端证据](2026-11-19-source-session-followup.md)
 - [x] **C · Komiic 1.6.11。** 复用固定插件的成功读图、临期刷新、刷新 401 时零图片请求证据；对比当前两端的 Cookie 应用、退出与同名不同路径保留。只对具体缺口补一个定向失败场景。按上方入口自行注册，登录后确认线上最小 Cookie 组及期限，验证双向接收和重启后读图，随后启用经证实的生产声明。注册受阻时记录具体步骤，继续 D。
-- [ ] **D · CCC 1.6.4。** 复用 A 与 S3b 的签名插件、原生 WebView 归还、原目录使用新实例和取消保留旧账号的证据。从 CCC 登录页进入注册，成功后核实线上令牌、伴随 Cookie 和刷新关系；证据充分后补生产声明，经同一同步空间分别向 Windows、Android 归还，原插件读取同账号目录及图片，再核对撤销和相邻域数据保留。夹具里的空认证 Cookie 组只用于本地测试。注册受阻时交付本地归还证据和具体断点。
+- [x] **D · CCC 1.6.4。** 复用 A 与 S3b 的签名插件、原生 WebView 归还、原目录使用新实例和取消保留旧账号的证据。从 CCC 登录页进入注册，成功后核实线上令牌、伴随 Cookie 和刷新关系；证据充分后补生产声明，经同一同步空间分别向 Windows、Android 归还，原插件读取同账号目录及图片，再核对撤销和相邻域数据保留。夹具里的空认证 Cookie 组只用于本地测试。注册受阻时交付本地归还证据和具体断点。
 
 ## 无人值守时如何推进
 
@@ -69,3 +69,15 @@ Komiic 在全新 Android API 36 隔离配置用固定签名 APK 验证了匿名�
 Komiic 用 Windows 与 Android 的生产声明经同一受密码保护的 Git API 夹具双向接收。空白 Android 重启后收到 Windows 发布的同一枚 Cookie，读取同一账号及原插件目录和图片。Android 在官网刷新出新 Cookie 后发布，另一套空白 Windows 配置核对了新 Cookie、本测试账号和原插件读图。重新打开接收配置后仍可读图。逐次材料和账号比对使用本轮随机 HMAC，记录仅保留测试结果。Windows 官网退出经生产确认链发布撤销，Android 应用撤销后回到匿名，两端均保留同名异路径 Cookie。早期 Android 复跑在测试夹具的双运行时接管同一同步任务时触发所有权检查。隔离夹具改为单运行时后通过，生产所有权检查继续生效。退出 HTTP 证据的八项定向测试、范围内格式检查、Android 两个 APK 构建和 Windows／Android 实际双向验收均通过。证据见 `.gradle-coordinator/komiic-production-and-logout-final.log`、`.gradle-coordinator/komiic-isolated-owner-apks.log` 与 `.gradle-coordinator/komiic-production-live-9/`。
 
 CCC 官网网页脚本通过 `POST /token` 和 `refresh_token` 授权刷新，会把响应中的访问令牌与刷新令牌写回本地，并用 `GET /member` 读取账号。退出调用 `DELETE /token` 并清除网页会话键。后续重新打开隔离浏览器时官网跳到登录页，重新登录需要 CAPTCHA，尚无实际服务端刷新轮换、旧令牌失效、跨设备刷新与撤销证据。原生归还和相邻数据保留继续由 S3b 和本地清除夹具覆盖，线上 CCC 同步声明保持待验。[官网脚本](https://www.creative-comic.tw/js/app.3733dbea.js) · [S3b 原生归还与清除证据](2026-11-20-source-session-delivery.md)
+
+CCC 专用账号通过官网登录验证码后，`/token` 和 `/member` 均返回 HTTP 200。带 `device: web_desktop`、禁用 Cookie 的刷新返回 200 和 7200 秒有效期，同时更换访问令牌和刷新令牌。旧访问令牌马上变为 401，再次提交旧刷新令牌得到 410。当轮新访问令牌继续返回 200，JWT 的账号标识与刷新前、网页存储和 `/member` 的账号标识一致。旋转刷新令牌留在本机。
+
+独立 Windows HTTPS 客户端使用新访问令牌且禁用 Cookie，`/member` 验证同一账号，《台灣特有種》第 1 话的章节和图片密钥请求均为 HTTP 200、业务码 0。匿名账号请求返回 401，匿名章节和图片密钥请求均返回 HTTP 500、业务码 403。官网阅读器加载了该话的画布。该对照确认访问令牌可独立用于已验证的线上资源；固定签名插件、加密同步接收和撤销另验。[章节目录](https://www.creative-comic.tw/zh/book/137/content)
+
+两端固定签名 CCC 1.6.4 将官网访问令牌置入各自既有的加密归还槽后，证明同一账号并经原插件读取第 1 话和图片。Windows 观测到原插件在精确 API 域的请求携带同一令牌，无 Cookie。原插件在匿名状态可取得同话 42 页和相同首图，会员接口仍返回 401。账号证明和原插件实际携带的令牌用于区分会话，首图字节与目录用于验证读取链路。Windows、Android 的生产目录红测均复现固定签名候选不支持同步。Windows 声明、原槽替换和提交后恢复三组定向测试通过。证据见 `.gradle-coordinator/ccc-d-production-catalog-red.log`、`.gradle-coordinator/ccc-d-catalog-1-art/`、`.gradle-coordinator/ccc-d-live-1-art/`，以及 `app-desktop/build/test-results/realSourceAccountTest/` 中具名测试结果。
+
+双端原生浏览器均复现旧归还链拒绝六枚统计 Cookie，随后验证精确声明的六枚可随候选页面存在。归还只改变访问令牌。Windows 原 Cookie 值、路径和到期时间保持一致，Android 默认配置及相邻域数据保持一致。候选注入未知 Cookie 的负例继续被拒绝。Android 还用固定签名插件复验旧加密记录、显式空授权和重装后的匿名状态。证据见 `.gradle-coordinator/ccc-d-windows-native-green.log`、`.gradle-coordinator/ccc-d-android-statistics-3-art/` 和 `.gradle-coordinator/ccc-d-android-authority-2-art/`。
+
+CCC 双向采用同一受密码保护的本机 Git API 测试空间。原生网页归还用受控候选页面复验。线上双向以官网签发的访问令牌作为既有归还槽的测试输入，使用生产同步传送。全新 Android 接收 Windows 发布的会话并重启复验。官网轮换后，Android 发送新令牌，全新 Windows 接收并重新打开。两端均核对了同账号、实际令牌 HMAC、签名原插件的新实例、目录和实际图片字节。Windows 经应用的按源撤销入口清除会话，Android 同步后以新原插件实例保持匿名，两端保留相邻路径数据。双向验收结束后，官网退出清空会话键，留存的访问令牌请求 `/member` 返回 401。证据见 `.gradle-coordinator/ccc-d-pair-windows-1.log` 和 `.gradle-coordinator/ccc-d-pair-live-1/android-art/result.json`。
+
+首次识别账号导致同轮同步提前退出的问题已修复，定向测试验证一次有界重授权，停用再启用产生的新授权不能在旧运行中使用。Android 排空超时和取消、Windows 排空取消导致原实例无法继续请求的问题已修复，持有真实原插件响应的回归均通过。最终定向格式、共享合同、Windows 原生和生产接线、Android 两个 Debug APK 构建、Android API 36 排空和 S3b 原生归还复验均通过。证据见 `.gradle-coordinator/ccc-d-final-focused.log`、`.gradle-coordinator/ccc-d-android-drain-final-art/` 和 `.gradle-coordinator/ccc-d-final-s3b-art/`。
