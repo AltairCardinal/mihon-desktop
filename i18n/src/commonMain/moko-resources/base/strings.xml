@@ -2548,7 +2548,8 @@
     <string name="sync_setup_use_existing_repository">Use this existing repository</string>
     <string name="sync_setup_browser_creation_unverified">Returning from GitHub does not confirm creation. Continue after preparing the repository; Mihon will verify it after installation.</string>
     <string name="sync_setup_install_space_title">2. Install and authorize sync app</string>
-    <string name="sync_setup_space_prepared_unverified">Space prepared: %1$s (verification pending)</string>
+    <string name="sync_setup_space_prepared_unverified">Target repository: %1$s (not yet verified)</string>
+    <string name="sync_setup_prepare_missing_space">Repository missing? Set it up</string>
     <string name="sync_setup_install_selected_space">Install the Mihon sync app and grant access only to %1$s. Returning will check the installation and repository access.</string>
     <string name="sync_setup_edit_prepared_space">Change prepared sync space</string>
     <string name="sync_setup_authorize_selected_space">Authorize this sync space</string>

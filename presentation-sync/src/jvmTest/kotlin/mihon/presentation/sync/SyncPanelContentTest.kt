@@ -491,6 +491,25 @@ class SyncPanelContentTest {
     }
 
     @Test
+    fun `invisible repository can return to creation after installation`() = renderedEnglish(
+        SyncPanelState(
+            visible = true,
+            loaded = true,
+            page = SyncPanelPage.SETUP,
+            setupStep = SyncSetupStep.ERROR,
+            setupProblem = SyncDiscoveryProblem.NEEDS_REPOSITORY_ACCESS,
+            setupInstallation = SyncAppInstallation(7, SyncRepositorySelection.SELECTED, 1),
+            setupAccountLogin = "owner",
+            repositoryPreparedName = "mihon-sync",
+            recoveryOfficialAction = SyncRecoveryAction.AUTHORIZE_REPOSITORY,
+        ),
+    ) {
+        awaitTag("sync-setup-create-missing-space")
+        click("sync-setup-create-missing-space")
+        assertEquals(SyncPanelAction.EditRepositoryPreparation, actions.last())
+    }
+
+    @Test
     fun `setup recommendation latest installation blocker precedes paused old sync or import`() {
         for (pausedImport in listOf(false, true)) {
             renderedEnglish(

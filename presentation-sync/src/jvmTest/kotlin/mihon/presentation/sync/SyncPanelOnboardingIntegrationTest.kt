@@ -539,6 +539,13 @@ class SyncPanelOnboardingIntegrationTest {
                     server.requestCount >= 8,
                     "recheck must read the installation and its paginated repositories",
                 )
+                requireNotNull(awaitNode("sync-setup-create-missing-space").config[SemanticsActions.OnClick].action)
+                    .invoke()
+                requireNotNull(awaitNode("sync-create-private-repo").config[SemanticsActions.OnClick].action).invoke()
+                assertEquals(
+                    "https://github.com/new?name=mihon-sync&visibility=private&owner=fixture-owner",
+                    opened.last(),
+                )
             } finally {
                 scene.close()
                 runtime.stopPanel()

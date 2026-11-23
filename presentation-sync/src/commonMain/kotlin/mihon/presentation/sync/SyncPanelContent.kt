@@ -3124,6 +3124,17 @@ private fun SetupErrorActions(
             }?.let { RecoveryDecisionAction(it, state, dispatch, openBrowser) }
         }
         if (installationGuidance) {
+            if (state.setupProblem == SyncDiscoveryProblem.NEEDS_REPOSITORY_ACCESS &&
+                state.setupAccountLogin != null && state.setupRepository == null
+            ) {
+                Action(
+                    "sync-setup-create-missing-space",
+                    MR.strings.sync_setup_prepare_missing_space,
+                    !state.setupBusy,
+                ) {
+                    dispatch(SyncPanelAction.EditRepositoryPreparation)
+                }
+            }
             if (state.setupProblem == SyncDiscoveryProblem.NEEDS_INSTALLATION && state.setupAccountLogin != null) {
                 Action("sync-setup-edit-space", MR.strings.sync_setup_edit_prepared_space, !state.setupBusy) {
                     dispatch(SyncPanelAction.EditRepositoryPreparation)

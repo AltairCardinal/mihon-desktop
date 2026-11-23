@@ -2339,7 +2339,8 @@
     <string name="sync_setup_use_existing_repository">使用已有仓库</string>
     <string name="sync_setup_browser_creation_unverified">从 GitHub 返回不代表创建成功。准备好仓库后继续，安装应用后再验证。</string>
     <string name="sync_setup_install_space_title">2. 安装并授权同步应用</string>
-    <string name="sync_setup_space_prepared_unverified">同步空间已准备：%1$s（待验证）</string>
+    <string name="sync_setup_space_prepared_unverified">目标仓库：%1$s（尚未验证）</string>
+    <string name="sync_setup_prepare_missing_space">没有这个仓库？去创建</string>
     <string name="sync_setup_install_selected_space">安装 Mihon 同步应用，并只授权 %1$s。返回后将检查安装与仓库访问权限。</string>
     <string name="sync_setup_edit_prepared_space">修改同步空间</string>
     <string name="sync_setup_authorize_selected_space">授权此同步空间</string>
