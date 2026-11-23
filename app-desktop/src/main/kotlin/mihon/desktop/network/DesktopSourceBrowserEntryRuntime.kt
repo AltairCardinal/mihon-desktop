@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mihon.desktop.extension.CreativeComicBrowserStorage
+import mihon.desktop.extension.ZerobywBrowserCompatibility
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
@@ -61,7 +62,7 @@ class DesktopSourceBrowserEntryRuntime(
         controller.resumePendingCreativeComicClear(source) { sourceManager.get(sourceId) === source }.getOrThrow()
         val target = url.toHttpUrlOrNull() ?: throw SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource)
         val network = try {
-            networkContext(sourceId, source, target)
+            networkContext(sourceId, source, target, purpose)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -80,17 +81,31 @@ class DesktopSourceBrowserEntryRuntime(
         ).getOrThrow()
     }
 
-    internal fun networkContext(sourceId: Long, source: HttpSource, target: HttpUrl): SourceBrowserContextResult {
+    internal fun networkContext(
+        sourceId: Long,
+        source: HttpSource,
+        target: HttpUrl,
+        purpose: DesktopSourceBrowserPurpose = DesktopSourceBrowserPurpose.Browse,
+    ): SourceBrowserContextResult {
         val headerOrigin = source.baseUrl.toHttpUrlOrNull()
             ?: throw SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource)
-        val adapted = sourceId == CreativeComicBrowserStorage.SOURCE_ID && com.sun.jna.Platform.isWindows() &&
-            creativeComicRegistration(source) != null &&
-            headerOrigin == CreativeComicBrowserStorage.BROWSER_ORIGIN &&
+        val sameOrigin =
             target.scheme == headerOrigin.scheme && target.host == headerOrigin.host && target.port == headerOrigin.port
+        val adaptCreativeComic = com.sun.jna.Platform.isWindows() && sameOrigin &&
+            sourceId == CreativeComicBrowserStorage.SOURCE_ID &&
+            creativeComicRegistration(source) != null && headerOrigin == CreativeComicBrowserStorage.BROWSER_ORIGIN
+        val adaptZerobyw = com.sun.jna.Platform.isWindows() && sameOrigin &&
+            purpose == DesktopSourceBrowserPurpose.Browse && sourceId == ZerobywBrowserCompatibility.SOURCE_ID &&
+            ZerobywBrowserCompatibility.matchesSource(source)
         val actual = source.client
-        val network = if (adapted) {
+        val network = if (adaptCreativeComic || adaptZerobyw) {
             val managed = helper.clientForSource(sourceId)
-            if (!CreativeComicBrowserStorage.matchesManagedInterceptors(source, actual, managed)) {
+            val matches = if (adaptCreativeComic) {
+                CreativeComicBrowserStorage.matchesManagedInterceptors(source, actual, managed)
+            } else {
+                ZerobywBrowserCompatibility.matchesManagedInterceptors(source, actual, managed)
+            }
+            if (!matches) {
                 return SourceBrowserContextResult.Unsupported(SourceBrowserContextFailure.SourceClientUnsupported)
             }
             // Preserve every original transport property for the usual comparison.

@@ -55,14 +55,41 @@ class WindowsBrowserProxySnapshotTest {
     }
 
     @Test
+    fun `bare loopback system endpoint with bypass uses the managed protocol decision`() {
+        var manual = WindowsUserProxySettings(true, "127.0.0.1:19876", "<local>;localhost;127.*;10.*")
+        for (socks5 in listOf(false, true)) {
+            val selector = WindowsSystemProxySelector(
+                DirectSelector,
+                { manual },
+                socks5CapabilityProbe = { socks5 },
+                browserSettingsProvider = {
+                    WindowsBrowserProxySettings(false, "", manual.proxyServer, manual.proxyOverride)
+                },
+            )
+            val target = URI("https://source.example/")
+            val snapshot = selector.browserSnapshot(target)
+            assertNotNull(snapshot, "A manual Windows loopback proxy with matching bypass rules must be supported")
+            assertEquals(selector.select(target).single().type(), snapshot!!.proxy.type())
+            assertEquals(Proxy.NO_PROXY, selector.select(URI("https://127.0.0.1/")).single())
+            assertEquals(listOf("<local>", "localhost", "127.*", "10.*"), snapshot.bypassHosts)
+            assertTrue(snapshot.isCurrent())
+            val old = manual
+            manual = manual.copy(proxyOverride = "<local>;localhost")
+            assertFalse(snapshot.isCurrent())
+            manual = old
+            selector.connectFailed(target, selector.select(target).single().address(), IOException())
+            assertFalse(snapshot.isCurrent())
+        }
+    }
+
+    @Test
     fun `unproven automatic bypass protocol and credential configurations are rejected`() {
         val cases = listOf(
             WindowsBrowserProxySettings(true, "", "http://127.0.0.1:19876", ""),
             WindowsBrowserProxySettings(false, "https://pac.invalid/proxy.pac", "", ""),
-            WindowsBrowserProxySettings(false, "", "http://127.0.0.1:19876", "<local>"),
+            WindowsBrowserProxySettings(false, "", "http://127.0.0.1:19876", "https://*.fixture.invalid"),
             WindowsBrowserProxySettings(false, "", "http=proxy.invalid:80;https=proxy.invalid:81", ""),
             WindowsBrowserProxySettings(false, "", "socks5://127.0.0.1:19876", ""),
-            WindowsBrowserProxySettings(false, "", "127.0.0.1:19876", ""),
             WindowsBrowserProxySettings(false, "", "http://user:secret@proxy.invalid:80", ""),
             WindowsBrowserProxySettings(false, "", "http://[::1]:19876", ""),
         )

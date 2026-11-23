@@ -469,11 +469,20 @@ static std::shared_ptr<const BrowserNetworkContext> parseNetworkContext(const wc
             throw std::runtime_error("Duplicate source header");
         context->headers.emplace_back(name, value);
     }
-    const auto selected = boundedWide(route, 512);
+    const auto routePayload = boundedWide(route, 512 + 1 + 4096);
+    const auto routeLines = lines(routePayload);
+    if (routeLines.empty()) throw std::runtime_error("Missing proxy route");
+    const auto& selected = routeLines.front();
+    if (selected.size() > 512 || (routeLines.size() > 1 && routePayload.size() > selected.size() + 1 + 4096))
+        throw std::runtime_error("Proxy route limit");
+    if (routeLines.size() > 1 && (selected == L"direct" || selected == L"system"))
+        throw std::runtime_error("Unexpected proxy bypass");
     if (selected == L"direct") context->arguments = L"--no-proxy-server";
     else if (selected != L"system") {
-        if (selected.rfind(L"http://", 0) != 0) throw std::runtime_error("Unsupported proxy");
-        const auto authority = selected.substr(7);
+        const auto prefix = selected.rfind(L"http://", 0) == 0 ? 7U :
+            selected.rfind(L"socks5://", 0) == 0 ? 9U : 0U;
+        if (!prefix) throw std::runtime_error("Unsupported proxy");
+        const auto authority = selected.substr(prefix);
         const auto colon = authority.rfind(L':');
         if (colon == std::wstring::npos || colon == 0 || colon + 1 == authority.size()) throw std::runtime_error("Invalid proxy");
         const auto host = authority.substr(0, colon), port = authority.substr(colon + 1);
@@ -486,6 +495,15 @@ static std::shared_ptr<const BrowserNetworkContext> parseNetworkContext(const wc
                     c == L'.' || c == L'-' || c == L'_' || c == L':' || c == L'[' || c == L']');
             })) throw std::runtime_error("Invalid proxy");
         context->arguments = L"--proxy-server=" + selected + L" --proxy-bypass-list=<-loopback>";
+        for (size_t i = 1; i < routeLines.size(); ++i) {
+            const auto& rule = routeLines[i];
+            if (rule != L"<local>" && (rule.empty() || rule.front() == L'.' ||
+                std::any_of(rule.begin(), rule.end(), [](wchar_t c) {
+                    return !((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') ||
+                        c == L'.' || c == L'-' || c == L'_' || c == L'*');
+                }))) throw std::runtime_error("Invalid proxy bypass");
+            context->arguments += L";" + rule;
+        }
     }
     return context;
 }

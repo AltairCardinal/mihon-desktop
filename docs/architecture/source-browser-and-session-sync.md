@@ -251,6 +251,8 @@ Windows ABI 6 仅通过固定 Storage.getCookies/Network.setCookies/Network.dele
 
 Desktop 普通 Browse 与 LoginRecovery 共用每 profile 单实例 `DesktopSourceBrowserController`，由现有 DI owner 创建并在网络 Helper 关闭前收尾。全局窗口 owner 保留组合到原生关闭；应用锁隐藏网页，主窗和网页分别应用截图保护。普通入口不持恢复 ticket，也不自动刷新查询。Recovery 固定原 Source 对象、稳定 ID 和原 coordinator action，已终态 ticket 不能回落普通 Browse 导入。
 
+Windows 的 Zerobyw 1.6.2 普通浏览适配由加载器核对已复现安装制品的完整 SHA-256，再核对当前源对象、同源目标及实际受管拦截器顺序。原生浏览器打开插件已解析的站点链接，插件自身的换域、请求标记、缓存和压缩逻辑继续在其 OkHttp 客户端执行。浏览器复用现有代理、CookieJar、DNS、TLS、请求头及 UA 检查。其他制品、跨来源及登录恢复继续使用常规准入。维护时用原安装制品设置 `ZERO_BROWSER_JAR`，定向运行 `:app-desktop:realSourceAccountTest --tests mihon.desktop.extension.RealZerobywBrowserCompatibilityTest`。测试同时用保持原元数据和代码的修改 JAR 验证拒绝。构建生产 WebView2 bridge 后可额外设置 `ZERO_BROWSER_NATIVE_RESOURCES` 为 DLL 所在目录，以当前 Windows 系统代理配置和允许直连的回环站点验证隐藏原生窗口实际发送详情请求。
+
 原生返回交付 `BrowserPreparedCommit`，只有显式 opt-in 的 consumer 可以使用；既有 Cloudflare guarded committer 与 legacy Completed 保持原义。交付 Prepared 不代表取得提交权，`CookieApplyTransaction` 在真实 IO 准入、有限 prepare 之前才执行 claim。排队期间的 caller 取消、ticket 超时或 Source 替换仍可撤销；claim 后等待真实保存结果，取消返回 false，不能伪报已退出。取消未提交网页登录按当前权威 C 清理原生 scope，不回放打开时 B，也不解除既有 durable pending 门禁。无法无损投影旧 UNKNOWN 属性时只丢弃 native scope，下次首航仍先恢复和播种。
 
 页面入口、返回和失败反馈已接线；网页历史及本机 Cookie 清除的当前协议见下节。站点本地存储、插件令牌、完整请求期 UA 绑定及可见交互闭环尚未完成，不能将此节当作 SB-03 退出或用户验收。
@@ -366,7 +368,7 @@ ABI7 `sb_open_context` 只接受有界 UA、精确 origin/header 集与 Direct/S
 
 请求头策略失败时先尝试安装本地 403；创建或安装失败则将同一真实 request 改为唯一固定的 `about:blank` 并精确读回。只有中和确认后才在仍有效的 request/controller 上结束 deferral，随后排队关闭 controller；没有中和证据的请求保持未完成，原 close 返回 CleanupPending 并保留 STA/profile 所有权，不能宣称重试一定恢复。关闭控制器本身不证明请求已取消。`policyFailed` 进入 Session 的明确网络上下文失败反馈；不向失效引擎投影，也不解除主 Jar Pending。测试只证明 SetHeader 与拒绝响应创建/安装这两组实际故障，GetDeferral 本身失败或任意 COM 整体失联不在该原子保证内。
 
-System 路由不再仅凭 selector 类型声称与 Chromium 等价。Windows adapter 同时捕获现有 selector 的 HKCU 手动配置、`WinHttpGetIEProxyConfigForCurrentUser` 的当前连接配置及相关 JVM 代理属性；只接受两端一致且无活动 bypass 的单一显式 `http://host:port`，或无自动检测/PAC、无活动代理且使用标准 JDK fallback 的明确直连。已禁用的 HKCU 旧值不构成活动代理；`java.net.useSystemProxies` 可以启用，但变化会使快照失效。PAC、自动检测、活动绕过、协议列表、SOCKS、IPv6 等未证明形状返回 SystemProxyUnsupported，不探测歧义端点、不解析代理主机名或修改系统设置。浏览器消费冻结的 Direct/HttpProxy token，配置变化撤销本次上下文，普通 HTTP selector 保持原行为。
+Windows adapter 同时捕获受管 selector 的 HKCU 手动配置、`WinHttpGetIEProxyConfigForCurrentUser` 的当前连接配置及相关 JVM 代理属性。无自动检测/PAC 时，支持两端一致的单一显式 `http://host:port` 或无协议的 IPv4 回环/`localhost` 端点，以及普通主机名、通配模式和 `<local>` 绕过规则。无协议回环复用受管 selector 的有界 SOCKS5 握手与缓存，支持时采用 SOCKS5，否则采用 HTTP。WebView2 在每个请求上应用冻结规则，显式撤销 Chromium 的隐式回环绕过，再按当前快照匹配指定的例外。Creative Comic 归还时按同一快照给账号验证端点选路。无活动代理的明确直连仍要求标准 JDK fallback，已禁用的 HKCU 残留值不参与。系统设置、JVM 代理属性变化和受管回环协议缓存失效会撤销本次上下文。自动检测、PAC、协议列表、显式 SOCKS、IPv6 代理端点和带 scheme、端口或 CIDR 的绕过规则仍返回 SystemProxyUnsupported。
 
 HTTPS CONNECT 的本地对照执行真实生产 Helper/selector/context 与原生引擎：测试代理只允许固定的两个本地 HTTPS 目标，测试 DLL 仅信任夹具证书，受管 HTTP 克隆也只调整该证书信任。它证明路由及文档/资源/XHR/脚本 UA，不把测试信任适配器当作生产支持任意源 TLS 配置；源自定义 socket、SSL、hostname verifier、pinning、connection specs 或协议与受管客户端不一致时明确拒绝。当前用户系统配置是否支持须另记实测，注入的配置对照不能冒充本机系统配置验收。
 

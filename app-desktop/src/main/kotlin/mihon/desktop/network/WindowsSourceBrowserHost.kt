@@ -38,8 +38,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import mihon.desktop.platform.DesktopPlatformPaths
+import mihon.desktop.platform.WindowsProxyHostPattern
 import okhttp3.HttpUrl
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
@@ -1022,14 +1025,27 @@ private fun nativeNetworkConfiguration(context: SourceBrowserNetworkContext): Li
     }
     val encodedHeaders = fields.joinToString("\n")
     require(encodedHeaders.toByteArray(Charsets.UTF_8).size <= 65_536)
+    fun proxyEndpoint(scheme: String, proxyHost: String, port: Int): String {
+        require(port in 1..65535)
+        val canonical = HttpUrl.Builder().scheme("http").host(proxyHost).port(port).build()
+        val host = if (':' in canonical.host) "[${canonical.host}]" else canonical.host
+        return "$scheme://$host:${canonical.port}"
+    }
     val route = when (val route = context.route) {
         SourceBrowserRoute.Direct -> "direct"
         SourceBrowserRoute.System -> "system"
-        is SourceBrowserRoute.HttpProxy -> {
-            require(route.port in 1..65535)
-            val canonical = HttpUrl.Builder().scheme("http").host(route.host).port(route.port).build()
-            val host = if (':' in canonical.host) "[${canonical.host}]" else canonical.host
-            "http://$host:${canonical.port}"
+        is SourceBrowserRoute.HttpProxy -> proxyEndpoint("http", route.host, route.port)
+        is SourceBrowserRoute.WindowsSystemProxy -> {
+            val scheme = when (route.proxy.type()) {
+                Proxy.Type.HTTP -> "http"
+                Proxy.Type.SOCKS -> "socks5"
+                Proxy.Type.DIRECT -> error("Missing Windows proxy")
+            }
+            val address = route.proxy.address() as InetSocketAddress
+            val bypass = route.bypassHosts.joinToString("\n")
+            require(bypass.length <= 4096 && route.bypassHosts.all { it == "<local>" || WindowsProxyHostPattern.matches(it) })
+            val endpoint = proxyEndpoint(scheme, address.hostString, address.port)
+            if (bypass.isEmpty()) endpoint else "$endpoint\n$bypass"
         }
     }
     return listOf(context.userAgent, origins.joinToString("\n"), encodedHeaders, route)

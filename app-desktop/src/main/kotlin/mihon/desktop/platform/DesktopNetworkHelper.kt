@@ -243,12 +243,16 @@ class DesktopNetworkHelper(
         val route = when (policy.mode) {
             GlobalNetworkMode.DIRECT -> mihon.desktop.network.SourceBrowserRoute.Direct
             GlobalNetworkMode.SYSTEM -> {
-                val proxy = checkNotNull(systemSnapshot).proxy
-                if (proxy.type() == Proxy.Type.DIRECT) {
-                    mihon.desktop.network.SourceBrowserRoute.Direct
-                } else {
-                    val address = proxy.address() as InetSocketAddress
-                    mihon.desktop.network.SourceBrowserRoute.HttpProxy(address.hostString, address.port)
+                val snapshot = checkNotNull(systemSnapshot)
+                val proxy = snapshot.proxy
+                when {
+                    proxy.type() == Proxy.Type.DIRECT -> mihon.desktop.network.SourceBrowserRoute.Direct
+                    proxy.type() == Proxy.Type.SOCKS || snapshot.bypassHosts.isNotEmpty() ->
+                        mihon.desktop.network.SourceBrowserRoute.WindowsSystemProxy(proxy, snapshot.bypassHosts)
+                    else -> {
+                        val address = proxy.address() as InetSocketAddress
+                        mihon.desktop.network.SourceBrowserRoute.HttpProxy(address.hostString, address.port)
+                    }
                 }
             }
             GlobalNetworkMode.MANUAL -> {

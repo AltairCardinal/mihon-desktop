@@ -65,7 +65,7 @@ class CreativeComicAccountProof(private val clock: () -> Long = System::currentT
             )
             .build()
         val request = Request.Builder()
-            .url("https://api.creative-comic.tw/member")
+            .url(ENDPOINT)
             .header("Authorization", "Bearer $token")
             .header("device", "web_desktop")
             .header("Accept", "application/json")
@@ -127,6 +127,8 @@ class CreativeComicAccountProof(private val clock: () -> Long = System::currentT
     private fun validHeader(value: String): Boolean = value.length in 1..2048 && value.all { it in ' '..'~' }
 
     companion object {
+        const val ENDPOINT = "https://api.creative-comic.tw/member"
+
         internal fun payload(token: String): JsonObject? {
             if (token.length !in 1..MAX_TOKEN_CHARS) return null
             val segments = token.split('.')

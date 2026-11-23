@@ -1,13 +1,20 @@
 package mihon.desktop.network
 
+import mihon.desktop.platform.matchesWindowsProxyBypass
 import okhttp3.Headers
 import okhttp3.HttpUrl
+import java.net.Proxy
 
 sealed interface SourceBrowserRoute {
     data object Direct : SourceBrowserRoute
     data object System : SourceBrowserRoute
     data class HttpProxy(val host: String, val port: Int) : SourceBrowserRoute {
         override fun toString(): String = "HttpProxy(<redacted>)"
+    }
+
+    data class WindowsSystemProxy(val proxy: Proxy, val bypassHosts: List<String>) : SourceBrowserRoute {
+        fun proxyFor(host: String): Proxy = if (matchesWindowsProxyBypass(host, bypassHosts)) Proxy.NO_PROXY else proxy
+        override fun toString(): String = "WindowsSystemProxy(<redacted>)"
     }
 }
 

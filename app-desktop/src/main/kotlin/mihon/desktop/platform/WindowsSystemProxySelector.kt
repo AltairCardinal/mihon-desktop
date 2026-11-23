@@ -29,22 +29,29 @@ internal class WindowsSystemProxySelector(
         fallback,
         settingsProvider,
         browserSettingsProvider,
+        ::supportsSocks5,
+        socks5Capabilities::get,
     )
 
     override fun select(uri: URI): List<Proxy> {
         val settings = runCatching(settingsProvider).getOrNull() ?: return fallback.select(uri)
         if (!settings.enabled) return fallback.select(uri)
-        if (settings.bypasses(uri.host.orEmpty())) return listOf(Proxy.NO_PROXY)
+        if (matchesWindowsProxyBypass(uri.host.orEmpty(), settings.proxyOverride.split(';'))) {
+            return listOf(Proxy.NO_PROXY)
+        }
         val endpoint = settings.proxyEndpointFor(uri) ?: return fallback.select(uri)
-        val type = if (endpoint.shouldProbeForSocks5() && endpoint.address.isLoopbackEndpoint()) {
-            val supportsSocks5 = socks5Capabilities.computeIfAbsent(endpoint.address) {
-                runCatching { socks5CapabilityProbe(it) }.getOrDefault(false)
-            }
-            if (supportsSocks5) Proxy.Type.SOCKS else Proxy.Type.HTTP
+        val type = if (endpoint.shouldProbeForSocks5() && endpoint.address.isLoopbackEndpoint() &&
+            supportsSocks5(endpoint.address)
+        ) {
+            Proxy.Type.SOCKS
         } else {
             endpoint.type
         }
         return listOf(Proxy(type, endpoint.address))
+    }
+
+    private fun supportsSocks5(address: InetSocketAddress): Boolean = socks5Capabilities.computeIfAbsent(address) {
+        runCatching { socks5CapabilityProbe(it) }.getOrDefault(false)
     }
 
     override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
@@ -59,7 +66,7 @@ internal fun probeSocks5Capability(
     address: InetSocketAddress,
     timeoutMillis: Int = Socks5ProbeTimeoutMillis,
 ): Boolean = runCatching {
-    Socket().use { socket ->
+    Socket(Proxy.NO_PROXY).use { socket ->
         socket.connect(address, timeoutMillis)
         socket.soTimeout = timeoutMillis
         socket.getOutputStream().apply {
@@ -162,13 +169,13 @@ private data class WindowsProxyEndpoint(
 private fun InetSocketAddress.isLoopbackEndpoint(): Boolean =
     address?.isLoopbackAddress == true || hostString.equals("localhost", ignoreCase = true)
 
-private fun WindowsUserProxySettings.bypasses(host: String): Boolean {
+internal fun matchesWindowsProxyBypass(host: String, patterns: List<String>): Boolean {
     if (host.isBlank()) return false
-    return proxyOverride.split(';').any { rawPattern ->
+    return patterns.any { rawPattern ->
         val pattern = rawPattern.trim()
         when {
             pattern.isEmpty() -> false
-            pattern.equals("<local>", ignoreCase = true) -> '.' !in host
+            pattern.equals("<local>", ignoreCase = true) -> '.' !in host && ':' !in host
             else -> pattern
                 .split('*')
                 .joinToString(".*") { Regex.escape(it) }

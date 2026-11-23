@@ -20,6 +20,7 @@ internal data class WindowsBrowserProxySettings(
 
 internal class WindowsBrowserProxySnapshot(
     override val proxy: Proxy,
+    override val bypassHosts: List<String>,
     private val current: () -> Boolean,
 ) : SystemBrowserProxySnapshot {
     override fun isCurrent(): Boolean = runCatching(current).getOrDefault(false)
@@ -31,11 +32,21 @@ internal fun captureWindowsBrowserProxySnapshot(
     fallback: ProxySelector,
     manualProvider: () -> WindowsUserProxySettings?,
     browserProvider: () -> WindowsBrowserProxySettings?,
+    socks5Capability: (InetSocketAddress) -> Boolean,
+    cachedSocks5Capability: (InetSocketAddress) -> Boolean?,
 ): WindowsBrowserProxySnapshot? = runCatching {
     val manual = manualProvider() ?: return null
     val browser = browserProvider() ?: return null
     val properties = proxyProperties()
     if (browser.autoDetect || browser.autoConfigUrl.isNotBlank()) return null
+    val bypassHosts = if (manual.enabled) {
+        val browserBypass = browser.proxyOverride.windowsProxyBypassPatterns() ?: return null
+        if (manual.proxyOverride.windowsProxyBypassPatterns() != browserBypass) return null
+        browserBypass
+    } else {
+        emptyList()
+    }
+    var isProxyCurrent: () -> Boolean = { true }
     val proxy = if (!manual.enabled) {
         if (browser.proxyServer.isNotBlank() || fallback.javaClass.name != "sun.net.spi.DefaultProxySelector" ||
             properties.filterKeys { it != "java.net.useSystemProxies" }.values.any { !it.isNullOrBlank() }
@@ -44,24 +55,42 @@ internal fun captureWindowsBrowserProxySnapshot(
         }
         Proxy.NO_PROXY
     } else {
-        if (browser.proxyOverride.isNotBlank() || manual.proxyOverride.isNotBlank()) return null
         val specification = manual.proxyServer.trim()
         if (specification != browser.proxyServer.trim() || specification.length > 4096) return null
-        val endpoint = URI(specification)
-        if (endpoint.scheme != "http" || endpoint.host.isNullOrBlank() || ':' in endpoint.host ||
+        val explicit = "://" in specification
+        val endpoint = URI(if (explicit) specification else "http://$specification")
+        if (!endpoint.scheme.equals("http", ignoreCase = true) || endpoint.host.isNullOrBlank() || ':' in endpoint.host ||
             endpoint.port !in 1..65535 ||
             endpoint.rawUserInfo != null || !endpoint.rawPath.isNullOrEmpty() ||
             endpoint.rawQuery != null || endpoint.rawFragment != null
         ) {
             return null
         }
-        // Configuration capture must not resolve a proxy hostname or probe an ambiguous SOCKS endpoint.
-        Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(endpoint.host, endpoint.port))
+        val host = endpoint.host
+        var type = Proxy.Type.HTTP
+        if (!explicit) {
+            if (!host.equals("localhost", ignoreCase = true) && !WindowsLoopbackIpv4.matches(host)) return null
+            val loopback = InetSocketAddress(host, endpoint.port)
+            if (loopback.address?.isLoopbackAddress != true) return null
+            val socks5 = socks5Capability(loopback)
+            if (socks5) type = Proxy.Type.SOCKS
+            isProxyCurrent = { cachedSocks5Capability(loopback) == socks5 }
+        }
+        Proxy(type, InetSocketAddress.createUnresolved(host, endpoint.port))
     }
-    WindowsBrowserProxySnapshot(proxy) {
-        manualProvider() == manual && browserProvider() == browser && proxyProperties() == properties
+    WindowsBrowserProxySnapshot(proxy, bypassHosts) {
+        manualProvider() == manual && browserProvider() == browser && proxyProperties() == properties && isProxyCurrent()
     }
 }.getOrNull()
+
+private fun String.windowsProxyBypassPatterns(): List<String>? {
+    if (length > 4096) return null
+    return split(';').map { it.trim().lowercase() }.filter(String::isNotEmpty)
+        .takeIf { rules -> rules.all { it == "<local>" || WindowsProxyHostPattern.matches(it) } }
+}
+
+internal val WindowsProxyHostPattern = Regex("""[a-z0-9_*\-][a-z0-9._*\-]*""")
+private val WindowsLoopbackIpv4 = Regex("""127(?:\.\d{1,3}){3}""")
 
 /** Per-connection IE configuration is distinct from the selector's HKCU manual-proxy input. */
 internal fun readWindowsBrowserProxySettings(): WindowsBrowserProxySettings? = runCatching {

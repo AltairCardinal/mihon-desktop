@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
+import java.io.DataInputStream
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -54,11 +55,25 @@ class WindowsSourceBrowserProxyTlsNativeTest {
     fun `supported System snapshot fixes the same CONNECT route as the production selector`(@TempDir root: File) =
         runBlocking { compare(root, system = true) }
 
-    private suspend fun compare(root: File, system: Boolean) {
+    @Test
+    fun `bare System HTTP proxy bypasses only matching hosts per request`(@TempDir root: File) =
+        runBlocking { compare(root, system = true, bypass = true) }
+
+    @Test
+    fun `bare System SOCKS5 proxy bypasses only matching hosts per request`(@TempDir root: File) =
+        runBlocking { compare(root, system = true, bypass = true, socks5 = true) }
+
+    private suspend fun compare(root: File, system: Boolean, bypass: Boolean = false, socks5: Boolean = false) {
         TlsOrigin().use { origin ->
-            ConnectProxy(origin.port).use { proxy ->
-                var manualSettings = WindowsUserProxySettings(true, "http://127.0.0.1:${proxy.port}", "")
-                var browserSettings = WindowsBrowserProxySettings(false, "", manualSettings.proxyServer, "")
+            ConnectProxy(origin.port, socks5).use { proxy ->
+                val address = "127.0.0.1:${proxy.port}"
+                var manualSettings = if (bypass) {
+                    WindowsUserProxySettings(true, address, "<local>;localhost;127.*;api.*.localhost")
+                } else {
+                    WindowsUserProxySettings(true, "http://$address", "")
+                }
+                var browserSettings =
+                    WindowsBrowserProxySettings(false, "", manualSettings.proxyServer, manualSettings.proxyOverride)
                 val selector = WindowsSystemProxySelector(
                     ProxySelector.getDefault(),
                     { manualSettings },
@@ -89,7 +104,13 @@ class WindowsSourceBrowserProxyTlsNativeTest {
                         // Trust-only TLS fixture adapter; custom source TLS remains unsupported in production.
                         helper.browserNetworkContext(17, helper.client, headers, url),
                     ).context
-                    assertEquals(SourceBrowserRoute.HttpProxy("127.0.0.1", proxy.port), context.route)
+                    if (bypass) {
+                        val route = assertInstanceOf(SourceBrowserRoute.WindowsSystemProxy::class.java, context.route)
+                        assertEquals(Proxy.NO_PROXY, route.proxyFor("api.sb01.localhost"))
+                        assertEquals(if (socks5) Proxy.Type.SOCKS else Proxy.Type.HTTP, route.proxyFor(url.host).type())
+                    } else {
+                        assertEquals(SourceBrowserRoute.HttpProxy("127.0.0.1", proxy.port), context.route)
+                    }
                     val managedPaths = listOf("/managed", "/managed-asset", "/managed-xhr")
                     for (path in managedPaths) {
                         client.newCall(
@@ -97,7 +118,7 @@ class WindowsSourceBrowserProxyTlsNativeTest {
                         ).execute().use { assertEquals(200, it.code) }
                     }
                     val beforeNative = proxy.accepted.size
-                    assertTrue(beforeNative > 0, "The managed client must perform actual CONNECT")
+                    assertTrue(beforeNative > 0, "The managed client must perform an actual proxy handshake")
                     val api = Native.load(
                         File(fixtures(), "browser/mihon-source-browser.dll").path,
                         ProxyTlsTestApi::class.java,
@@ -122,12 +143,18 @@ class WindowsSourceBrowserProxyTlsNativeTest {
                         )
                         host.navigate(url)
                         withTimeout(20_000) {
-                            while (!origin.requests.keys.containsAll(setOf("/native", "/asset", "/xhr"))) delay(25)
+                            val expected = setOf("/native", "/asset", "/xhr", "/bypassed", "/redirected")
+                            while (!origin.requests.keys.containsAll(expected)) delay(25)
                         }
                         assertTrue(
                             proxy.accepted.size > beforeNative,
-                            "WebView2 must create its own actual CONNECT tunnel",
+                            "WebView2 must establish its own proxy connection",
                         )
+                        if (bypass) {
+                            assertTrue(proxy.accepted.all { it == "sb01.localhost:${origin.port}" })
+                        } else {
+                            assertTrue(proxy.accepted.contains("api.sb01.localhost:${origin.port}"))
+                        }
                         for (path in managedPaths + listOf("/native", "/asset", "/xhr")) {
                             assertEquals("SB03 CONNECT fixture", origin.requests.getValue(path)["user-agent"])
                             assertEquals("BOUND", origin.requests.getValue(path)["x-source"])
@@ -137,7 +164,7 @@ class WindowsSourceBrowserProxyTlsNativeTest {
                         if (system) {
                             manualSettings = manualSettings.copy(proxyServer = "http://127.0.0.1:1")
                             browserSettings = browserSettings.copy(proxyServer = manualSettings.proxyServer)
-                            org.junit.jupiter.api.Assertions.assertFalse(context.isCurrent())
+                                org.junit.jupiter.api.Assertions.assertFalse(context.isCurrent())
                         }
                     } finally {
                         try {
@@ -151,7 +178,7 @@ class WindowsSourceBrowserProxyTlsNativeTest {
         }
     }
 
-    private class ConnectProxy(private val tlsPort: Int) : AutoCloseable {
+    private class ConnectProxy(private val tlsPort: Int, private val socks5: Boolean) : AutoCloseable {
         private val listener = ServerSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
         private val sockets = ConcurrentHashMap.newKeySet<Socket>()
         private val workers = Executors.newCachedThreadPool { runnable ->
@@ -175,33 +202,56 @@ class WindowsSourceBrowserProxyTlsNativeTest {
 
         private fun tunnel(incoming: Socket) {
             incoming.soTimeout = 10_000
-            val input = incoming.getInputStream()
-            val head = StringBuilder()
-            while (head.length < 8192 && !head.endsWith("\r\n\r\n")) {
-                val next = input.read()
-                if (next < 0) return
-                head.append(next.toChar())
+            val input = DataInputStream(incoming.getInputStream())
+            val output = incoming.getOutputStream()
+            val authority = if (socks5) {
+                if (input.readUnsignedByte() != 5) return
+                val methods = ByteArray(input.readUnsignedByte()).also(input::readFully)
+                if (0.toByte() !in methods) return
+                output.write(byteArrayOf(5, 0))
+                if (input.readUnsignedByte() != 5 || input.readUnsignedByte() != 1 ||
+                    input.readUnsignedByte() != 0 || input.readUnsignedByte() != 3
+                ) {
+                    return
+                }
+                val name = ByteArray(input.readUnsignedByte()).also(input::readFully)
+                "${name.toString(Charsets.US_ASCII)}:${input.readUnsignedShort()}"
+            } else {
+                readConnectAuthority(input)
             }
-            val authority = head.lineSequence().first().split(' ').takeIf { it.size == 3 && it[0] == "CONNECT" }?.get(1)
             if (authority !in setOf("sb01.localhost:$tlsPort", "api.sb01.localhost:$tlsPort")) {
-                incoming.getOutputStream().write(
-                    "HTTP/1.1 502 Local fixture only\r\nContent-Length: 0\r\n\r\n".toByteArray(),
-                )
+                if (!socks5) {
+                    output.write("HTTP/1.1 502 Local fixture only\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                }
                 return
             }
             accepted += authority!!
-            Socket("127.0.0.1", tlsPort).use { upstream ->
+            Socket(Proxy.NO_PROXY).apply { connect(InetSocketAddress("127.0.0.1", tlsPort), 5_000) }.use { upstream ->
                 sockets += upstream
-                incoming.getOutputStream().apply {
-                    write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
-                    flush()
-                }
+                output.write(
+                    if (socks5) {
+                        byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0)
+                    } else {
+                        "HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray()
+                    },
+                )
+                output.flush()
                 workers.execute {
-                    runCatching { upstream.getInputStream().copyTo(incoming.getOutputStream()) }
+                    runCatching { upstream.getInputStream().copyTo(output) }
                     runCatching { incoming.shutdownOutput() }
                 }
                 input.copyTo(upstream.getOutputStream())
             }
+        }
+
+        private fun readConnectAuthority(input: DataInputStream): String? {
+            val head = StringBuilder()
+            while (head.length < 8192 && !head.endsWith("\r\n\r\n")) {
+                val next = input.read()
+                if (next < 0) return null
+                head.append(next.toChar())
+            }
+            return head.lineSequence().first().split(' ').takeIf { it.size == 3 && it[0] == "CONNECT" }?.get(1)
         }
 
         override fun close() {
@@ -248,8 +298,15 @@ class WindowsSourceBrowserProxyTlsNativeTest {
                     it.key.lowercase() to it.value.first()
                 }
                 if (exchange.requestURI.path == "/xhr") scriptUa = exchange.requestURI.rawQuery.orEmpty()
+                if (exchange.requestURI.path == "/redirect") {
+                    exchange.responseHeaders.add("Location", "$apiOrigin/redirected")
+                    exchange.sendResponseHeaders(302, -1)
+                    exchange.close()
+                    return@createContext
+                }
                 val body = if (exchange.requestURI.path == "/native") {
-                    "<html><img src='/asset'><script>fetch('/xhr?ua='+encodeURIComponent(navigator.userAgent))</script></html>"
+                    "<html><img src='/asset'><img src='$apiOrigin/bypassed'><img src='/redirect'>" +
+                        "<script>fetch('/xhr?ua='+encodeURIComponent(navigator.userAgent))</script></html>"
                 } else {
                     "fixture"
                 }

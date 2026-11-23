@@ -46,6 +46,7 @@ import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
 import mihon.domain.sync.security.SyncSecureStore
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.domain.source.service.BrowserCommitResult
 import java.net.InetSocketAddress
@@ -634,6 +635,8 @@ class DesktopSourceBrowserController(
                 Proxy.Type.HTTP,
                 InetSocketAddress.createUnresolved(route.host, route.port),
             )
+            is SourceBrowserRoute.WindowsSystemProxy ->
+                route.proxyFor(CreativeComicAccountProof.ENDPOINT.toHttpUrl().host)
             SourceBrowserRoute.System -> throw failWork(DesktopSourceBrowserFailure.NetworkContextUnsupported)
         }
         return prepareCreativeComicMaterial(

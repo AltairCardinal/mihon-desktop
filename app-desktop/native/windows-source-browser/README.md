@@ -25,11 +25,11 @@ python scripts/gradle-coordinator.py run --key source-browser-native -- .\gradle
 
 `sb_open_context` 只接收有界 UA、最多 64 个 origin、最多 64 个头（UTF-8 合计 64 KiB）和固定路由 token，不接收任意 Chromium 参数。Direct 强制不使用代理；HTTP 代理固定包含 loopback 不绕过策略；低层 System token 保留 WebView2 系统代理语义，上层不能仅凭 selector 类型认定它与受管 HTTP 等价。Settings2 UA 同时作用于网络与脚本。所有资源类型通过 WebResourceRequested 按 exact scheme/host/port 授权来源头；跨 origin 只移除值仍与来源配置相等的继承头，保留其它独立 SSO 值。处理失败以本地 403 封闭，不记录头或 URL。原 `sb_open` 仍保留无配置的低层兼容路径。配置是本次 owner 的冻结快照；上层负责在来源或路由失效时停止该会话，不借 native 回调读取 JVM 可变配置。
 
-### System 路由快照与 CONNECT 对照
+### System 路由快照
 
-`WindowsSystemProxySelector.browserSnapshot` 同时读取既有 HKCU 手动配置与当前连接的 IE 配置。后者使用 [WinHttpGetIEProxyConfigForCurrentUser](https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpgetieproxyconfigforcurrentuser)，其三个分配字符串在 finally 中逐个 GlobalFree。只接受没有 PAC、AutoDetect 或自定义 bypass，且两来源一致的单一 `http://host:port` HTTP 代理；明确 Direct 还要求 JDK 默认 selector 和没有 JVM 显式代理 host；禁用手动代理时忽略其残留 endpoint/bypass。上层将受支持结果转换为固定 HttpProxy/Direct，配置捕获不做 DNS/SOCKS 探测，`isCurrent` 重读两来源与 JVM 代理 host、`java.net.useSystemProxies` 属性；失配或读取失败拒绝继续使用旧上下文。PAC、分协议列表、SOCKS、无协议歧义 loopback、启用代理时的 bypass、IPv6 proxy endpoint 及任意自定义 fallback 不假定等价。
+`WindowsSystemProxySelector.browserSnapshot` 同时读取既有 HKCU 手动配置与当前连接的 IE 配置。后者使用 [WinHttpGetIEProxyConfigForCurrentUser](https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpgetieproxyconfigforcurrentuser)，其三个分配字符串在 finally 中逐个 GlobalFree。两来源必须同意代理端点与绕过规则。无协议 IPv4 回环或 `localhost` 复用受管 selector 的 SOCKS5 能力探测，单一显式 HTTP 保留原协议。规则限主机名、星号通配和 `<local>`，总长度不超过 4096。Native 将 HTTP/SOCKS5 端点和这些规则作为独立行读取并校验，在 Chromium 隐式规则之后应用用户配置。旧 DLL 仍支持原有 token，并会拒绝新增的 SOCKS5 token 和带规则后缀的 HTTP token。明确 Direct 继续要求 JDK 默认 selector 和无 JVM 显式代理 host，禁用手动代理时忽略其残留值。配置变化、读取失败或回环协议缓存失效会撤销原上下文。
 
-`WindowsSourceBrowserProxyTlsNativeTest` 使用真实本地 HTTPS 与仅允许两个固定 `.localhost` authority 的 HTTP CONNECT 隧道，分别对照受管 Helper 与 WebView2 的文档、asset、XHR 和脚本 UA。测试只复用测试 DLL 的精确 origin/证书 pin，不修改系统代理、注册表、hosts 或系统证书信任。System 用例注入配置给 production selector，证明该受支持形状的解析、生产接线与真实网络路径；它不代表机器当前 OS 代理已完成等价实测。当前机器只读配置为歧义 loopback 且存在 bypass，因此该机器当前 System 形状不在支持集合，实际 OS 等价验证保持 NOT_RUN。
+`WindowsSourceBrowserProxyTlsNativeTest` 使用真实本地 HTTPS 和有界的 HTTP CONNECT、SOCKS5 隧道，检查受管 Helper 与 WebView2 的主文档、资源、XHR、重定向及绕过出口。测试只复用测试 DLL 的精确 origin/证书 pin，系统代理、注册表、hosts 和系统证书信任保持原样。System 用例通过 production selector 消费注入的配置，实际机器配置的结果另行验收。
 
 JVM `navigate` 的有限 `isCurrent` 准入回调在实际 IO/Host monitor 内、首航 Cookie 播种确认完成后且提交 Navigate 前执行，不进入 STA 或 EDT；拒绝时不提交导航。已经通过最终准入并进入原生的导航不承诺撤回，后续失效由会话 owner 停止并清理。
 

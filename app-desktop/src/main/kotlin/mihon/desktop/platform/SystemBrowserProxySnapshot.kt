@@ -9,5 +9,7 @@ internal interface SystemBrowserProxySelector {
 
 internal interface SystemBrowserProxySnapshot {
     val proxy: Proxy
+    val bypassHosts: List<String>
+        get() = emptyList()
     fun isCurrent(): Boolean
 }

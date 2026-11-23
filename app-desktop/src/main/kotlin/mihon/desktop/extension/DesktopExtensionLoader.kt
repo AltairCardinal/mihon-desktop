@@ -125,6 +125,7 @@ open class DesktopExtensionLoader(
                 creativeComicClass?.let {
                     CreativeComicBrowserStorage.Registration(creativeComicRequestGate, creativeComicToken)
                 },
+                hasZerobywBrowserCompatibility = ZerobywBrowserCompatibility.matchesArtifact(jarFile, metadata),
             )
             networkContext.register(classLoader, jarFile.nameWithoutExtension)
 
@@ -427,6 +428,7 @@ internal class ExtensionClassLoader(
     parent: ClassLoader,
     private val creativeComicClass: ByteArray? = null,
     private val creativeComicStorage: CreativeComicBrowserStorage.Registration? = null,
+    internal val hasZerobywBrowserCompatibility: Boolean = false,
 ) : URLClassLoader(arrayOf(jarUrl), parent) {
     internal val hasCreativeComicCompatibility: Boolean
         get() = creativeComicClass != null && creativeComicStorage != null &&
