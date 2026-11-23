@@ -448,6 +448,9 @@ tasks.register<Test>("realSourceAccountTest") {
         "java.util.prefs.PreferencesFactory",
         "mihon.desktop.platform.IsolatedDesktopPreferencesFactory",
     )
+    if (providers.environmentVariable("ZERO_BROWSER_NATIVE_RESOURCES").isPresent) {
+        systemProperty("java.awt.headless", "false")
+    }
     useJUnitPlatform {
         includeTags("real-source-account")
     }

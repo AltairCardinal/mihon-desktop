@@ -3,10 +3,13 @@ package mihon.desktop.platform.browser
 import com.sun.jna.Platform
 import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookieApplyStatus
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieProjectionResult
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.CookieSnapshot
 import eu.kanade.tachiyomi.network.DesktopCookieJar
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
+import eu.kanade.tachiyomi.network.SourceSessionMerge
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
@@ -33,6 +36,7 @@ import mihon.data.sync.session.CreativeComicAccountProof
 import mihon.desktop.extension.CreativeComicBrowserStorage
 import mihon.desktop.extension.CreativeComicMaterialSettlement
 import mihon.desktop.extension.CreativeComicSessionRuntime
+import mihon.desktop.extension.ZerobywBrowserCompatibility
 import mihon.desktop.network.BrowserAccessTokenCapture
 import mihon.desktop.network.BrowserUserAgentProjectionPort
 import mihon.desktop.network.DesktopBrowserLoginTicket
@@ -117,6 +121,8 @@ class DesktopSourceBrowserController(
         val retrying = AtomicBoolean()
 
         @Volatile var base: CookieSnapshot? = null
+
+        @Volatile var browseWithoutCookieImport = false
 
         @Volatile var webProof: CookieSnapshot? = null
 
@@ -509,12 +515,31 @@ class DesktopSourceBrowserController(
         helper.cookieJar.get(owned.target)
         if (!sourceCurrent(owned) || owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.InvalidSource)
         val base = helper.cookieJar.snapshot(owned.cookieScope)
+        val browserSeed = if (native is WindowsSourceBrowserPlatformHost &&
+            owned.purpose == DesktopSourceBrowserPurpose.Browse &&
+            owned.sourceId == ZerobywBrowserCompatibility.SOURCE_ID &&
+            ZerobywBrowserCompatibility.matchesSource(owned.source) &&
+            SourceSessionMerge.validate(base) == null
+        ) {
+            base.withoutLegacyBrowserCookies()
+        } else {
+            base
+        }
         val seed = port.withLease { current.get() === owned && !owned.cancelled.get() && !stopped.get() }
-            .replaceScope(UUID.randomUUID().toString(), base)
+            .replaceScope(UUID.randomUUID().toString(), browserSeed)
         if (seed != CookieProjectionResult.Applied) throw failWork(DesktopSourceBrowserFailure.SnapshotIncomplete)
         if (!sourceCurrent(owned) || owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.InvalidSource)
+        owned.browseWithoutCookieImport = browserSeed.cookies.size != base.cookies.size
         owned.base = base
     }
+
+    private fun CookieSnapshot.withoutLegacyBrowserCookies(): CookieSnapshot = copy(
+        cookies = cookies.filterNot { cookie ->
+            cookie.partitionKey == null && cookie.partitionKnowledge != CookiePartitionKnowledge.PARTITIONED &&
+                (cookie.sameSite == SessionCookieSameSite.UNKNOWN ||
+                    cookie.partitionKnowledge == CookiePartitionKnowledge.UNKNOWN)
+        },
+    )
 
     private suspend fun returned(owned: Active, native: DesktopSourceBrowserCookies) {
         synchronized(owned) {
@@ -535,6 +560,12 @@ class DesktopSourceBrowserController(
 
     private suspend fun returnedWork(owned: Active, native: DesktopSourceBrowserCookies) {
         if (owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.Cancelled)
+        if (owned.browseWithoutCookieImport) {
+            // The native scope omits some master keys, so its absence cannot authorize a browser commit.
+            resetNative(owned, native)
+            feedbackState.value = null
+            return
+        }
         val status = helper.cookieJar.status.value
         if (status != CookieApplyStatus.Ready) {
             val materialOperation = owned.materialOperationId
@@ -744,7 +775,12 @@ class DesktopSourceBrowserController(
         }
         val current = helper.cookieJar.snapshot(owned.cookieScope)
         val port = native.projectionPort()
-        val result = port.replaceScope(UUID.randomUUID().toString(), current)
+        val target = if (owned.browseWithoutCookieImport && SourceSessionMerge.validate(current) == null) {
+            current.withoutLegacyBrowserCookies()
+        } else {
+            current
+        }
+        val result = port.replaceScope(UUID.randomUUID().toString(), target)
         if (result == CookieProjectionResult.Unrepresentable) {
             // Unknown legacy master attributes cannot be guessed. Discard this scope in native only;
             // every future open must seed from the master before navigation, so it cannot import it later.

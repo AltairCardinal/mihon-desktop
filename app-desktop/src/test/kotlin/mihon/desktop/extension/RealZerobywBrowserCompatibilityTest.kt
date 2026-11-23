@@ -2,9 +2,23 @@ package mihon.desktop.extension
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.window.launchApplication
+import eu.kanade.tachiyomi.core.security.SecurityPreferences
+import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
+import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mihon.desktop.DesktopUiDependencies
+import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.network.DesktopSourceBrowserEntryRuntime
@@ -14,14 +28,21 @@ import mihon.desktop.network.SourceBrowserRoute
 import mihon.desktop.network.WindowsSourceBrowserHost
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
+import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
+import mihon.desktop.security.DesktopAppLock
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.GlobalNetworkMode
+import mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
@@ -38,7 +59,9 @@ import java.net.Proxy
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Isolated
 @Tag("real-source-account")
@@ -135,6 +158,103 @@ class RealZerobywBrowserCompatibilityTest {
                 }
             }
         }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ZERO_BROWSER_NATIVE_RESOURCES", matches = ".+")
+    fun `legacy cookie attributes do not prevent opening the mounted Zerobyw browser twice`(@TempDir root: File) {
+        root.resolve("cookies.json").writeText(
+            """
+            {"127.0.0.1":[{"name":"legacy","value":"original","domain":"127.0.0.1","path":"/",
+            "expiresAt":253402300799000,"secure":false,"httpOnly":true,"hostOnly":true}]}
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+        withSource(root, networkMode = GlobalNetworkMode.SYSTEM) { source, browser ->
+            MockWebServer().use { server ->
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                setBaseUrl(server.url("/").toString().removeSuffix("/"))
+                val target = source.getMangaUrl(SManga.create().apply { url = DETAIL_PATH }).toHttpUrl()
+                val requests = LinkedBlockingQueue<RecordedRequest>()
+                val observedBrowserCookies = LinkedBlockingQueue<String>()
+                val collectingManagedCookie = AtomicBoolean(true)
+                server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        if (collectingManagedCookie.get()) {
+                            return MockResponse.Builder().code(200)
+                                .addHeader("Cache-Control", "no-store")
+                                .addHeader("Set-Cookie", "known=seed; Path=/")
+                                .body("managed cookie fixture").build()
+                        }
+                        if (request.url.encodedPath == "/cookie-observed") {
+                            observedBrowserCookies.add(request.headers["Cookie"].orEmpty())
+                            return MockResponse(code = 204)
+                        }
+                        if (request.url != target) return MockResponse(code = 404)
+                        requests.add(request)
+                        return MockResponse.Builder().code(200)
+                            .addHeader("Content-Type", "text/html")
+                            .addHeader("Cache-Control", "no-store")
+                            .addHeader("Set-Cookie", "fromBrowser=new; Path=/; SameSite=Lax")
+                            .body("<!doctype html><title>Zerobyw detail fixture</title>" +
+                                "<script>fetch('/cookie-observed')</script>").build()
+                    }
+                }
+                val helper = Injekt.get<DesktopNetworkHelper>()
+                val jar = helper.cookieJar
+                helper.clientForSource(SOURCE_ID).newCall(Request.Builder().url(target).build()).execute().use {
+                    assertEquals(200, it.code)
+                }
+                collectingManagedCookie.set(false)
+                val cookieScope = CookieScope("zero-legacy-fixture", setOf(target.host))
+                val original = jar.snapshot(cookieScope)
+                val legacy = original.cookies.single { it.name == "legacy" }
+                assertEquals(SessionCookieSameSite.UNKNOWN, legacy.sameSite)
+                assertEquals(CookiePartitionKnowledge.UNKNOWN, legacy.partitionKnowledge)
+                val known = original.cookies.single { it.name == "known" }
+                assertEquals(SessionCookieSameSite.UNSPECIFIED, known.sameSite)
+                assertEquals(CookiePartitionKnowledge.UNPARTITIONED, known.partitionKnowledge)
+                val resources = requireNotNull(System.getenv("ZERO_BROWSER_NATIVE_RESOURCES"))
+                val resourceProperty = "mihon.sourceBrowser.resources.dir"
+                val savedResource = System.setProperty(resourceProperty, resources)
+                val controller = Injekt.get<DesktopSourceBrowserController>()
+                val dependencies = DesktopUiDependencies.fromInjekt()
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val app = scope.launchApplication {
+                    CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
+                        DesktopSourceBrowserRuntimeHost(
+                            controller,
+                            Injekt.get<DesktopAppLock>(),
+                            Injekt.get<SecurityPreferences>(),
+                            Injekt.get<DesktopAppPreferences>(),
+                            visible = false,
+                        )
+                    }
+                }
+                try {
+                    repeat(2) {
+                        val opened = withTimeout(30_000) { browser.open(SOURCE_ID, source, target.toString()) }
+                        assertTrue(opened.isSuccess, "Mounted browser failed before navigation: ${controller.feedback.value}")
+                        val request = checkNotNull(requests.poll(5, TimeUnit.SECONDS))
+                        assertEquals(target, request.url)
+                        assertEquals("known=seed", request.headers["Cookie"])
+                        val received = checkNotNull(observedBrowserCookies.poll(5, TimeUnit.SECONDS))
+                        assertTrue("fromBrowser=new" in received.split("; "))
+                        controller.returnToApp()
+                        withTimeout(20_000) { controller.activeSession.first { it == null } }
+                        assertEquals(original.cookies, jar.snapshot(cookieScope).cookies)
+                        assertEquals(original.revision, jar.snapshot(cookieScope).revision)
+                    }
+                } finally {
+                    controller.closeAndJoin()
+                    app.cancel()
+                    withTimeout(10_000) { app.join() }
+                    scope.cancel()
+                    if (savedResource == null) System.clearProperty(resourceProperty)
+                    else System.setProperty(resourceProperty, savedResource)
+                }
+            }
+        }
+    }
 
     private fun withSource(
         root: File,

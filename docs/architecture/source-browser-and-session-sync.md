@@ -255,6 +255,8 @@ Windows 的 Zerobyw 1.6.2 普通浏览适配由加载器核对已复现安装制
 
 原生返回交付 `BrowserPreparedCommit`，只有显式 opt-in 的 consumer 可以使用；既有 Cloudflare guarded committer 与 legacy Completed 保持原义。交付 Prepared 不代表取得提交权，`CookieApplyTransaction` 在真实 IO 准入、有限 prepare 之前才执行 claim。排队期间的 caller 取消、ticket 超时或 Source 替换仍可撤销；claim 后等待真实保存结果，取消返回 false，不能伪报已退出。取消未提交网页登录按当前权威 C 清理原生 scope，不回放打开时 B，也不解除既有 durable pending 门禁。无法无损投影旧 UNKNOWN 属性时只丢弃 native scope，下次首航仍先恢复和播种。
 
+Windows 上已确认身份的零搬运网 1.6.2 扩展使用普通内置浏览时，旧主存 Cookie 缺少 SameSite 或分区知识的记录留在主 Cookie 存储。首航前 WebView2 只接收可完整投影的记录，返回或取消按当时的主存重置该网页 Cookie 范围。该次浏览不以不完整的网页快照提交 Cookie，也不为旧记录补猜属性。没有旧记录需要跳过时按完整会话链路处理；自动登录恢复、其它图源及正式清除继续使用原有事务和属性准入。
+
 页面入口、返回和失败反馈已接线；网页历史及本机 Cookie 清除的当前协议见下节。站点本地存储、插件令牌、完整请求期 UA 绑定及可见交互闭环尚未完成，不能将此节当作 SB-03 退出或用户验收。
 
 ### 5.3 清除、取消与返回
