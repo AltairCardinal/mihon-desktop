@@ -2524,6 +2524,7 @@
     <string name="sync_invalid_saved_hint">这部分数据尚未恢复，应用需要进一步检查。可在下方查看诊断记录。</string>
     <string name="desktop_source_browser_title">图源网页</string>
     <string name="desktop_source_browser_return">返回应用</string>
+    <string name="desktop_source_browser_isolated">网页登录状态仅保留在此图源的内置浏览器中，不会同步到应用。</string>
     <string name="desktop_source_browser_focus_content">网页内容</string>
     <string name="desktop_source_browser_return_failed">暂时无法返回应用，网页仍保持打开，请重试。</string>
     <string name="desktop_source_browser_cleanup_failed">网页未能完全关闭，请重试以完成关闭。</string>

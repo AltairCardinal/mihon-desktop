@@ -24,6 +24,7 @@ class SourceBrowserNetworkContext(
     val allowedOrigins: Set<HttpUrl>,
     val route: SourceBrowserRoute,
     val isCurrent: () -> Boolean = { true },
+    internal val isolatedBrowse: Boolean = false,
 ) {
     fun headersFor(url: HttpUrl): Headers = if (allowedOrigins.any {
             it.scheme == url.scheme && it.host == url.host && it.port == url.port

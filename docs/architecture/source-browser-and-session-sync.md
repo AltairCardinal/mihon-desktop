@@ -253,6 +253,8 @@ Desktop 普通 Browse 与 LoginRecovery 共用每 profile 单实例 `DesktopSour
 
 Windows 的 Zerobyw 1.6.2 普通浏览适配由加载器核对已复现安装制品的完整 SHA-256，再核对当前源对象、同源目标及实际受管拦截器顺序。原生浏览器打开插件已解析的站点链接，插件自身的换域、请求标记、缓存和压缩逻辑继续在其 OkHttp 客户端执行。浏览器复用现有代理、CookieJar、DNS、TLS、请求头及 UA 检查。其他制品、跨来源及登录恢复继续使用常规准入。维护时用原安装制品设置 `ZERO_BROWSER_JAR`，定向运行 `:app-desktop:realSourceAccountTest --tests mihon.desktop.extension.RealZerobywBrowserCompatibilityTest`。测试同时用保持原元数据和代码的修改 JAR 验证拒绝。构建生产 WebView2 bridge 后可额外设置 `ZERO_BROWSER_NATIVE_RESOURCES` 为 DLL 所在目录，以当前 Windows 系统代理配置和允许直连的回环站点验证隐藏原生窗口实际发送详情请求。
 
+Windows 普通网页入口在受管会话无法表示插件拦截器、CookieJar 或 DNS 时，可以使用独立的 WebView2 会话。窗口显示会话范围，浏览器使用图源的显式 UA 和应用当前代理策略，其他插件请求头、Cookie 及自定义 DNS 均不传入。配置目录按图源分开，网页在浏览器内部建立的登录状态可供后续打开同一图源时使用。返回、取消及关闭都不会导入浏览器 Cookie，也不会发起源请求重试，应用 Cookie 清除操作不可用。不支持的代理策略、DoH、不同的底层代理或 TLS 配置仍拒绝。CCC、Zerobyw 和登录恢复保留原有准入。插件若要求自定义 DNS 才能连到网站，或其链接指向仅供客户端调用的 API，独立浏览器会如实显示相应站点或网络结果。
+
 原生返回交付 `BrowserPreparedCommit`，只有显式 opt-in 的 consumer 可以使用；既有 Cloudflare guarded committer 与 legacy Completed 保持原义。交付 Prepared 不代表取得提交权，`CookieApplyTransaction` 在真实 IO 准入、有限 prepare 之前才执行 claim。排队期间的 caller 取消、ticket 超时或 Source 替换仍可撤销；claim 后等待真实保存结果，取消返回 false，不能伪报已退出。取消未提交网页登录按当前权威 C 清理原生 scope，不回放打开时 B，也不解除既有 durable pending 门禁。无法无损投影旧 UNKNOWN 属性时只丢弃 native scope，下次首航仍先恢复和播种。
 
 Windows 上已确认身份的零搬运网 1.6.2 扩展使用普通内置浏览时，旧主存 Cookie 缺少 SameSite 或分区知识的记录留在主 Cookie 存储。首航前 WebView2 只接收可完整投影的记录，返回或取消按当时的主存重置该网页 Cookie 范围。该次浏览不以不完整的网页快照提交 Cookie，也不为旧记录补猜属性。没有旧记录需要跳过时按完整会话链路处理；自动登录恢复、其它图源及正式清除继续使用原有事务和属性准入。

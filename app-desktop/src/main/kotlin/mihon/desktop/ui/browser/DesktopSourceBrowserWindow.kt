@@ -189,7 +189,8 @@ internal fun SourceBrowserWindowBody(
                                     }
                                 }
                             },
-                            enabled = state.phase == DesktopSourceBrowserSession.Phase.Ready && !blocked && !preparing,
+                            enabled = !session.isolatedBrowse &&
+                                state.phase == DesktopSourceBrowserSession.Phase.Ready && !blocked && !preparing,
                             modifier = Modifier.testTag("source-browser-clear"),
                         ) { Text(MR.strings.desktop_source_browser_clear_cookies.localized()) }
                         TextButton(
@@ -198,6 +199,9 @@ internal fun SourceBrowserWindowBody(
                             modifier = Modifier.testTag("source-browser-cancel"),
                         ) { Text(MR.strings.action_cancel.localized()) }
                     }
+                }
+                if (session.isolatedBrowse) {
+                    Text(MR.strings.desktop_source_browser_isolated.localized(), Modifier.padding(8.dp))
                 }
                 if (state.phase == DesktopSourceBrowserSession.Phase.Opening || busy) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())

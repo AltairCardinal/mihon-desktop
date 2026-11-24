@@ -115,6 +115,8 @@ struct Host {
     HRESULT error = E_PENDING;
     unsigned pending = 1;
     unsigned navigations = 0;
+    bool navigationFailed = false;
+    int navigationHttpStatus = 0;
     unsigned long long storageGeneration = 0;
     UINT64 storageNavigationId = 0;
     bool storageCommitted = false;
@@ -751,6 +753,7 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                             if (!allowed) { args->put_Cancel(TRUE); return S_OK; }
                                         }
                                         ++host->storageGeneration; host->storageCommitted = false;
+                                        host->navigationFailed = false; host->navigationHttpStatus = 0;
                                         host->storageSource.clear();
                                         if (FAILED(args->get_NavigationId(&host->storageNavigationId))) host->storageNavigationId = 0;
                                         return S_OK;
@@ -788,7 +791,18 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                             if (host->storageLifecycleReady && storageOriginAllowed(requestOrigin(host->storageSource)) && !host->storageRuntimeStarted)
                                                 configureStorageRuntime(host);
                                         }
-                                        if (success) ++host->navigations; return S_OK;
+                                        if (id != 0 && id == host->storageNavigationId) {
+                                            ComPtr<ICoreWebView2NavigationCompletedEventArgs2> response;
+                                            int status = 0;
+                                            if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&response))))
+                                                response->get_HttpStatusCode(&status);
+                                            host->navigationHttpStatus = status;
+                                            // HTTP error documents remain interactive, including verification pages.
+                                            const bool document = success || (status >= 400 && status <= 599);
+                                            host->navigationFailed = !document;
+                                            if (document) ++host->navigations;
+                                        }
+                                        return S_OK;
                                     }).Get(), &host->navigationToken);
                                 checked(host->web->add_HistoryChanged(Callback<ICoreWebView2HistoryChangedEventHandler>(
                                     [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, IUnknown*) -> HRESULT {
@@ -1189,6 +1203,8 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                     UINT32 pid = 0; if (host->web) host->web->get_BrowserProcessId(&pid);
                     reply->set_value("{\"ready\":" + std::string(host->cookies && SUCCEEDED(host->error) && host->dialogObservationReady ? "true" : "false") +
                         ",\"error\":" + std::to_string(host->error) + ",\"navigations\":" + std::to_string(host->navigations) +
+                        ",\"navigationFailed\":" + (host->navigationFailed ? "true" : "false") +
+                        ",\"navigationHttpStatus\":" + std::to_string(host->navigationHttpStatus) +
                         ",\"returnRequested\":" + (host->returnRequested ? "true" : "false") +
                         ",\"focusExitSerial\":" + std::to_string(host->focusExitSerial) +
                         ",\"focusExitDirection\":" + std::to_string(host->focusExitDirection) +
@@ -1297,6 +1313,7 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                 }
                 if (operation == 1) {
                     if (host->storageDenyProxy) throw std::runtime_error("Storage cleanup navigation forbidden");
+                    host->navigationFailed = false; host->navigationHttpStatus = 0;
                     checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return;
                 }
                 if (operation == 8) {

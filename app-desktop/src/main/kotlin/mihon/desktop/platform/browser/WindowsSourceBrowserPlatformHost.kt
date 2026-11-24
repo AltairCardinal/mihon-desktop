@@ -48,6 +48,7 @@ internal class WindowsSourceBrowserPlatformHost(val native: WindowsSourceBrowser
             it.historyChangedSerial,
             it.focusExitSerial,
             it.focusExitDirection,
+            it.navigationFailed,
         )
     }
 

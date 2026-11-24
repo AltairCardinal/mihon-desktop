@@ -114,7 +114,7 @@ class DesktopSourceBrowserController(
         val sourceId: Long,
         val source: Source,
         val target: HttpUrl,
-        val browserChanges: DesktopCookieJar.BrowserChanges,
+        val browserChanges: DesktopCookieJar.BrowserChanges?,
     ) {
         val cancelled = AtomicBoolean()
         val imported = AtomicBoolean()
@@ -168,6 +168,9 @@ class DesktopSourceBrowserController(
     ) {
         val owned = current.get()?.takeIf { it.session === session }
             ?: return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource))
+        if (owned.context.isolatedBrowse) {
+            return@withContext Result.failure(SourceBrowserOpenException(SourceBrowserOpenFailure.Unavailable))
+        }
         val clearAccount = owned.sourceId == CreativeComicBrowserStorage.SOURCE_ID
         if (clearAccount &&
             (
@@ -237,6 +240,7 @@ class DesktopSourceBrowserController(
         currentCoroutineContext().ensureActive()
         val owned = current.get()?.takeIf { it === confirmation.owner }
             ?: return failure(DesktopSourceBrowserFailure.InvalidSource)
+        if (owned.context.isolatedBrowse) return failure(DesktopSourceBrowserFailure.InvalidSource)
         val attempt = synchronized(owned) {
             val snapshot = helper.cookieJar.snapshot(owned.cookieScope)
             if (!sourceCurrent(owned) || owned.cancelled.get() || owned.cancelling || owned.returning ||
@@ -355,14 +359,19 @@ class DesktopSourceBrowserController(
         if (stopped.get() || !runCatching { isCurrentSource() && networkContext.isCurrent() }.getOrDefault(false)) {
             return failure(DesktopSourceBrowserFailure.InvalidSource)
         }
-        if (purpose == DesktopSourceBrowserPurpose.LoginRecovery && ticket == null) {
+        if (purpose == DesktopSourceBrowserPurpose.LoginRecovery && (ticket == null || networkContext.isolatedBrowse)) {
             return failure(DesktopSourceBrowserFailure.InvalidSource)
         }
         lateinit var owned: Active
         val hostFactory = if (Platform.isMac()) {
             MacSourceBrowserPlatformHost.factory(paths.configDir, networkContext)
         } else {
-            WindowsSourceBrowserPlatformHost.factory(paths, null, networkContext)
+            val browserPaths = if (networkContext.isolatedBrowse) {
+                paths.copy(configDir = paths.configDir.resolve("source-browser/isolated/$sourceId"))
+            } else {
+                paths
+            }
+            WindowsSourceBrowserPlatformHost.factory(browserPaths, null, networkContext)
         }
         val session = DesktopSourceBrowserSession.createForPlatform(
             hostFactory,
@@ -385,7 +394,7 @@ class DesktopSourceBrowserController(
             sourceId,
             source,
             url,
-            helper.cookieJar.observeBrowserChanges(),
+            if (networkContext.isolatedBrowse) null else helper.cookieJar.observeBrowserChanges(),
         )
         val admitted = synchronized(openAdmission) {
             !stopped.get() && !recoveryAdmission.isLocked && clearRecovery == null &&
@@ -487,6 +496,7 @@ class DesktopSourceBrowserController(
 
     private suspend fun prepare(owned: Active, native: DesktopSourceBrowserCookies) = withContext(Dispatchers.IO) {
         if (!sourceCurrent(owned) || owned.cancelled.get()) throw WorkFailure(DesktopSourceBrowserFailure.InvalidSource)
+        if (owned.context.isolatedBrowse) return@withContext
         owned.lease?.close()
         val port =
             BrowserUserAgentProjectionPort(native.projectionPort(), onApplied = { target, leaseCurrent ->
@@ -560,6 +570,7 @@ class DesktopSourceBrowserController(
 
     private suspend fun returnedWork(owned: Active, native: DesktopSourceBrowserCookies) {
         if (owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.Cancelled)
+        if (owned.context.isolatedBrowse) return
         if (owned.browseWithoutCookieImport) {
             // The native scope omits some master keys, so its absence cannot authorize a browser commit.
             resetNative(owned, native)
@@ -589,7 +600,7 @@ class DesktopSourceBrowserController(
                 }
                 val base = owned.base
                 val web = owned.webProof
-                if (base != null && web != null) owned.browserChanges.committed(base, web, result.snapshot)
+                if (base != null && web != null) requireNotNull(owned.browserChanges).committed(base, web, result.snapshot)
                 owned.imported.set(true)
                 return
             } finally {
@@ -621,7 +632,7 @@ class DesktopSourceBrowserController(
             }
             owned.result = result
             if (result is CookieApplyResult.Applied) {
-                owned.browserChanges.committed(base, commitSnapshot, result.snapshot)
+                requireNotNull(owned.browserChanges).committed(base, commitSnapshot, result.snapshot)
                 owned.imported.set(true)
                 BrowserCommitResult.Applied(
                     result.snapshot.cookies.mapTo(linkedSetOf()) {
@@ -765,6 +776,7 @@ class DesktopSourceBrowserController(
     }
 
     private suspend fun resetNative(owned: Active, native: DesktopSourceBrowserCookies) {
+        if (owned.context.isolatedBrowse) return
         // A policy failure can disconnect the engine. Keep the durable gate for the next healthy host.
         if (native.requestPolicyFailed()) return
         if (helper.cookieJar.status.value != CookieApplyStatus.Ready) {

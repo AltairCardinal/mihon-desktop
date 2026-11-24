@@ -510,7 +510,7 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
                                 scope.launch {
                                     val result =
                                         openSourceBrowserEntry(dependencies.sourceBrowserEntry, sourceId, selected) {
-                                            selected.baseUrl
+                                            selected.getHomeUrl()
                                         }
                                     if (result.isFailure) {
                                         browserSnackbar.currentSnackbarData?.dismiss()

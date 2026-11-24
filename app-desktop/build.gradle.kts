@@ -173,6 +173,8 @@ kotlin {
                 // Serialization
                 implementation(kotlinx.serialization.json)
                 implementation(kotlinx.serialization.protobuf)
+                // Android supplies org.json to extensions through its platform runtime.
+                implementation(libs.json.java)
 
                 // Navigation
                 implementation(libs.bundles.voyager)

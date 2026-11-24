@@ -111,7 +111,7 @@ class SourceBrowserEntryWiringTest {
                 renderUntil(scene) { opened.size == 1 }
                 assertEquals(source.id, opened.single().id)
                 assertSame(source, opened.single().source)
-                assertEquals(source.baseUrl, opened.single().url)
+                assertEquals(source.getHomeUrl(), opened.single().url)
                 repeat(5) {
                     scene.render()
                     delay(10)
@@ -244,6 +244,8 @@ class SourceBrowserEntryWiringTest {
         override val supportsLatest = false
         override val client = OkHttpClient()
         override fun headersBuilder() = Headers.Builder().add("User-Agent", "SourceBrowserEntryFixture")
+
+        override fun getHomeUrl(): String = "$baseUrl/source-home"
         override fun popularMangaRequest(page: Int) = Request.Builder().url("$baseUrl/popular").build()
         override fun popularMangaParse(response: Response) = MangasPage(emptyList(), false)
         override fun latestUpdatesRequest(page: Int) = popularMangaRequest(page)

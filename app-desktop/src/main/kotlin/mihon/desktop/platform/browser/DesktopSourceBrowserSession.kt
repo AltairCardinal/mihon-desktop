@@ -72,6 +72,7 @@ class DesktopSourceBrowserSession private constructor(
     )
 
     val displayHost: String = target.host
+    internal val isolatedBrowse: Boolean get() = networkContext?.isolatedBrowse == true
     private val mutableState = MutableStateFlow(State(Phase.Opening))
     val state = mutableState.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

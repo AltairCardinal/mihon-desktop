@@ -1,5 +1,9 @@
 package mihon.desktop.network
 
+import eu.kanade.tachiyomi.source.online.HttpSource
+import io.mockk.every
+import io.mockk.mockk
+import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.DesktopProxyRuntimeConfig
@@ -7,18 +11,71 @@ import mihon.desktop.settings.DohProvider
 import mihon.desktop.settings.GlobalNetworkMode
 import mihon.desktop.settings.PluginNetworkMode
 import okhttp3.Headers
+import okhttp3.CookieJar
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.EnabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import java.io.File
 import java.net.Proxy
 
 class SourceBrowserNetworkContextTest {
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    fun `standalone browse accepts a custom DNS cookie jar and interceptors without copying plugin headers`(
+        @TempDir root: File,
+    ) {
+        DesktopNetworkHelper(
+            root.resolve("cache"),
+            root.resolve("cookies.json"),
+            globalMode = GlobalNetworkMode.DIRECT,
+        ).use { helper ->
+            val url = "https://example.com/library".toHttpUrl()
+            val custom = helper.client.newBuilder()
+                .dns(Dns { Dns.SYSTEM.lookup(it) })
+                .cookieJar(CookieJar.NO_COOKIES)
+                .addInterceptor { it.proceed(it.request()) }
+                .build()
+            val headers = Headers.headersOf(
+                "User-Agent", "Extension fixture",
+                "Cookie", "session=fixture",
+                "Authorization", "Bearer fixture",
+            )
+            assertEquals(
+                SourceBrowserContextResult.Unsupported(SourceBrowserContextFailure.SourceClientUnsupported),
+                helper.browserNetworkContext(7, custom, headers, url),
+            )
+            val runtime = DesktopSourceBrowserEntryRuntime(mockk(), mockk(), helper)
+            val source = mockk<HttpSource> {
+                every { baseUrl } returns "https://example.com"
+                every { client } returns custom
+                every { this@mockk.headers } returns headers
+            }
+            val context = ready(runtime.networkContext(7, source, url))
+            assertEquals(SourceBrowserRoute.Direct, context.route)
+            assertEquals("Extension fixture", context.userAgent)
+            assertEquals(0, context.headersFor(url).size)
+            assertEquals(
+                SourceBrowserContextResult.Unsupported(SourceBrowserContextFailure.SourceClientUnsupported),
+                runtime.networkContext(7, source, url, DesktopSourceBrowserPurpose.LoginRecovery),
+            )
+            val otherProxy = custom.newBuilder().proxy(
+                Proxy(Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", 9999)),
+            ).build()
+            assertEquals(
+                SourceBrowserContextResult.Unsupported(SourceBrowserContextFailure.SourceClientUnsupported),
+                runtime.networkContext(7, source.also { every { it.client } returns otherProxy }, url),
+            )
+        }
+    }
+
     @Test
     fun `frontend URL never grants API authorization headers to a different origin`(@TempDir root: File) {
         DesktopNetworkHelper(

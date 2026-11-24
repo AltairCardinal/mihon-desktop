@@ -172,6 +172,7 @@ class DesktopNetworkHelper(
         headers: okhttp3.Headers,
         target: okhttp3.HttpUrl,
         headerOrigin: okhttp3.HttpUrl = target,
+        isolatedBrowse: Boolean = false,
     ): mihon.desktop.network.SourceBrowserContextResult {
         fun unsupported(reason: mihon.desktop.network.SourceBrowserContextFailure) =
             mihon.desktop.network.SourceBrowserContextResult.Unsupported(reason)
@@ -179,15 +180,17 @@ class DesktopNetworkHelper(
             return unsupported(mihon.desktop.network.SourceBrowserContextFailure.DohUnsupported)
         }
         val expected = clientForSource(sourceId)
-        if (actualClient.cookieJar !== expected.cookieJar || actualClient.proxy != expected.proxy ||
-            actualClient.proxySelector !== expected.proxySelector || actualClient.dns !== expected.dns ||
+        if (actualClient.proxy != expected.proxy || actualClient.proxySelector !== expected.proxySelector ||
             actualClient.connectionSpecs != expected.connectionSpecs || actualClient.protocols != expected.protocols ||
             actualClient.sslSocketFactory !== expected.sslSocketFactory ||
             actualClient.hostnameVerifier !== expected.hostnameVerifier ||
             actualClient.certificatePinner != expected.certificatePinner ||
             actualClient.socketFactory !== expected.socketFactory ||
-            actualClient.interceptors != expected.interceptors ||
-            actualClient.networkInterceptors != expected.networkInterceptors
+            (!isolatedBrowse && (
+                actualClient.cookieJar !== expected.cookieJar || actualClient.dns !== expected.dns ||
+                    actualClient.interceptors != expected.interceptors ||
+                    actualClient.networkInterceptors != expected.networkInterceptors
+                ))
         ) {
             return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SourceClientUnsupported)
         }
@@ -200,9 +203,10 @@ class DesktopNetworkHelper(
                 "content-length",
                 "transfer-encoding",
             )
-        if (headers.size > 64 || headers.names().size != headers.size ||
-            headers.names().any { it.lowercase() in forbidden } ||
-            headers.sumOf { (name, value) ->
+        val browserHeaders = if (isolatedBrowse) okhttp3.Headers.headersOf() else headers
+        if (browserHeaders.size > 64 || browserHeaders.names().size != browserHeaders.size ||
+            browserHeaders.names().any { it.lowercase() in forbidden } ||
+            browserHeaders.sumOf { (name, value) ->
                 name.toByteArray(Charsets.UTF_8).size +
                     value.toByteArray(Charsets.UTF_8).size
             } >
@@ -225,9 +229,8 @@ class DesktopNetworkHelper(
                     pruneInvalid = false,
                 )
             }
-        val bindingSnapshot = cookieJar.requestBindingSnapshot(target)
-        val bindingEpoch = bindingSnapshot.epoch
-        val binding = selection(bindingSnapshot)
+        val bindingSnapshot = if (isolatedBrowse) null else cookieJar.requestBindingSnapshot(target)
+        val binding = bindingSnapshot?.let(::selection)
         val agent = binding?.userAgent ?: baseAgent()
         if (agent.length > 2048 || runCatching { okhttp3.Headers.headersOf("User-Agent", agent) }.isFailure) {
             return unsupported(mihon.desktop.network.SourceBrowserContextFailure.InvalidHeaders)
@@ -267,20 +270,21 @@ class DesktopNetworkHelper(
         return mihon.desktop.network.SourceBrowserContextResult.Ready(
             mihon.desktop.network.SourceBrowserNetworkContext(
                 agent,
-                headers.newBuilder().removeAll("User-Agent").build(),
+                browserHeaders.newBuilder().removeAll("User-Agent").build(),
                 setOf(headerOrigin.newBuilder().encodedPath("/").query(null).fragment(null).build()),
                 route,
                 isCurrent = {
                     val valid = !revoked.get() && browserPolicy(sourceId) == policy &&
-                        systemSnapshot?.isCurrent() != false && runCatching {
+                        systemSnapshot?.isCurrent() != false && (bindingSnapshot == null || runCatching {
                             val now = cookieJar.requestBindingSnapshot(target)
                             val selected = selection(now)
-                            now.epoch == bindingEpoch && selected?.identity === binding?.identity &&
+                            now.epoch == bindingSnapshot.epoch && selected?.identity === binding?.identity &&
                                 (selected?.userAgent ?: baseAgent()) == agent
-                        }.getOrDefault(false)
+                        }.getOrDefault(false))
                     if (!valid) revoked.set(true)
                     valid
                 },
+                isolatedBrowse = isolatedBrowse,
             ),
         )
     }

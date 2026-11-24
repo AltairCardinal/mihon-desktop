@@ -86,6 +86,8 @@ ready 必须同时具有 CookieManager 且初始化 HRESULT 成功，必需事�
 
 组合 owner 在实际 navigation 完成后才进入 Ready；后台状态读取失败反馈 Failed，取消单独传播，不覆盖正常 Returning/Closed。原生 sticky 返回请求每个会话仅响应一次，`onReturn` 失败保留页面且不自动重复保存；用户可通过 Material 返回按钮明确重试。成功返回后先等待 native close，再移除 ComposeWindow/Canvas。`closeAndJoin` 失败通过携带 session 的 pending 异常移交所有权，调用者不得丢弃它；外部强拆 AWT peer 仍违反 close-before-unmount 契约。隐藏 Compose 集成用例通过真实 WM_CLOSE、挂起/失败 owner 回调和实际 Material 按钮语义验证这些路径，不代表可见键盘输入已验收。
 
+Windows 的 HTTP 4xx/5xx 主文档也计为导航完成，使站点的拒绝访问或验证页面保持可交互；`navigationHttpStatus` 仅报告最近顶层导航的响应码，导航完成不能证明站点返回 2xx。无 HTTP 响应的传输失败通过 `navigationFailed` 接入共享 owner 的失败状态，避免等待完整加载超时。新导航清除这两个临时状态，Cookie 存储上下文仍只在 WebView2 原有成功条件成立时提交。`WindowsSourceBrowserNavigationFailureNativeTest` 使用真实本地 403 文档与连接拒绝后重试验证此边界。
+
 ## 当前证据与限制
 
 原生测试使用隔离 DesktopPlatformPaths 和本地 HTTP 表单 POST/302，执行原生 CookieManager 读取，再由受控 fixture 把它拥有的完整集合提交给既有 `DesktopAuthenticatedSessionCommitter`/`DesktopCookieJar`，验证同一个 OkHttp Request 从 401 到 200。这段 ticket 拼接仅是测试宿主，不是通用产品会话接线。

@@ -59,7 +59,9 @@ class DesktopSourceBrowserEntryRuntime(
         if (sourceManager.get(sourceId) !== source || source !is HttpSource) {
             throw SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource)
         }
-        controller.resumePendingCreativeComicClear(source) { sourceManager.get(sourceId) === source }.getOrThrow()
+        if (sourceId == CreativeComicBrowserStorage.SOURCE_ID) {
+            controller.resumePendingCreativeComicClear(source) { sourceManager.get(sourceId) === source }.getOrThrow()
+        }
         val target = url.toHttpUrlOrNull() ?: throw SourceBrowserOpenException(SourceBrowserOpenFailure.InvalidSource)
         val network = try {
             networkContext(sourceId, source, target, purpose)
@@ -70,6 +72,9 @@ class DesktopSourceBrowserEntryRuntime(
         }
         val context = (network as? SourceBrowserContextResult.Ready)?.context
             ?: throw SourceBrowserOpenException(SourceBrowserOpenFailure.NetworkContextUnsupported)
+        if (!context.isolatedBrowse && sourceId != CreativeComicBrowserStorage.SOURCE_ID) {
+            controller.resumePendingCreativeComicClear(source) { sourceManager.get(sourceId) === source }.getOrThrow()
+        }
         controller.open(
             sourceId,
             source,
@@ -122,12 +127,22 @@ class DesktopSourceBrowserEntryRuntime(
         } else {
             actual
         }
-        return helper.browserNetworkContext(
+        val headers = source.headers
+        val result = helper.browserNetworkContext(
             sourceId,
             network,
-            source.headers,
+            headers,
             target,
             headerOrigin,
         )
+        if (result == SourceBrowserContextResult.Unsupported(SourceBrowserContextFailure.SourceClientUnsupported) &&
+            com.sun.jna.Platform.isWindows() &&
+            purpose == DesktopSourceBrowserPurpose.Browse &&
+            sourceId != ZerobywBrowserCompatibility.SOURCE_ID &&
+            sourceId != CreativeComicBrowserStorage.SOURCE_ID
+        ) {
+            return helper.browserNetworkContext(sourceId, actual, headers, target, target, isolatedBrowse = true)
+        }
+        return result
     }
 }

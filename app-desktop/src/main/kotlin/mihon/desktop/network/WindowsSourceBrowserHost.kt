@@ -265,6 +265,8 @@ class WindowsSourceBrowserHost private constructor(
         val policyFailed: Boolean = false,
         val backRequestedSerial: Long = 0,
         val historyChangedSerial: Long = 0,
+        val navigationFailed: Boolean = false,
+        val navigationHttpStatus: Int = 0,
     )
 
     private var cookieProtocolSupported: Boolean? = null
@@ -409,6 +411,8 @@ class WindowsSourceBrowserHost private constructor(
             value["policyFailed"]?.jsonPrimitive?.boolean ?: false,
             value["backRequestedSerial"]?.jsonPrimitive?.long ?: 0,
             value.getValue("historyChangedSerial").jsonPrimitive.long,
+            value["navigationFailed"]?.jsonPrimitive?.boolean ?: false,
+            value["navigationHttpStatus"]?.jsonPrimitive?.int ?: 0,
         )
     }
 
