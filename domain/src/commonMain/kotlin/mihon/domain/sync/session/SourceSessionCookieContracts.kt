@@ -8,7 +8,12 @@ import eu.kanade.tachiyomi.network.SourceSessionMerge
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 
-enum class SourceSessionCookieDomain { HOST_ONLY, EXACT_SITE_DOMAIN, SECURE_HOST_OR_EXACT_SITE_DOMAIN }
+enum class SourceSessionCookieDomain {
+    HOST_ONLY,
+    EXACT_SITE_DOMAIN,
+    SECURE_HOST_OR_EXACT_SITE_DOMAIN,
+    COPY_MANGA_WEBSITE,
+}
 
 /** Host-owned adaptation evidence. Extensions cannot grant themselves a material declaration. */
 class SourceSessionCookieContract(
@@ -27,7 +32,11 @@ class SourceSessionCookieContract(
     val sourceIds = sourceIds.toSet()
     val cookieKeys = cookieKeys.toSet()
     val ownerVersionCodes = ownerVersionCodes.toSet()
-    val host: String = origin.toHttpUrlOrNull()?.host.orEmpty()
+    val host: String = if (domain == SourceSessionCookieDomain.COPY_MANGA_WEBSITE) {
+        CopyMangaWebsiteSession.COOKIE_DOMAIN
+    } else {
+        origin.toHttpUrlOrNull()?.host.orEmpty()
+    }
 
     init {
         require(id.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")) && version > 0)
@@ -37,7 +46,15 @@ class SourceSessionCookieContract(
         require(SourceSessionScope.canonicalOrigin(origin) == origin)
         require(!requireSecureHttpOnly || origin.toHttpUrlOrNull()?.isHttps == true)
         require(this.ownerVersionCodes.all { it > 0L })
-        if (domain != SourceSessionCookieDomain.HOST_ONLY) {
+        if (domain == SourceSessionCookieDomain.COPY_MANGA_WEBSITE) {
+            require(id == "copy-manga-website" && version == 1)
+            require(owns(CopyMangaWebsiteSession.source, CopyMangaWebsiteSession.ORIGIN, 87L))
+            require(this.sourceIds == setOf(CopyMangaWebsiteSession.source.sourceId))
+            require(this.ownerVersionCodes == setOf(87L))
+            require(
+                this.cookieKeys == setOf(CopyMangaWebsiteSession.key) && !requireSecureHttpOnly && anonymousKey == null,
+            )
+        } else if (domain != SourceSessionCookieDomain.HOST_ONLY) {
             val site = checkNotNull(origin.toHttpUrlOrNull())
             require(site.isHttps && site.port == 443 && site.topPrivateDomain() == host)
         }
@@ -86,6 +103,9 @@ class SourceSessionCookieContract(
         SourceSessionCookieDomain.HOST_ONLY -> cookie.hostOnly
         SourceSessionCookieDomain.EXACT_SITE_DOMAIN -> !cookie.hostOnly && cookie.secure
         SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN -> cookie.secure
+        SourceSessionCookieDomain.COPY_MANGA_WEBSITE ->
+            !cookie.hostOnly && !cookie.secure && !cookie.httpOnly &&
+                CopyMangaWebsiteSession.isBearer(cookie.value)
     }
 
     /** Distinct native Cookie slots must never replace one another through a single-key patch. */
@@ -99,6 +119,7 @@ class SourceSessionCookieContract(
             SourceSessionCookieDomain.HOST_ONLY -> "host-only"
             SourceSessionCookieDomain.EXACT_SITE_DOMAIN -> "exact-site-domain"
             SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN -> "secure-host-or-exact-site-domain"
+            SourceSessionCookieDomain.COPY_MANGA_WEBSITE -> "copy-manga-website-domain"
         }
         val fields = listOf("declared-cookie-v2", ownerPackage, signerSha256, id, version.toString(), origin) +
             sourceIds.sorted().map(Long::toString) +
@@ -133,7 +154,15 @@ class SourceSessionCookieContracts(contracts: List<SourceSessionCookieContract> 
 
     fun observedKeysByScope(): Map<String, Set<CookieKey>> = if (contracts.size <= 32) {
         contracts.groupBy(SourceSessionCookieContract::canonicalScopeKey).mapNotNull { (scope, declarations) ->
-            declarations.singleOrNull()?.let { scope to it.cookieKeys }
+            declarations.singleOrNull()?.let { contract ->
+                // A WebView return names its visited host. This alias is a dirty signal only.
+                val keys = if (contract === CopyMangaWebsiteSession.cookieContract) {
+                    contract.cookieKeys + CopyMangaWebsiteSession.key.copy(canonicalDomain = "www.copy4000.com")
+                } else {
+                    contract.cookieKeys
+                }
+                scope to keys
+            }
         }.toMap()
     } else {
         emptyMap()
@@ -145,6 +174,7 @@ class SourceSessionCookieContracts(contracts: List<SourceSessionCookieContract> 
                 KomiicSourceSession.cookieContract,
                 NHentaiNetSourceSession.cookieContract,
                 ZerobywSourceSession.cookieContract,
+                CopyMangaWebsiteSession.cookieContract,
             ),
         )
     }
@@ -203,4 +233,33 @@ object KomiicSourceSession {
         domain = SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
         ownerVersionCodes = setOf(106011L),
     )
+}
+
+/** The signed 1.6.87 extension and the single official website are the entire transferable scope. */
+object CopyMangaWebsiteSession {
+    const val ORIGIN = "https://www.copy4000.com:443"
+    const val COOKIE_DOMAIN = "copy4000.com"
+    const val IDENTITY_PATH = "/api/v2/web/user/info"
+    const val LOGOUT_PATH = "/api/v1/logout"
+
+    val source = SourceSessionSourceIdentity(
+        6_696_312_508_930_833_206L,
+        "eu.kanade.tachiyomi.extension.zh.copymanga",
+        "896d1ca35175c42baf61b1a157e4354df9568beed4ccc82a03762d1167005e79",
+    )
+    val key = CookieKey("token", COOKIE_DOMAIN, "/")
+    val cookieContract = SourceSessionCookieContract(
+        id = "copy-manga-website",
+        version = 1,
+        ownerPackage = source.ownerPackage,
+        signerSha256 = source.signerSha256,
+        sourceIds = setOf(source.sourceId),
+        origin = ORIGIN,
+        cookieKeys = setOf(key),
+        domain = SourceSessionCookieDomain.COPY_MANGA_WEBSITE,
+        ownerVersionCodes = setOf(87L),
+    )
+
+    fun isBearer(value: String): Boolean = value.length in 1..8192 &&
+        value.all { it in '!'..'~' && it !in "\",;\\" }
 }

@@ -29,6 +29,7 @@ import mihon.data.sync.runtime.SyncPanelState
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.data.sync.session.AuthSessionStore
 import mihon.data.sync.session.AuthSourceSessionExchangePort
+import mihon.data.sync.session.CopyMangaWebsiteSessionHttp
 import mihon.data.sync.session.PlatformSessionApplyOutcome
 import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.desktop.DesktopUiDependencies
@@ -36,6 +37,7 @@ import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.extension.DesktopExtensionManager
 import mihon.desktop.extension.IsolatedDesktopPreferenceStore
+import mihon.desktop.extension.Sb07LoopbackTransport
 import mihon.desktop.platform.CredentialBackend
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.ui.extension.SourcePreferencesScreen
@@ -44,9 +46,13 @@ import mihon.domain.extension.model.ExtensionSourceDescriptor
 import mihon.domain.extension.model.RepositoryIdentity
 import mihon.domain.extension.service.ExtensionInstallState
 import mihon.domain.sync.runtime.SourceSessionPreferences
+import mihon.domain.sync.session.CopyMangaWebsiteSession
+import mihon.domain.sync.session.SourceSessionAccountIdentity
 import mihon.domain.sync.session.SourceSessionAdapterIdentity
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
+import mihon.domain.sync.session.SourceSessionLogoutContracts
+import mihon.domain.sync.session.SourceSessionLogoutTicket
 import mihon.domain.sync.session.SourceSessionScope
 import mihon.domain.sync.session.SourceSessionSourceIdentity
 import mihon.domain.sync.session.SourceSessionSourceTrust
@@ -55,7 +61,9 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okio.Buffer
@@ -124,6 +132,100 @@ class DesktopSourceSessionWiringTest {
         assertTrue(adapter.apply(candidate, emptyList(), changed, true) is PlatformSessionApplyOutcome.Applied)
         assertEquals(listOf("neighbor"), jar.loadForRequest(url).map { it.name })
     }
+
+    @Test
+    fun `CopyManga captures a website identity applies its native cookie and revokes only its authorized scope`() =
+        runBlocking<Unit> {
+            val identity = CopyMangaWebsiteSession.source
+            val official = CopyMangaWebsiteSession.ORIGIN.toHttpUrl()
+            val source = StubHttpSource(identity.sourceId, "https://www.copy3000.com", official.toString())
+            val token = "fixture-copy-website"
+            val foreign = "fixture-foreign"
+            val tokenHeader = "token=$token; Domain=copy4000.com; Path=/; Max-Age=2592000"
+            var authorizeLogout = false
+            Sb07LoopbackTransport(setOf(official.host)) { request ->
+                check(request.headers["Cookie"] == null)
+                check(request.headers["X-Private-Plugin"] == null)
+                when {
+                    request.headers["Authorization"] != "Token $token" -> Sb07LoopbackTransport.Response(401)
+                    request.method == "GET" && request.path == CopyMangaWebsiteSession.IDENTITY_PATH ->
+                        Sb07LoopbackTransport.Response(
+                            body = """{"code":200,"results":{"user_id":"42","username":"fixture-member"}}""",
+                        )
+                    request.method == "POST" && request.path == CopyMangaWebsiteSession.LOGOUT_PATH ->
+                        Sb07LoopbackTransport.Response(
+                            headers = Headers.Builder().add(
+                                "Set-Cookie",
+                                if (authorizeLogout) "token=0; Domain=.copy4000.com; Path=/; Max-Age=0"
+                                else "token=0; Path=/; Max-Age=0",
+                            ).add("Set-Cookie", "neighbor=0; Domain=copy4000.com; Path=/; Max-Age=0").build(),
+                        )
+                    else -> Sb07LoopbackTransport.Response(404)
+                }
+            }.use { transport ->
+                val client = transport.client(
+                    OkHttpClient.Builder().addInterceptor {
+                        it.proceed(it.request().newBuilder().header("X-Private-Plugin", foreign).build())
+                    }.build(),
+                )
+                fun peer(jar: DesktopCookieJar) = DesktopSourceSessionPlatformAdapter(
+                    jar,
+                    { listOf(source) },
+                    { SourceSessionSourceTrust(identity, true, "copy-manga", 87L) },
+                    contracts = SourceSessionCookieContracts.production(),
+                    logoutContracts = SourceSessionLogoutContracts.production(),
+                    copyMangaWebsite = CopyMangaWebsiteSessionHttp { client },
+                )
+                val firstJar = DesktopCookieJar(File(tempDir, "copy-manga-first.json"))
+                val secondJar = DesktopCookieJar(File(tempDir, "copy-manga-second.json"))
+                val sender = peer(firstJar)
+                val receiver = peer(secondJar)
+                val senderCandidate = sender.candidates("space", 1L).single()
+                val receiverCandidate = receiver.candidates("space", 1L).single()
+                assertTrue(senderCandidate.adapterSupported)
+                assertTrue(receiverCandidate.adapterSupported)
+                firstJar.receiveSetCookie(official, listOf(tokenHeader, "sessionid=source-private; Path=/; HttpOnly"))
+                secondJar.receiveSetCookie(official, listOf("neighbor=preserved; Domain=copy4000.com; Path=/"))
+                val outgoing = checkNotNull(sender.capture(senderCandidate))
+                assertTrue(outgoing.canPublish)
+                assertTrue(outgoing.account is SourceSessionAccountIdentity.Known)
+                assertEquals(listOf(CopyMangaWebsiteSession.key), outgoing.cookies.map { it.key })
+                val anonymous = checkNotNull(receiver.capture(receiverCandidate))
+                assertEquals(SourceSessionAccountIdentity.Unknown, anonymous.account)
+                assertTrue(anonymous.cookies.isEmpty())
+                val candidate = outgoing.cookies.single()
+                assertFalse(candidate.secure)
+                assertFalse(candidate.hostOnly)
+                assertEquals(
+                    PlatformSessionApplyOutcome.Failed("website identity unavailable"),
+                    receiver.apply(receiverCandidate, listOf(candidate.copy(value = foreign)), emptyList(), false),
+                )
+                assertTrue(receiver.apply(receiverCandidate, outgoing.cookies, emptyList(), false) is
+                    PlatformSessionApplyOutcome.Applied)
+                val applied = checkNotNull(receiver.capture(receiverCandidate))
+                assertEquals(outgoing.account, applied.account)
+                assertEquals(outgoing.cookies, applied.cookies)
+                assertEquals(setOf("token", "neighbor"), secondJar.loadForRequest(official).map { it.name }.toSet())
+
+                val ticket = SourceSessionLogoutTicket(
+                    "logout", "space", 1L, applied.canonicalScopeKey, identity, receiverCandidate.catalogRevision,
+                    "record", "epoch", "digest", applied.localOperationGeneration, 0L, Long.MAX_VALUE,
+                )
+                assertEquals(
+                    DesktopSourceLogoutResult.Failed,
+                    receiver.executeLogout(receiverCandidate, ticket) { true },
+                )
+                assertEquals(applied.cookies, checkNotNull(receiver.capture(receiverCandidate)).cookies)
+                authorizeLogout = true
+                assertTrue(receiver.executeLogout(receiverCandidate, ticket) { true } is DesktopSourceLogoutResult.Verified)
+                assertEquals(listOf("neighbor"), secondJar.loadForRequest(official).map { it.name })
+                assertTrue(checkNotNull(receiver.capture(receiverCandidate)).cookies.isEmpty())
+                assertTrue(sender.apply(senderCandidate, emptyList(), outgoing.cookies, true) is
+                    PlatformSessionApplyOutcome.Applied)
+                assertEquals(listOf("sessionid"), firstJar.loadForRequest(official).map { it.name })
+                assertTrue(transport.deniedHosts.isEmpty())
+            }
+        }
 
     @Test
     fun `NHentai net production scope shares one secure persistent browser cookie across four aliases`() = runBlocking {
@@ -625,7 +727,13 @@ class DesktopSourceSessionWiringTest {
 
     private fun signedFixture(): Pair<File, String> = fixtures.sourcesession.signedCookieFixture(tempDir)
 
-    private class StubHttpSource(override val id: Long, override val baseUrl: String) : HttpSource() {
+    private class StubHttpSource(
+        override val id: Long,
+        override val baseUrl: String,
+        private val website: String = baseUrl,
+    ) : HttpSource() {
+        override fun getMangaUrl(manga: SManga): String = website.trimEnd('/') + manga.url
+
         override val name = "Declared Cookie stub"
         override val lang = "en"
         override val supportsLatest = false

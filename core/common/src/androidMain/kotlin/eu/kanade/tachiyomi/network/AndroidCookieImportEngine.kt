@@ -347,6 +347,10 @@ internal class AndroidCookieImportEngine(
         deletes: Set<CookieKey>,
         expected: List<SessionCookie>,
         exactSiteDomain: Boolean,
+        copyMangaWebsite: Boolean = false,
+        expectedGeneration: Long? = null,
+        authorizeNativeWrite: ((() -> Unit) -> Boolean)? = null,
+        authorizeCommit: (suspend (() -> Boolean) -> Boolean)? = null,
     ): AndroidCookieImportResult =
         owned { caller ->
             caller.ensureActive()
@@ -358,13 +362,28 @@ internal class AndroidCookieImportEngine(
                 }.getOrNull()
                 if (validation == CookieRejection.BudgetExceeded) return@owned AndroidCookieImportResult.BudgetExceeded
             }
-            if (!supported(scope, keys, cookies, exactSiteDomain = exactSiteDomain) ||
-                !supported(scope, keys, expected, exactSiteDomain = exactSiteDomain)
-            ) {
+            fun valid(group: List<SessionCookie>) = supported(
+                scope,
+                keys,
+                group,
+                exactSiteDomain = exactSiteDomain,
+                copyMangaWebsite = copyMangaWebsite,
+            )
+            if (!valid(cookies) || !valid(expected)) {
                 return@owned AndroidCookieImportResult.NeedsAdapter
             }
             caller.ensureActive()
-            gate.claim()?.let { return@owned it }
+            if (expectedGeneration != null &&
+                AndroidCookieChanges.hostOperationGeneration(scope.allowedHosts.single()) != expectedGeneration
+            ) {
+                return@owned AndroidCookieImportResult.Conflict
+            }
+            gate.claim(copyMangaWebsite = copyMangaWebsite)?.let { return@owned it }
+            if (expectedGeneration != null &&
+                AndroidCookieChanges.hostOperationGeneration(scope.allowedHosts.single()) != expectedGeneration
+            ) {
+                return@owned gate.finish(AndroidCookieImportResult.Conflict)
+            }
             AndroidCookieChanges.authorityBoundary()
             var pending: String? = null
             try {
@@ -378,9 +397,12 @@ internal class AndroidCookieImportEngine(
                     return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 }
                 val native = backend?.manager
-                val old = read(keys, native, exactKeysOnly = true)
-                    ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
-                if (!supported(scope, keys, old, exactSiteDomain = exactSiteDomain)) {
+                val old = if (copyMangaWebsite) {
+                    readCopyMangaWebsiteCookies()
+                } else {
+                    read(keys, native, exactKeysOnly = true)
+                } ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                if (!valid(old)) {
                     return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 }
                 if (old.associateBy { it.key } !=
@@ -399,6 +421,7 @@ internal class AndroidCookieImportEngine(
                     old,
                     next,
                     version = when {
+                        copyMangaWebsite -> 4
                         exactSiteDomain -> 3
                         backend != null -> 2
                         else -> 1
@@ -413,13 +436,33 @@ internal class AndroidCookieImportEngine(
                 }
                 pending = raw
                 if (!journal.compareAndSet(null, raw)) return@owned gate.repair()
-                if (write(record.keys, next, native, exactSiteDomain = exactSiteDomain, exactKeysOnly = true) &&
-                    journal.compareAndSet(raw, null)
-                ) {
+                var denied = false
+                val written = write(
+                    record.keys,
+                    next,
+                    native,
+                    authorizeNativeWrite = authorizeNativeWrite?.let { authority ->
+                        { submit -> authority(submit).also { denied = !it } }
+                    },
+                    exactSiteDomain = exactSiteDomain,
+                    exactKeysOnly = true,
+                    copyMangaWebsite = copyMangaWebsite,
+                )
+                val commit = { journal.compareAndSet(raw, null) }
+                if (written && (authorizeCommit?.invoke(commit) ?: commit())) {
                     gate.finish(AndroidCookieImportResult.Applied)
+                } else if (denied) {
+                    if (commit()) gate.finish(AndroidCookieImportResult.Conflict) else gate.repair()
                 } else {
                     if (gate.nativeSettled() &&
-                        write(record.keys, old, native, exactSiteDomain = exactSiteDomain, exactKeysOnly = true) &&
+                        write(
+                            record.keys,
+                            old,
+                            native,
+                            exactSiteDomain = exactSiteDomain,
+                            exactKeysOnly = true,
+                            copyMangaWebsite = copyMangaWebsite,
+                        ) &&
                         journal.compareAndSet(raw, null)
                     ) {
                         gate.finish(AndroidCookieImportResult.NativeFailure)
@@ -458,10 +501,18 @@ internal class AndroidCookieImportEngine(
             val raw = journal.read() ?: return@owned gate.repair()
             if (raw.toByteArray().size > MAX_PENDING_BYTES) return@owned gate.repair()
             val record = Json.decodeFromString<Pending>(raw)
-            val exactSiteDomain = record.version == 3
-            if (record.version !in 1..3 || (record.version == 2) != (record.namedRoute != null) ||
-                !supported(record.scope, record.keys, record.old, expired = true, exactSiteDomain = exactSiteDomain) ||
-                !supported(record.scope, record.keys, record.next, expired = true, exactSiteDomain = exactSiteDomain)
+            val copyMangaWebsite = record.version == 4
+            val exactSiteDomain = record.version == 3 || copyMangaWebsite
+            fun valid(group: List<SessionCookie>) = supported(
+                record.scope,
+                record.keys,
+                group,
+                expired = true,
+                exactSiteDomain = exactSiteDomain,
+                copyMangaWebsite = copyMangaWebsite,
+            )
+            if (record.version !in 1..4 || (record.version == 2) != (record.namedRoute != null) ||
+                !valid(record.old) || !valid(record.next)
             ) {
                 return@owned gate.repair()
             }
@@ -473,6 +524,7 @@ internal class AndroidCookieImportEngine(
                     backend?.manager,
                     exactSiteDomain = exactSiteDomain,
                     exactKeysOnly = true,
+                    copyMangaWebsite = copyMangaWebsite,
                 ) &&
                 journal.compareAndSet(raw, null)
             ) {
@@ -505,8 +557,10 @@ internal class AndroidCookieImportEngine(
         cookies: List<SessionCookie>,
         expired: Boolean = false,
         exactSiteDomain: Boolean = false,
+        copyMangaWebsite: Boolean = false,
     ): Boolean =
-        runCatching { supportedNative(scope, keys, cookies, expired, exactSiteDomain) }.getOrDefault(false)
+        runCatching { supportedNative(scope, keys, cookies, expired, exactSiteDomain, copyMangaWebsite) }
+            .getOrDefault(false)
 
     private fun supportedNative(
         scope: CookieScope,
@@ -514,6 +568,7 @@ internal class AndroidCookieImportEngine(
         cookies: List<SessionCookie>,
         expired: Boolean,
         exactSiteDomain: Boolean,
+        copyMangaWebsite: Boolean,
     ): Boolean {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible ||
             scope.allowedHosts.any { SourceSessionMerge.canonicalCookieDomain(it) != it }
@@ -547,8 +602,15 @@ internal class AndroidCookieImportEngine(
         ) {
             return false
         }
+        if (copyMangaWebsite && (
+                !exactSiteDomain || keys != setOf(AndroidCookieSessions.copyMangaWebsiteKey) ||
+                    cookies.any { it.secure || it.httpOnly }
+                )
+        ) {
+            return false
+        }
         if (cookies.any {
-                it.hostOnly == exactSiteDomain || (exactSiteDomain && !it.secure) ||
+                it.hostOnly == exactSiteDomain || (exactSiteDomain && !copyMangaWebsite && !it.secure) ||
                     it.key !in keys || it.expiresAt == null || it.expiresAt % 1000 != 0L ||
                     (!expired && it.expiresAt <= System.currentTimeMillis()) ||
                     it.partitionKnowledge != CookiePartitionKnowledge.UNPARTITIONED ||
@@ -658,6 +720,31 @@ internal class AndroidCookieImportEngine(
         return found.values.toList()
     }
 
+    /** These are native metadata reads only. The site may have a distinct host-only token on www. */
+    fun readCopyMangaWebsiteCookies(): List<SessionCookie>? {
+        if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)
+        ) {
+            return null
+        }
+        val key = AndroidCookieSessions.copyMangaWebsiteKey
+        val root = url(key)
+        val website = root.newBuilder().host("www.${key.canonicalDomain}").build()
+        val paths = listOf("/", "/h5", "/web/person/home", "/api/v2/web/user/info")
+        val native = CookieManager.getInstance()
+        var rootRead: List<SessionCookie>? = null
+        for (target in listOf(root) + paths.map { website.newBuilder().encodedPath(it).build() }) {
+            val lines = CookieManagerCompat.getCookieInfo(native, target.toString())
+            if (lines.size > limits.maxCookies) return null
+            val match = lines.filter { it.substringBefore(';').substringBefore('=').trim() == key.name }
+                .map { AndroidNativeCookieInfo.parse(target, it) ?: return null }
+            if (match.size > 1 || match.any { it.key != key || it.hostOnly }) return null
+            if (rootRead != null && rootRead != match) return null
+            rootRead = match
+        }
+        return rootRead
+    }
+
     private suspend fun write(
         keys: Set<CookieKey>,
         target: List<SessionCookie>,
@@ -665,6 +752,7 @@ internal class AndroidCookieImportEngine(
         authorizeNativeWrite: ((operation: () -> Unit) -> Boolean)? = null,
         exactSiteDomain: Boolean = false,
         exactKeysOnly: Boolean = false,
+        copyMangaWebsite: Boolean = false,
     ): Boolean {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         val manager = backend ?: CookieManager.getInstance()
@@ -672,7 +760,11 @@ internal class AndroidCookieImportEngine(
         for (key in keys) {
             val cookie = desired[key]
             val line = if (cookie == null) {
-                val suffix = if (exactSiteDomain) "; Domain=${key.canonicalDomain}; Secure" else ""
+                val suffix = when {
+                    copyMangaWebsite -> "; Domain=${key.canonicalDomain}"
+                    exactSiteDomain -> "; Domain=${key.canonicalDomain}; Secure"
+                    else -> ""
+                }
                 "${key.name}=; Path=${key.path}; Max-Age=0$suffix"
             } else {
                 serialize(cookie)
@@ -681,7 +773,8 @@ internal class AndroidCookieImportEngine(
         }
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         manager.flush()
-        return read(keys, manager, exactKeysOnly)?.associateBy { it.key } == desired
+        val observed = if (copyMangaWebsite) readCopyMangaWebsiteCookies() else read(keys, manager, exactKeysOnly)
+        return observed?.associateBy { it.key } == desired
     }
 
     private suspend fun setNativeCookie(

@@ -41,7 +41,11 @@ class SourceSessionLogoutProof(
     override fun toString() = "SourceSessionLogoutProof(<redacted>)"
 }
 
-enum class SourceSessionLogoutResponseEvidence { HOST_ONLY_NO_CONTENT, KOMIIC_EXACT_SITE_DOMAIN }
+enum class SourceSessionLogoutResponseEvidence {
+    HOST_ONLY_NO_CONTENT,
+    KOMIIC_EXACT_SITE_DOMAIN,
+    COPY_MANGA_WEBSITE,
+}
 
 /** Host-owned evidence for a particular signed source, not an extension-authored URL callback. */
 data class SourceSessionLogoutContract(
@@ -55,6 +59,10 @@ data class SourceSessionLogoutContract(
         require(encodedPath.startsWith('/') && !encodedPath.startsWith("//"))
         require(encodedPath.length <= 2048 && encodedPath.none { it <= ' ' || it in "?#\\" })
         require(root.newBuilder().encodedPath(encodedPath).build().encodedPath == encodedPath)
+        if (responseEvidence == SourceSessionLogoutResponseEvidence.COPY_MANGA_WEBSITE) {
+            require(cookieContract === CopyMangaWebsiteSession.cookieContract)
+            require(encodedPath == CopyMangaWebsiteSession.LOGOUT_PATH)
+        }
         if (responseEvidence == SourceSessionLogoutResponseEvidence.KOMIIC_EXACT_SITE_DOMAIN) {
             require(
                 cookieContract.canonicalScopeKey() == KomiicSourceSession.cookieContract.canonicalScopeKey() &&
@@ -80,6 +88,11 @@ class SourceSessionLogoutContracts(contracts: List<SourceSessionLogoutContract> 
                     KomiicSourceSession.cookieContract,
                     "/auth/logout",
                     SourceSessionLogoutResponseEvidence.KOMIIC_EXACT_SITE_DOMAIN,
+                ),
+                SourceSessionLogoutContract(
+                    CopyMangaWebsiteSession.cookieContract,
+                    CopyMangaWebsiteSession.LOGOUT_PATH,
+                    SourceSessionLogoutResponseEvidence.COPY_MANGA_WEBSITE,
                 ),
             ),
         )

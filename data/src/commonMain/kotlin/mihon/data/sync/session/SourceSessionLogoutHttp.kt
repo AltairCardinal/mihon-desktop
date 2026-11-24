@@ -2,6 +2,7 @@ package mihon.data.sync.session
 
 import eu.kanade.tachiyomi.network.CookieKey
 import eu.kanade.tachiyomi.network.SessionCookie
+import mihon.domain.sync.session.CopyMangaWebsiteSession
 import mihon.domain.sync.session.SourceSessionCookieDomain
 import mihon.domain.sync.session.SourceSessionLogoutContract
 import mihon.domain.sync.session.SourceSessionLogoutResponseEvidence
@@ -29,6 +30,26 @@ object SourceSessionLogoutHttp {
     ): Boolean {
         val endpoint = request(contract).url
         val network = response.networkResponse ?: return false
+        if (contract.responseEvidence == SourceSessionLogoutResponseEvidence.COPY_MANGA_WEBSITE) {
+            val cookie = preimage.singleOrNull()?.takeIf { contract.cookieContract.accepts(it, nowMillis) }
+                ?: return false
+            val raw = network.headers.values("Set-Cookie")
+            val tokenDeletion = raw.filter { it.substringBefore('=').trim() == CopyMangaWebsiteSession.key.name }
+                .singleOrNull() ?: return false
+            val attributes = tokenDeletion.split(';').drop(1).map { it.trim() }
+            val names = attributes.map { it.substringBefore('=').lowercase() }
+            val expires = Cookie.parse(endpoint, tokenDeletion) ?: return false
+            return response.code == 200 && network.code == 200 && response.cacheResponse == null &&
+                response.priorResponse == null && response.request.url == endpoint &&
+                network.request.url == endpoint && network.request.method == "POST" &&
+                network.request.headers.values("Authorization") == listOf("Token ${cookie.value}") &&
+                response.headers.values("Set-Cookie") == raw &&
+                names.distinct().size == names.size && "partitioned" !in names &&
+                attributes.singleOrNull { it.substringBefore('=').equals("max-age", ignoreCase = true) }
+                    ?.substringAfter('=', "")?.trim() == "0" &&
+                expires.persistent && expires.expiresAt <= nowMillis && !expires.hostOnly &&
+                CookieKey(expires.name, expires.domain, expires.path) == CopyMangaWebsiteSession.key
+        }
         val sent = network.request.headers.values("Cookie").flatMap { it.split(';') }.map { it.trim() }
         val exactPreimage = preimage.isNotEmpty() &&
             preimage.map { it.key }.toSet() == contract.cookieContract.cookieKeys &&

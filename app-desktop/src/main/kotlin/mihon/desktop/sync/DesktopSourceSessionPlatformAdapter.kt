@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.network.CookieDelta
 import eu.kanade.tachiyomi.network.CookieMergeResult
 import eu.kanade.tachiyomi.network.CookieMutationOrigin
 import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.CookieSnapshot
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.session.CopyMangaWebsiteSessionHttp
 import mihon.data.sync.session.CreativeComicAccessContract
 import mihon.data.sync.session.CreativeComicAccessSessionPort
 import mihon.data.sync.session.DeclaredCookieSessionCatalog
@@ -26,6 +28,8 @@ import mihon.data.sync.session.ZaimanhuaTokenSessionPort
 import mihon.desktop.extension.DesktopZaimanhuaSessionAuthority
 import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.session.AuthMaterialItem
+import mihon.domain.sync.session.CopyMangaWebsiteSession
+import mihon.domain.sync.session.SourceSessionAccountIdentity
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
 import mihon.domain.sync.session.SourceSessionScope
@@ -50,11 +54,12 @@ class DesktopSourceSessionPlatformAdapter(
     tokenClient: OkHttpClient? = null,
     tokenClientProvider: (() -> OkHttpClient)? = null,
     private val creativeComic: CreativeComicAccessSessionPort? = null,
+    private val copyMangaWebsite: CopyMangaWebsiteSessionHttp? = null,
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
     private val observedKeys = contracts.observedKeysByScope()
     override val supportsHotApply: Boolean = true
-    private val logout = DesktopSourceLogoutCoordinator(cookieJar, clock)
+    private val logout = DesktopSourceLogoutCoordinator(cookieJar, clock, copyMangaWebsite)
     private val tokens = tokenSecureStore?.let { store ->
         val proof = tokenClientProvider?.let(::ZaimanhuaAccountProof)
             ?: ZaimanhuaAccountProof(requireNotNull(tokenClient))
@@ -124,9 +129,11 @@ class DesktopSourceSessionPlatformAdapter(
         catalog.candidates(
             sourceProvider().filter { it.id >= 0 }.mapNotNull { source ->
                 val url = source.baseUrl.toHttpUrlOrNull() ?: return@mapNotNull null
-                val origin = SourceSessionScope.canonicalOrigin(url.newBuilder().encodedPath("/").build().toString())
-                    ?: return@mapNotNull null
                 val trust = trustResolver(source)
+                val websiteOrigin = copyMangaWebsite?.let { CopyMangaWebsiteSessionHttp.websiteOrigin(source, trust) }
+                val origin = websiteOrigin
+                    ?: SourceSessionScope.canonicalOrigin(url.newBuilder().encodedPath("/").build().toString())
+                    ?: return@mapNotNull null
                 InstalledCookieSessionSource(
                     trust.identity,
                     origin,
@@ -155,18 +162,27 @@ class DesktopSourceSessionPlatformAdapter(
     override suspend fun capture(candidate: SourceSessionExchangeCandidate): PlatformSessionCapture? {
         if (isAccessToken(candidate)) return accessPort(candidate)?.capture(candidate)
         val contract = authorized(candidate) ?: return null
-        val snapshot = cookieJar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host)))
+        val snapshot = cookieJar.snapshot(contract.desktopScope())
+        if (contract === CopyMangaWebsiteSession.cookieContract && snapshot.hasCopyMangaCookieCollision()) return null
         val managed = contract.project(snapshot.cookies)
         val portable = contract.portableGroup(managed, clock()) ?: return null
+        val copyManga = contract === CopyMangaWebsiteSession.cookieContract
+        val websiteAccount = if (copyManga && portable.isNotEmpty()) {
+            copyMangaWebsite?.account(portable.single(), clock())
+        } else {
+            null
+        }
+        if (copyManga && !isLocalGenerationCurrent(candidate, snapshot.revision)) return null
         return PlatformSessionCapture(
             canonicalScopeKey = contract.canonicalScopeKey(),
             host = contract.host,
-            account = candidate.scope.account,
+            account = if (copyManga) websiteAccount ?: SourceSessionAccountIdentity.Unknown else candidate.scope.account,
             localOperationGeneration = snapshot.revision,
             explicitDelete = false,
             cookies = portable,
             rawPreimageCookies = managed,
             logoutProof = logout.peek(candidate),
+            canPublish = !copyManga || portable.isEmpty() || websiteAccount != null,
         )
     }
 
@@ -179,7 +195,7 @@ class DesktopSourceSessionPlatformAdapter(
                 true
         }
         val contract = authorized(candidate) ?: return false
-        return cookieJar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host))).revision == expectedGen
+        return cookieJar.snapshot(contract.desktopScope()).revision == expectedGen
     }
 
     override suspend fun apply(
@@ -188,6 +204,24 @@ class DesktopSourceSessionPlatformAdapter(
         expectedPreimage: List<SessionCookie>,
         clearScope: Boolean,
         extraMaterials: List<AuthMaterialItem>,
+    ): PlatformSessionApplyOutcome = applyCookies(candidate, cookies, expectedPreimage, clearScope, extraMaterials)
+
+    override suspend fun applyAuthorized(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        expectedPreimage: List<SessionCookie>,
+        clearScope: Boolean,
+        extraMaterials: List<AuthMaterialItem>,
+        permit: PlatformSessionApplyPermit,
+    ): PlatformSessionApplyOutcome = applyCookies(candidate, cookies, expectedPreimage, clearScope, extraMaterials, permit)
+
+    private suspend fun applyCookies(
+        candidate: SourceSessionExchangeCandidate,
+        cookies: List<SessionCookie>,
+        expectedPreimage: List<SessionCookie>,
+        clearScope: Boolean,
+        extraMaterials: List<AuthMaterialItem>,
+        permit: PlatformSessionApplyPermit? = null,
     ): PlatformSessionApplyOutcome {
         val contract = authorized(candidate) ?: return PlatformSessionApplyOutcome.NeedsAdapter
         if (extraMaterials.isNotEmpty() || expectedPreimage.any { it.key !in contract.cookieKeys }) {
@@ -205,15 +239,33 @@ class DesktopSourceSessionPlatformAdapter(
         if (contract.hasDomainShapeConflict(expectedPreimage, target)) {
             return PlatformSessionApplyOutcome.LocalNewerOrConflict
         }
-        val cookieScope = CookieScope("host:${contract.host}", setOf(contract.host))
+        val cookieScope = contract.desktopScope()
         val current = cookieJar.snapshot(cookieScope)
+        if (contract === CopyMangaWebsiteSession.cookieContract && current.hasCopyMangaCookieCollision()) {
+            return PlatformSessionApplyOutcome.LocalNewerOrConflict
+        }
         if (contract.project(current.cookies).associateBy { it.key } != expectedPreimage.associateBy { it.key }) {
             return PlatformSessionApplyOutcome.LocalNewerOrConflict
+        }
+        val copyManga = contract === CopyMangaWebsiteSession.cookieContract
+        if (copyManga && target.isNotEmpty()) {
+            val account = copyMangaWebsite?.account(target.single(), clock())
+                ?: return PlatformSessionApplyOutcome.Failed("website identity unavailable")
+            if (permit != null && permit.incomingAccount != account) {
+                return PlatformSessionApplyOutcome.LocalNewerOrConflict
+            }
         }
         val next = current.cookies.filter { it.key !in contract.cookieKeys } + target
         val merged = CookieMergeResult.Merged(next, CookieDelta(emptyList()), current.revision, current.epoch)
         if (authorized(candidate) == null) return PlatformSessionApplyOutcome.NeedsAdapter
-        return when (val result = cookieJar.compareAndSet(cookieScope, merged, CookieMutationOrigin.Remote)) {
+        fun commit() = cookieJar.compareAndSet(cookieScope, merged, CookieMutationOrigin.Remote)
+        val result = if (copyManga && permit != null) {
+            if (permit.expectedLocalGeneration != current.revision) return PlatformSessionApplyOutcome.LocalNewerOrConflict
+            permit.commitIfCurrent(::commit) ?: return PlatformSessionApplyOutcome.LocalNewerOrConflict
+        } else {
+            commit()
+        }
+        return when (result) {
             is CookieCommitResult.Committed -> PlatformSessionApplyOutcome.Applied(
                 "desktop-remote-${UUID.randomUUID()}",
                 result.snapshot.revision,
@@ -272,4 +324,18 @@ class DesktopSourceSessionPlatformAdapter(
         private val PACKAGE_REGEX = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")
         private val SHA256_REGEX = Regex("[0-9a-f]{64}")
     }
+}
+
+
+internal fun SourceSessionCookieContract.desktopScope(): CookieScope {
+    val hosts = if (this === CopyMangaWebsiteSession.cookieContract) setOf(host, "www.$host") else setOf(host)
+    return CookieScope("host:$host", hosts)
+}
+
+internal fun CookieSnapshot.hasCopyMangaCookieCollision() = cookies.any {
+    it.name == CopyMangaWebsiteSession.key.name && (it.key != CopyMangaWebsiteSession.key || it.hostOnly) &&
+        listOf("/", "/h5", "/web/person/home", "/api/v2/web/user/info").any { alreadyVisible ->
+            alreadyVisible == it.path ||
+                (alreadyVisible.startsWith(it.path) && (it.path.endsWith('/') || alreadyVisible[it.path.length] == '/'))
+        }
 }

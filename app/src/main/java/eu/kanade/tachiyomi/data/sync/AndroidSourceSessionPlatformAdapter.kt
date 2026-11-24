@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.session.CopyMangaWebsiteSessionHttp
 import mihon.data.sync.session.CreativeComicAccessContract
 import mihon.data.sync.session.DeclaredCookieSessionCatalog
 import mihon.data.sync.session.InstalledCookieSessionSource
@@ -28,6 +29,8 @@ import mihon.data.sync.session.ZaimanhuaAccountProof
 import mihon.data.sync.session.ZaimanhuaTokenSessionPort
 import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.session.AuthMaterialItem
+import mihon.domain.sync.session.CopyMangaWebsiteSession
+import mihon.domain.sync.session.SourceSessionAccountIdentity
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
 import mihon.domain.sync.session.SourceSessionCookieDomain
@@ -57,15 +60,18 @@ class AndroidSourceSessionPlatformAdapter(
     tokenClient: OkHttpClient? = null,
     tokenClientProvider: (() -> OkHttpClient)? = null,
     private val creativeComic: SourceSessionPlatformAdapter? = null,
+    private val copyMangaWebsite: CopyMangaWebsiteSessionHttp? = null,
 ) : SourceSessionPlatformAdapter {
     private val catalog = DeclaredCookieSessionCatalog(contracts, processEpoch)
     private val observedKeys = contracts.observedKeysByScope()
-    private val logout = AndroidSourceLogoutCoordinator(this, clock)
+    private val logout = AndroidSourceLogoutCoordinator(this, clock, copyMangaWebsite)
     private val localPreserveKeys = hotProfilePreserveKeys.mapValues { it.value.toSet() }
-    override val supportsHotApply get() = localPreserveKeys.isNotEmpty()
+    override val supportsHotApply get() = localPreserveKeys.isNotEmpty() || copyMangaWebsite != null
     override fun supportsHotApply(sourceId: Long): Boolean =
         (sourceId == ZaimanhuaAccessTokenContract.SOURCE_ID && tokens != null) ||
-            (sourceId == CreativeComicAccessContract.SOURCE_ID && creativeComic != null) || supportsHotApply
+            (sourceId == CreativeComicAccessContract.SOURCE_ID && creativeComic != null) ||
+            (sourceId == CopyMangaWebsiteSession.source.sourceId && copyMangaWebsite != null) ||
+            localPreserveKeys.isNotEmpty()
     private val tokens = tokenSecureStore?.let { store ->
         val proof = tokenClientProvider?.let(::ZaimanhuaAccountProof)
             ?: ZaimanhuaAccountProof(requireNotNull(tokenClient))
@@ -136,9 +142,11 @@ class AndroidSourceSessionPlatformAdapter(
         catalog.candidates(
             sourceProvider().filter { it.id >= 0 }.mapNotNull { source ->
                 val url = source.baseUrl.toHttpUrlOrNull() ?: return@mapNotNull null
-                val origin = SourceSessionScope.canonicalOrigin(url.newBuilder().encodedPath("/").build().toString())
-                    ?: return@mapNotNull null
                 val trust = trustResolver(source)
+                val websiteOrigin = copyMangaWebsite?.let { CopyMangaWebsiteSessionHttp.websiteOrigin(source, trust) }
+                val origin = websiteOrigin
+                    ?: SourceSessionScope.canonicalOrigin(url.newBuilder().encodedPath("/").build().toString())
+                    ?: return@mapNotNull null
                 InstalledCookieSessionSource(
                     trust.identity,
                     origin,
@@ -169,29 +177,46 @@ class AndroidSourceSessionPlatformAdapter(
         if (isToken(candidate)) return tokens?.capture(candidate)
         val contract = authorized(candidate) ?: return null
         val before = AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return null
-        val cookieScope = CookieScope("host:${contract.host}", setOf(contract.host))
-        val root = contract.origin.toHttpUrlOrNull() ?: return null
-        val exported = try {
-            cookieJar.exportDeclaredSession(cookieScope, root, contract.cookieKeys)
+        val copyManga = contract === CopyMangaWebsiteSession.cookieContract
+        val managed = try {
+            if (copyManga) {
+                AndroidCookieSessions.captureCopyMangaWebsiteCookies() ?: return null
+            } else {
+                val cookieScope = CookieScope("host:${contract.host}", setOf(contract.host))
+                val root = contract.origin.toHttpUrlOrNull() ?: return null
+                val snapshot = cookieJar.exportDeclaredSession(cookieScope, root, contract.cookieKeys)
+                contract.project((snapshot as? AndroidCookieExportResult.Exported)?.snapshot?.cookies ?: return null)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             return null
         }
-        val snapshot = (exported as? AndroidCookieExportResult.Exported)?.snapshot ?: return null
         val after = AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return null
         if (before != after || authorized(candidate) == null) return null
-        val managed = contract.project(snapshot.cookies)
         val portable = contract.portableGroup(managed, clock()) ?: return null
+        val websiteAccount = if (copyManga && portable.isNotEmpty()) {
+            copyMangaWebsite?.account(portable.single(), clock())
+        } else {
+            null
+        }
+        if (copyManga && (
+                AndroidCookieChanges.hostOperationGeneration(contract.host) != after ||
+                    authorized(candidate) == null
+                )
+        ) {
+            return null
+        }
         return PlatformSessionCapture(
             contract.canonicalScopeKey(),
             contract.host,
-            candidate.scope.account,
+            if (copyManga) websiteAccount ?: SourceSessionAccountIdentity.Unknown else candidate.scope.account,
             after,
             false,
             portable,
             rawPreimageCookies = managed,
             logoutProof = logout.peek(candidate),
+            canPublish = !copyManga || portable.isEmpty() || websiteAccount != null,
         )
     }
 
@@ -296,20 +321,49 @@ class AndroidSourceSessionPlatformAdapter(
         }
         val exactSiteDomain = when (contract.domain) {
             SourceSessionCookieDomain.HOST_ONLY -> false
-            SourceSessionCookieDomain.EXACT_SITE_DOMAIN -> true
+            SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
+            SourceSessionCookieDomain.COPY_MANGA_WEBSITE,
+            -> true
             SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN ->
                 (target.firstOrNull() ?: expectedPreimage.firstOrNull())?.hostOnly == false
         }
         val deletes = contract.cookieKeys - target.map { it.key }.toSet()
+        val copyManga = contract === CopyMangaWebsiteSession.cookieContract
+        val copyGeneration = if (copyManga) {
+            AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return PlatformSessionApplyOutcome.Busy
+        } else {
+            null
+        }
+        if (copyManga && target.isNotEmpty()) {
+            val account = copyMangaWebsite?.account(target.single(), clock())
+                ?: return PlatformSessionApplyOutcome.Failed("website identity unavailable")
+            if (permit != null && permit.incomingAccount != account) {
+                return PlatformSessionApplyOutcome.LocalNewerOrConflict
+            }
+        }
         if (authorized(candidate) == null) return PlatformSessionApplyOutcome.NeedsAdapter
         val scope = CookieScope("host:${contract.host}", setOf(contract.host))
-        val cold = AndroidCookieSessions.applyPatch(
-            scope,
-            target,
-            deletes,
-            expectedPreimage,
-            exactSiteDomain = exactSiteDomain,
-        )
+        val cold = if (copyGeneration != null) {
+            if (permit != null && (permit.expectedLocalGeneration != copyGeneration || !permit.stillAllowed())) {
+                return PlatformSessionApplyOutcome.LocalNewerOrConflict
+            }
+            AndroidCookieSessions.applyCopyMangaWebsitePatch(
+                target,
+                deletes,
+                expectedPreimage,
+                copyGeneration,
+                authorizeNativeWrite = permit?.let { p -> { submit -> p.authorizeNativeWrite(submit) } },
+                authorizeCommit = permit?.let { p -> { commit -> p.commitIfCurrent(commit) == true } },
+            )
+        } else {
+            AndroidCookieSessions.applyPatch(
+                scope,
+                target,
+                deletes,
+                expectedPreimage,
+                exactSiteDomain = exactSiteDomain,
+            )
+        }
         val preserve = localPreserveKeys[contract]
         val hot = if (permit != null && preserve != null && cold in HOT_FALLBACK_RESULTS) {
             applyHot(candidate, contract, scope, target, expectedPreimage, preserve, deletes, permit)
