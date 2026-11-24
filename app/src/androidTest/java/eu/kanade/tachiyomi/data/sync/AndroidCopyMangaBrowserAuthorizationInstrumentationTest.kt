@@ -78,7 +78,8 @@ class AndroidCopyMangaBrowserAuthorizationInstrumentationTest {
                     "reject", "selection-reject" -> MockResponse(code = 401, body = PAYLOAD)
                     "redirect" -> MockResponse.Builder().code(302)
                         .addHeader("Location", "https://$OTHER_HOST/redirected").build()
-                    else -> MockResponse.Builder().code(200).addHeader("Cache-Control", "no-store").body(PAYLOAD).build()
+                    else -> MockResponse.Builder().code(200)
+                        .addHeader("Cache-Control", "no-store").body(PAYLOAD).build()
                 }
             }
         }
@@ -105,7 +106,9 @@ class AndroidCopyMangaBrowserAuthorizationInstrumentationTest {
                 val preferences = tokenProvider.getMethod("getPreferences").invoke(
                     tokenProvider.getField("INSTANCE").get(null),
                 ) as SharedPreferences
-                assertTrue(preferences.edit().putBoolean(ENABLE, false).remove(PLUGIN_TOKEN).remove(WEBSITE_ACCOUNT).commit())
+                assertTrue(
+                    preferences.edit().putBoolean(ENABLE, false).remove(PLUGIN_TOKEN).remove(WEBSITE_ACCOUNT).commit(),
+                )
                 exerciseWebsiteSession(source, preferences, network, requests)
                 assertTrue(loopback.deniedRoutes.isEmpty())
             } finally {
@@ -134,7 +137,9 @@ class AndroidCopyMangaBrowserAuthorizationInstrumentationTest {
 
         fun execute(mode: String, needsRejection: Boolean = false): List<RecordedRequest> {
             val target = request.url.newBuilder().setQueryParameter("mode", mode).build()
-            val result = runCatching { source.client.newCall(request.newBuilder().url(target).build()).execute().close() }
+            val result = runCatching {
+                source.client.newCall(request.newBuilder().url(target).build()).execute().close()
+            }
             if (!needsRejection) result.getOrThrow()
             val observed = buildList<RecordedRequest> {
                 requests.drainTo(this)
@@ -143,7 +148,10 @@ class AndroidCopyMangaBrowserAuthorizationInstrumentationTest {
                 it.url.queryParameter("mode") == mode || (mode == "redirect" && it.url.host == OTHER_HOST)
             }
             val routes = observed.map { "${it.url.host}${it.url.encodedPath}:${it.url.queryParameter("mode")}" }
-            assertTrue("No signed request for $mode reached the TLS fixture. Observed routes $routes", matching.isNotEmpty())
+            assertTrue(
+                "No signed request for $mode reached the TLS fixture. Observed routes $routes",
+                matching.isNotEmpty(),
+            )
             return matching
         }
         fun authorization(mode: String, expected: String?, needsRejection: Boolean = false) {
@@ -219,7 +227,10 @@ class AndroidCopyMangaBrowserAuthorizationInstrumentationTest {
         val selected = withContext(Dispatchers.Main) {
             val screen = preferenceScreen(source, preferences)
             val selected = screen.findPreference<SwitchPreferenceCompat>(WEBSITE_ACCOUNT)
-            assertTrue("An existing plugin token needs a reversible website account choice", selected?.isVisible == true)
+            assertTrue(
+                "An existing plugin token needs a reversible website account choice",
+                selected?.isVisible == true,
+            )
             checkNotNull(selected).performClick()
             assertTrue(selected.isChecked)
             selected
@@ -253,7 +264,10 @@ class AndroidCopyMangaBrowserAuthorizationInstrumentationTest {
         assertTrue(checkNotNull(cookie.expiresAt) > System.currentTimeMillis())
     }
 
-    private suspend fun enableWebsiteBrowsing(source: HttpSource, preferences: SharedPreferences): SwitchPreferenceCompat {
+    private suspend fun enableWebsiteBrowsing(
+        source: HttpSource,
+        preferences: SharedPreferences,
+    ): SwitchPreferenceCompat {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val proxy = ProxyController.getInstance()
         val executor = ContextCompat.getMainExecutor(context)
@@ -274,7 +288,8 @@ class AndroidCopyMangaBrowserAuthorizationInstrumentationTest {
                     val login = checkNotNull(screen.findPreference<SwitchPreferenceCompat>(ENABLE))
                     login.performClick()
                     assertTrue(login.isChecked)
-                    assertTrue(checkNotNull(screen.findPreference<EditTextPreference>("v2.key.login_credentials")).isVisible)
+                    val manual = checkNotNull(screen.findPreference<EditTextPreference>("v2.key.login_credentials"))
+                    assertTrue(manual.isVisible)
                     login
                 }
                 val request = withContext(Dispatchers.IO) { trap.takeRequest(3, TimeUnit.SECONDS) }

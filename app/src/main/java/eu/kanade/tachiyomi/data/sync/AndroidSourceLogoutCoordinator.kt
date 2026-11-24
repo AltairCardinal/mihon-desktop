@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.data.sync
 
 import eu.kanade.tachiyomi.network.AndroidCookieChangeOrigin
 import eu.kanade.tachiyomi.network.AndroidCookieChanges
+import eu.kanade.tachiyomi.network.AndroidCookieImportResult
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -10,8 +12,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.session.CopyMangaWebsiteSessionHttp
 import mihon.data.sync.session.SourceSessionLogoutHttp
 import mihon.data.sync.session.SourceSessionLogoutProofRegistry
+import mihon.domain.sync.session.CopyMangaWebsiteSession
 import mihon.domain.sync.session.SourceSessionLogoutContract
 import mihon.domain.sync.session.SourceSessionLogoutProof
 import mihon.domain.sync.session.SourceSessionLogoutTicket
@@ -28,6 +32,7 @@ sealed interface AndroidSourceLogoutResult {
 internal class AndroidSourceLogoutCoordinator(
     private val adapter: AndroidSourceSessionPlatformAdapter,
     private val clock: () -> Long,
+    private val copyMangaWebsite: CopyMangaWebsiteSessionHttp?,
 ) {
     private val mutex = Mutex()
     private val pending = SourceSessionLogoutProofRegistry(clock)
@@ -75,6 +80,34 @@ internal class AndroidSourceLogoutCoordinator(
                 preimage.map { it.name }.distinct().size != preimage.size
             ) {
                 return AndroidSourceLogoutResult.Stale
+            }
+            if (contract.cookieContract === CopyMangaWebsiteSession.cookieContract) {
+                if (copyMangaWebsite?.logout(contract, preimage.single(), clock()) != true) {
+                    return AndroidSourceLogoutResult.Failed
+                }
+                if (!permitted() || !current() || ticket.expiresAtMillis <= clock()) {
+                    return AndroidSourceLogoutResult.Stale
+                }
+                val cleared = AndroidCookieSessions.applyCopyMangaWebsitePatch(
+                    emptyList(),
+                    contract.cookieContract.cookieKeys,
+                    preimage,
+                    before.localOperationGeneration,
+                    authorizeNativeWrite = { submit ->
+                        (current() && ticket.expiresAtMillis > clock()).also { if (it) submit() }
+                    },
+                )
+                if (cleared != AndroidCookieImportResult.Applied) return AndroidSourceLogoutResult.Stale
+                val after = adapter.capture(candidate) ?: return AndroidSourceLogoutResult.Stale
+                if (after.cookies.isNotEmpty() || !permitted() || !current()) return AndroidSourceLogoutResult.Stale
+                val proof = SourceSessionLogoutProof(
+                    ticket,
+                    clock(),
+                    after.localOperationGeneration,
+                    contract.cookieContract.cookieKeys,
+                )
+                pending.put(proof)
+                return AndroidSourceLogoutResult.Verified(proof)
             }
             val root = contract.cookieContract.origin.toHttpUrlOrNull() ?: return AndroidSourceLogoutResult.Stale
             val watchId = UUID.randomUUID().toString()

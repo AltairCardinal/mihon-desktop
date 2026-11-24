@@ -1,6 +1,9 @@
 package mihon.desktop.sync
 
-import eu.kanade.tachiyomi.network.CookieScope
+import eu.kanade.tachiyomi.network.CookieCommitResult
+import eu.kanade.tachiyomi.network.CookieDelta
+import eu.kanade.tachiyomi.network.CookieMergeResult
+import eu.kanade.tachiyomi.network.CookieMutationOrigin
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -9,7 +12,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.session.CopyMangaWebsiteSessionHttp
 import mihon.data.sync.session.SourceSessionLogoutProofRegistry
+import mihon.domain.sync.session.CopyMangaWebsiteSession
 import mihon.domain.sync.session.SourceSessionLogoutProof
 import mihon.domain.sync.session.SourceSessionLogoutTicket
 
@@ -27,6 +32,7 @@ sealed interface DesktopSourceLogoutResult {
 internal class DesktopSourceLogoutCoordinator(
     private val jar: DesktopCookieJar,
     private val clock: () -> Long,
+    private val copyMangaWebsite: CopyMangaWebsiteSessionHttp?,
 ) {
     private val mutex = Mutex()
     private val pending = SourceSessionLogoutProofRegistry(clock)
@@ -35,7 +41,7 @@ internal class DesktopSourceLogoutCoordinator(
         val contract = candidate.cookieContract ?: return null
         val key = contract.canonicalScopeKey()
         val proof = pending.peek(key) ?: return null
-        val current = jar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host)))
+        val current = jar.snapshot(contract.desktopScope())
         if (proof.ticket.expiresAtMillis <= clock() || proof.ticket.source != candidate.scope.source ||
             proof.ticket.registrationId != candidate.catalogRevision ||
             current.revision != proof.localOperationGeneration
@@ -67,8 +73,10 @@ internal class DesktopSourceLogoutCoordinator(
             ) {
                 return DesktopSourceLogoutResult.Stale
             }
-            val scope = CookieScope("host:${contract.cookieContract.host}", setOf(contract.cookieContract.host))
+            val scope = contract.cookieContract.desktopScope()
             val before = jar.snapshot(scope)
+            val copyManga = contract.cookieContract === CopyMangaWebsiteSession.cookieContract
+            if (copyManga && before.hasCopyMangaCookieCollision()) return DesktopSourceLogoutResult.Stale
             val preimage = contract.cookieContract.project(before.cookies)
             if (before.revision != ticket.localOperationGeneration || preimage.isEmpty() ||
                 preimage.map { it.key }.toSet() != contract.cookieContract.cookieKeys ||
@@ -76,13 +84,24 @@ internal class DesktopSourceLogoutCoordinator(
             ) {
                 return DesktopSourceLogoutResult.Stale
             }
-            val request = mihon.data.sync.session.SourceSessionLogoutHttp.request(contract)
-            val verified = source.client.newCall(request).await().use { response ->
-                mihon.data.sync.session.SourceSessionLogoutHttp.verifies(contract, preimage, response, clock())
+            val verified = if (copyManga) {
+                copyMangaWebsite?.logout(contract, preimage.single(), clock()) == true
+            } else {
+                val request = mihon.data.sync.session.SourceSessionLogoutHttp.request(contract)
+                source.client.newCall(request).await().use { response ->
+                    mihon.data.sync.session.SourceSessionLogoutHttp.verifies(contract, preimage, response, clock())
+                }
             }
             currentCoroutineContext().ensureActive()
             if (!verified) return DesktopSourceLogoutResult.Failed
             if (!permitted() || !current() || ticket.expiresAtMillis <= clock()) return DesktopSourceLogoutResult.Stale
+            if (copyManga) {
+                val preserved = before.cookies.filter { it.key !in contract.cookieContract.cookieKeys }
+                val next = CookieMergeResult.Merged(preserved, CookieDelta(emptyList()), before.revision, before.epoch)
+                if (jar.compareAndSet(scope, next, CookieMutationOrigin.Clear) !is CookieCommitResult.Committed) {
+                    return DesktopSourceLogoutResult.Stale
+                }
+            }
             val after = jar.snapshot(scope)
             // A single managed Bridge expiry write advances this authority once. Any other
             // mutation, including a login arriving while the request was in flight, loses proof.

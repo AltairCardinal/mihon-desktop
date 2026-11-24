@@ -11,11 +11,14 @@ import mihon.data.sync.runtime.SyncPanelController
 import mihon.data.sync.runtime.SyncRuntime
 import mihon.data.sync.runtime.SyncSetupStep
 import mihon.data.sync.session.AuthScopeDeliveryState
+import mihon.data.sync.session.AuthSessionStore
 import mihon.data.sync.session.AuthSourceSessionExchangePort
+import mihon.data.sync.session.CopyMangaWebsiteSessionHttp
 import mihon.data.sync.transport.GitHubSyncTransport
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.extension.DesktopExtensionManager
 import mihon.desktop.extension.IsolatedDesktopPreferenceStore
+import mihon.desktop.extension.Sb07LoopbackTransport
 import mihon.desktop.extension.Sb07RealExtensionFixture
 import mihon.desktop.platform.CredentialBackend
 import mihon.desktop.platform.DesktopNetworkHelper
@@ -28,6 +31,9 @@ import mihon.domain.sync.auth.GitHubAuthEndpoints
 import mihon.domain.sync.runtime.SyncRunStatus
 import mihon.domain.sync.runtime.SyncTrigger
 import mihon.domain.sync.transport.SyncInitializationResult
+import mihon.domain.sync.session.CopyMangaWebsiteSession
+import mihon.domain.sync.session.SourceSessionCookieContracts
+import mihon.domain.sync.session.SourceSessionLogoutContracts
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Tag
@@ -51,6 +57,11 @@ class NHentaiCrossDeviceAcceptanceTest {
     @Test
     fun `exchange and revoke the signed zerobyw remembered login`(@TempDir root: File) = runBlocking<Unit> {
         exchangeAndRevoke(root, ZEROBYW)
+    }
+
+    @Test
+    fun `exchange and revoke the signed CopyManga website session`(@TempDir root: File) = runBlocking<Unit> {
+        exchangeAndRevoke(root, COPY_MANGA)
     }
 
     private suspend fun exchangeAndRevoke(root: File, source: Fixture) {
@@ -99,12 +110,21 @@ class NHentaiCrossDeviceAcceptanceTest {
                     check(runtime.coordinator.synchronize(SyncTrigger.MANUAL).status == SyncRunStatus.SUCCESS)
                     val received = jar.loadForRequest(url).filter { it.name in source.cookieNames }
                     check(received.associate { it.name to it.value } == androidCookies)
-                    check(received.all { it.secure && it.hostOnly && it.persistent && it.httpOnly == source.httpOnly })
+                    check(received.all {
+                        it.secure == (source.domain == null) && it.hostOnly == (source.domain == null) &&
+                            it.persistent && it.httpOnly == source.httpOnly
+                    })
                     val local = url.newBuilder().encodedPath("/local").build()
                     jar.receiveSetCookie(url, listOf(source.setCookie(localName, "fixture-local", "/local")))
-                    val panel = runtime.panel as SyncPanelController
                     val alias = source.aliases.keys.last()
-                    panel.dispatch(SyncPanelAction.RevokeSourceSessionAcrossDevices(alias))
+                    if (source == COPY_MANGA) {
+                        signals.resolve("windows-received").createNewFile()
+                        awaitAndroid(signals, "android-revoked")
+                        check(runtime.coordinator.synchronize(SyncTrigger.MANUAL).status == SyncRunStatus.SUCCESS)
+                    } else {
+                        val panel = runtime.panel as SyncPanelController
+                        panel.dispatch(SyncPanelAction.RevokeSourceSessionAcrossDevices(alias))
+                    }
                     val port = checkNotNull(runtime.authSourceSessionPort)
                     withTimeout(10_000) {
                         port.scopeStates.first { it[alias]?.deliveryState == AuthScopeDeliveryState.REVOKED }
@@ -113,8 +133,10 @@ class NHentaiCrossDeviceAcceptanceTest {
                     check(jar.loadForRequest(local).single { it.name == localName }.value == "fixture-local")
                 }
                 check(authFiles(fixture).keys.any { it.startsWith(".mihon-sync/auth-v1/scopes/") })
-                signals.resolve("windows-revoked").createNewFile()
-                awaitAndroid(signals, "android-revoked")
+                if (source != COPY_MANGA) {
+                    signals.resolve("windows-revoked").createNewFile()
+                    awaitAndroid(signals, "android-revoked")
+                }
             }
         } finally {
             signals.resolve("windows-finished").createNewFile()
@@ -163,6 +185,7 @@ class NHentaiCrossDeviceAcceptanceTest {
                 },
                 builtInSources = emptyList(),
             )
+            var siteRoute: Sb07LoopbackTransport? = null
             try {
                 val manager = Injekt.get<DesktopExtensionManager>()
                 manager.awaitInitialized()
@@ -191,13 +214,42 @@ class NHentaiCrossDeviceAcceptanceTest {
                         manager.sourceSessionTrust(manager.getSource(id) as HttpSource).trusted
                     },
                 )
-                val port = Injekt.get<AuthSourceSessionExchangePort>()
+                val network = Injekt.get<DesktopNetworkHelper>()
+                val port = if (source == COPY_MANGA) {
+                    val route = Sb07LoopbackTransport(setOf("www.copy4000.com")) { request ->
+                        val expected = listOf("windows", "android").map {
+                            "Token ${COPY_MANGA.cookiesFor(it).getValue("token")}"
+                        }
+                        if (request.method == "GET" && request.path == CopyMangaWebsiteSession.IDENTITY_PATH &&
+                            request.headers["Cookie"] == null && request.headers["Authorization"] in expected
+                        ) {
+                            Sb07LoopbackTransport.Response(
+                                body = """{"code":200,"results":{"user_id":"42"}}""",
+                            )
+                        } else {
+                            Sb07LoopbackTransport.Response(401)
+                        }
+                    }
+                    siteRoute = route
+                    val websiteClient = route.client(network.client)
+                    val adapter = DesktopSourceSessionPlatformAdapter(
+                        network.cookieJar,
+                        { Injekt.get<SourceManager>().getOnlineSources() },
+                        manager::sourceSessionTrust,
+                        contracts = SourceSessionCookieContracts.production(),
+                        registrationRevision = manager::sourceSessionCatalogRevision,
+                        logoutContracts = SourceSessionLogoutContracts.production(),
+                        copyMangaWebsite = CopyMangaWebsiteSessionHttp { websiteClient },
+                    )
+                    AuthSourceSessionExchangePort(Injekt.get<AuthSessionStore>(), adapter)
+                } else {
+                    Injekt.get<AuthSourceSessionExchangePort>()
+                }
                 val candidates = port.candidates(source.spaceId, 1).filter {
                     it.scope.source.sourceId in source.aliases
                 }
                 check(candidates.size == source.aliases.size && candidates.all { it.adapterSupported })
                 check(candidates.map(port::canonicalScopeKey).toSet().size == 1)
-                val network = Injekt.get<DesktopNetworkHelper>()
                 val runtime = SyncRuntime(
                     handler = Injekt.get(),
                     bootstrap = Injekt.get(),
@@ -217,6 +269,7 @@ class NHentaiCrossDeviceAcceptanceTest {
                     runtime.stopPanel()
                 }
             } finally {
+                siteRoute?.close()
                 profile.closeAndJoin()
                 Injekt = previous
                 secrets.values.forEach { it.fill(' ') }
@@ -255,6 +308,7 @@ class NHentaiCrossDeviceAcceptanceTest {
         val aliases: Map<Long, String>,
         val cookieNames: List<String>,
         val httpOnly: Boolean,
+        val domain: String? = null,
     ) {
         fun cookiesFor(actor: String) = cookieNames.withIndex().associate { (index, name) ->
             name to "fixture-$actor-$index"
@@ -262,12 +316,30 @@ class NHentaiCrossDeviceAcceptanceTest {
 
         fun setCookie(name: String, value: String, path: String = "/"): String {
             val httpOnlyAttribute = if (httpOnly) "; HttpOnly" else ""
-            return "$name=$value; Secure$httpOnlyAttribute; Path=$path; SameSite=Lax; Max-Age=3600"
+            val attributes = domain?.let { "Domain=$it" } ?: "Secure$httpOnlyAttribute"
+            return "$name=$value; $attributes; Path=$path; SameSite=Lax; Max-Age=3600"
         }
     }
 
     private companion object {
         const val PASSWORD = "nhentai-browser-fixture-password"
+        val COPY_MANGA = Fixture(
+            name = "CopyManga",
+            exchangeEnv = "MIHON_COPY_MANGA_EXCHANGE_DIR",
+            jarEnv = "MIHON_COPY_MANGA_APK",
+            jarSize = 461211L,
+            jarSha256 = "b05df0a61a305cf7025c99a277767d192a253437c34f7b0f69a58527c67cf298",
+            packageName = CopyMangaWebsiteSession.source.ownerPackage,
+            versionName = "1.6.87",
+            versionCode = 87L,
+            signer = CopyMangaWebsiteSession.source.signerSha256,
+            origin = "https://www.copy4000.com",
+            spaceId = "copymanga-browser-session-fixture",
+            aliases = mapOf(CopyMangaWebsiteSession.source.sourceId to "zh"),
+            cookieNames = listOf("token"),
+            httpOnly = false,
+            domain = "copy4000.com",
+        )
         val NHENTAI = Fixture(
             name = "NHentai",
             exchangeEnv = "MIHON_NHENTAI_EXCHANGE_DIR",

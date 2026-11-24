@@ -161,6 +161,9 @@ class DomainModule : InjektModule {
                 registrationRevision = extensions::sourceSessionCatalogRevision,
                 contracts = get(),
                 logoutContracts = get(),
+                copyMangaWebsite = mihon.data.sync.session.CopyMangaWebsiteSessionHttp {
+                    get<NetworkHelper>().nonCloudflareClient
+                },
                 tokenSecureStore = get(),
                 tokenClientProvider = {
                     get<NetworkHelper>().clientForSource(

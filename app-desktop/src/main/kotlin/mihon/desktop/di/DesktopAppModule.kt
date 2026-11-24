@@ -1627,6 +1627,9 @@ internal suspend fun initUILayer(
                 networkHelper.clientForSource(mihon.domain.sync.session.ZaimanhuaAccessTokenContract.SOURCE_ID)
             },
             creativeComic = creativeComicAccess,
+            copyMangaWebsite = mihon.data.sync.session.CopyMangaWebsiteSessionHttp {
+                networkHelper.clientForSource(mihon.domain.sync.session.CopyMangaWebsiteSession.source.sourceId)
+            }.takeIf { com.sun.jna.Platform.isWindows() },
         )
         Injekt.addSingleton<mihon.data.sync.session.SourceSessionPlatformAdapter>(desktopSourceSessionAdapter)
         applicationScope.launch {

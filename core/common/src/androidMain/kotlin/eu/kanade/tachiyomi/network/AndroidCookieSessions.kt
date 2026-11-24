@@ -42,6 +42,12 @@ enum class AndroidCookieImportResult {
 
 /** Process/profile native authority guard. No constructor/reset can clear its history. */
 object AndroidCookieSessions {
+    internal const val COPY_MANGA_WEBSITE_DOMAIN = "copy4000.com"
+    internal val copyMangaWebsiteKey = CookieKey("token", COPY_MANGA_WEBSITE_DOMAIN, "/")
+
+    private fun isCopyMangaHost(host: String) =
+        host == COPY_MANGA_WEBSITE_DOMAIN || host.endsWith(".$COPY_MANGA_WEBSITE_DOMAIN")
+
     private val lock = Any()
     private var phase = AndroidCookieSessionStatus.Ready
 
@@ -370,6 +376,34 @@ object AndroidCookieSessions {
     ): AndroidCookieImportResult =
         engine?.apply(scope, cookies, deletes, expected, exactSiteDomain) ?: AndroidCookieImportResult.NeedsAdapter
 
+    fun captureCopyMangaWebsiteCookies(): List<SessionCookie>? = access {
+        if (synchronized(lock) { activationRoutes.keys.any(::isCopyMangaHost) }) {
+            null
+        } else {
+            engine?.readCopyMangaWebsiteCookies()
+        }
+    }
+
+    /** The verified CopyManga site uses a persistent non-Secure Domain Cookie in the default profile. */
+    suspend fun applyCopyMangaWebsitePatch(
+        cookies: List<SessionCookie>,
+        deletes: Set<CookieKey>,
+        expected: List<SessionCookie>,
+        expectedGeneration: Long,
+        authorizeNativeWrite: ((() -> Unit) -> Boolean)? = null,
+        authorizeCommit: (suspend (() -> Boolean) -> Boolean)? = null,
+    ): AndroidCookieImportResult = engine?.apply(
+        CookieScope("host:$COPY_MANGA_WEBSITE_DOMAIN", setOf(COPY_MANGA_WEBSITE_DOMAIN)),
+        cookies,
+        deletes,
+        expected,
+        exactSiteDomain = true,
+        copyMangaWebsite = true,
+        expectedGeneration = expectedGeneration,
+        authorizeNativeWrite = authorizeNativeWrite,
+        authorizeCommit = authorizeCommit,
+    ) ?: AndroidCookieImportResult.NeedsAdapter
+
     suspend fun recover(): AndroidCookieImportResult = engine?.recover() ?: AndroidCookieImportResult.RepairRequired
 
     suspend fun prepareHotProfile(scope: CookieScope): AndroidCookieImportResult =
@@ -541,6 +575,7 @@ object AndroidCookieSessions {
     internal fun claim(
         recovery: Boolean = false,
         startup: Boolean = false,
+        copyMangaWebsite: Boolean = false,
     ): AndroidCookieImportResult? = synchronized(lock) {
         val recoveryPhase = if (startup) {
             AndroidCookieSessionStatus.Initializing
@@ -554,8 +589,12 @@ object AndroidCookieSessions {
             !recovery && phase != AndroidCookieSessionStatus.Ready -> AndroidCookieImportResult.Busy
             hotApplying || retiring || calls.isNotEmpty() || readers != 0 || nativePending != 0 ->
                 AndroidCookieImportResult.Busy
-            !recovery && everCreated -> AndroidCookieImportResult.NeedsRestart
-            !recovery && unsafe -> AndroidCookieImportResult.NeedsAdapter
+            copyMangaWebsite && (defaultStorageReservation != null || browserProfiles.any { it.backend == null }) ->
+                AndroidCookieImportResult.Busy
+            copyMangaWebsite && (untrackedWebView || hotUnsupported || activationRoutes.keys.any(::isCopyMangaHost)) ->
+                AndroidCookieImportResult.NeedsRestart
+            !recovery && !copyMangaWebsite && everCreated -> AndroidCookieImportResult.NeedsRestart
+            !recovery && !copyMangaWebsite && unsafe -> AndroidCookieImportResult.NeedsAdapter
             else -> {
                 phase = AndroidCookieSessionStatus.Applying
                 null
