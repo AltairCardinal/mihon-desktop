@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import mihon.desktop.network.DesktopSourceBrowserCookies
 import mihon.desktop.network.SourceBrowserNetworkContext
 import mihon.desktop.network.SourceBrowserOpenFailure
@@ -139,18 +140,21 @@ class DesktopSourceBrowserSession private constructor(
                     check(networkContext?.isCurrent?.invoke() != false && navigationAllowed()) {
                         "Browser navigation context expired"
                     }
+                    val navigationsBefore = current.state().navigations
                     current.navigate(target, isCurrent = {
                         networkContext?.isCurrent?.invoke() != false && navigationAllowed()
                     })
-                    kotlinx.coroutines.withTimeout(20_000) {
+                    val opened = withTimeoutOrNull(20_000) {
                         while (true) {
                             val native = current.state()
                             if (native.policyFailed) throw NetworkPolicyFailure()
                             check(!native.navigationFailed) { "Native browser navigation failed" }
-                            if (native.navigations != 0) break
+                            if (native.navigations > navigationsBefore || (isolatedBrowse && native.documentReady)) break
                             delay(25)
                         }
+                        true
                     }
+                    check(opened == true) { "Browser document did not load before the navigation deadline" }
                     mutableState.value = State(Phase.Ready)
                     browserEdt { requestCanvasFocus(canvas, DesktopSourceBrowserHost.FocusReason.PROGRAMMATIC) }
                     monitor = scope.launch {

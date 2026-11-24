@@ -39,6 +39,7 @@ internal interface DesktopSourceBrowserHost : DesktopSourceBrowserCookies {
         val focusExitSerial: Long,
         val focusExitDirection: Int,
         val navigationFailed: Boolean = false,
+        val documentReady: Boolean = false,
     )
 
     data class HistoryStep(val wentBack: Boolean, val historySerial: Long, val navigations: Int)

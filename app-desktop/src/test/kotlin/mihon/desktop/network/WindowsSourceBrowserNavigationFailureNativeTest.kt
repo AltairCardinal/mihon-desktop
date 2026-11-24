@@ -19,6 +19,9 @@ import org.junit.jupiter.api.parallel.Isolated
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @Tag("native-window")
 @Isolated
@@ -26,12 +29,20 @@ class WindowsSourceBrowserNavigationFailureNativeTest {
     @Test
     fun `HTTP forbidden document completes navigation and remains available to the browser`(@TempDir root: File) =
         runBlocking {
+            val releaseImage = CountDownLatch(1)
+            val executor = Executors.newVirtualThreadPerTaskExecutor()
             val site = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            site.executor = executor
             site.createContext("/") { exchange ->
-                val body = "<!doctype html><title>Access verification</title><p>Verify access</p>".toByteArray()
+                val body = "<!doctype html><title>Access verification</title><img src='/held.png'>".toByteArray()
                 exchange.responseHeaders.set("Content-Type", "text/html")
                 exchange.sendResponseHeaders(403, body.size.toLong())
                 exchange.responseBody.use { it.write(body) }
+            }
+            site.createContext("/held.png") { exchange ->
+                releaseImage.await(10, TimeUnit.SECONDS)
+                exchange.sendResponseHeaders(204, -1)
+                exchange.close()
             }
             site.start()
             try {
@@ -39,6 +50,17 @@ class WindowsSourceBrowserNavigationFailureNativeTest {
                 val host = opened(root, url)
                 try {
                     host.navigate(url)
+                    val response = withTimeoutOrNull(4_000) {
+                        var state = host.state()
+                        while (state.navigationHttpStatus == 0) {
+                            delay(25)
+                            state = host.state()
+                        }
+                        state
+                    }
+                    assertEquals(403, response?.navigationHttpStatus, "The main response status is available before a slow image finishes")
+                    assertEquals(0, response?.navigations)
+                    releaseImage.countDown()
                     val completed = withTimeoutOrNull(5_000) {
                         while (host.state().navigations == 0) delay(25)
                         host.state()
@@ -47,10 +69,12 @@ class WindowsSourceBrowserNavigationFailureNativeTest {
                     assertEquals(403, host.state().navigationHttpStatus)
                     assertFalse(WindowsSourceBrowserPlatformHost(host).state().navigationFailed)
                 } finally {
+                    releaseImage.countDown()
                     host.close()
                 }
             } finally {
                 site.stop(0)
+                executor.close()
             }
         }
 

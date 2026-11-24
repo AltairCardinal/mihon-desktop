@@ -7,19 +7,23 @@ import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import mihon.desktop.DesktopUiDependencies
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
+import mihon.desktop.platform.browser.DesktopSourceBrowserSession
 import mihon.desktop.security.DesktopAppLock
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.GlobalNetworkMode
@@ -29,6 +33,7 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -42,6 +47,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -65,40 +71,11 @@ class WindowsIsolatedSourceBrowseTest {
                             .body("<!doctype html><title>Isolated fixture</title>").build()
                     }
                 }
-                val source = mockk<HttpSource>(relaxed = true) {
-                    every { id } returns 71L
-                    every { name } returns "Browser fixture"
-                    every { lang } returns "en"
-                    every { baseUrl } returns server.url("/").toString()
-                    every { headers } returns Headers.headersOf("Authorization", "Bearer should-stay-in-app")
-                }
-                val preferences = inMemoryDesktopPreferenceStore()
-                DesktopAppPreferences(preferences).globalNetworkMode.set(GlobalNetworkMode.DIRECT)
-                val owner = initDesktopDIForTest(root, preferences, builtInSources = listOf(source))
-                val network = Injekt.get<DesktopNetworkHelper>()
-                val custom = network.clientForSource(source.id).newBuilder()
-                    .addInterceptor { it.proceed(it.request()) }.build()
-                every { source.client } returns custom
-                val controller = Injekt.get<DesktopSourceBrowserController>()
-                val entry = Injekt.get<DesktopSourceBrowserEntryRuntime>()
-                val dependencies = DesktopUiDependencies.fromInjekt()
-                val jar = network.cookieJar
-                val cookieScope = CookieScope("fixture", setOf(target.host))
-                jar.receiveSetCookie(target, listOf("managed=app; Path=/; Max-Age=3600; SameSite=Lax"))
-                val before = jar.snapshot(cookieScope)
-                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-                val app = scope.launchApplication {
-                    CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
-                        DesktopSourceBrowserRuntimeHost(
-                            controller,
-                            Injekt.get<DesktopAppLock>(),
-                            Injekt.get<SecurityPreferences>(),
-                            Injekt.get<DesktopAppPreferences>(),
-                            visible = false,
-                        )
-                    }
-                }
-                try {
+                withMountedSource(root, target) { source, entry, controller ->
+                    val jar = Injekt.get<DesktopNetworkHelper>().cookieJar
+                    val cookieScope = CookieScope("fixture", setOf(target.host))
+                    jar.receiveSetCookie(target, listOf("managed=app; Path=/; Max-Age=3600; SameSite=Lax"))
+                    val before = jar.snapshot(cookieScope)
                     repeat(2) { attempt ->
                         val result = withTimeout(30_000) { entry.open(source.id, source, target.toString()) }
                         assertTrue(result.isSuccess, "Browser entry failed: ${result.exceptionOrNull()}")
@@ -112,13 +89,129 @@ class WindowsIsolatedSourceBrowseTest {
                         assertEquals(before.cookies, jar.snapshot(cookieScope).cookies)
                         assertEquals(before.revision, jar.snapshot(cookieScope).revision)
                     }
-                } finally {
-                    controller.closeAndJoin()
-                    app.cancel()
-                    withTimeout(10_000) { app.join() }
-                    scope.cancel()
-                    owner.closeAndJoin()
                 }
             }
         }
+
+    @Test
+    fun `parsed page is ready while an image is still loading`(@TempDir root: File) = runBlocking<Unit> {
+        val releaseImage = CountDownLatch(1)
+        val requestedImage = CompletableDeferred<Unit>()
+        val parsed = CompletableDeferred<Unit>()
+        MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }.use { server ->
+            val target = server.url("/document")
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                    "/document" -> MockResponse.Builder().code(200).addHeader("Content-Type", "text/html")
+                        .body(
+                            """
+                            <!doctype html><title>Slow image fixture</title>
+                            <script>document.addEventListener('DOMContentLoaded', () => fetch('/parsed'));</script>
+                            <img src="/held-image.png">
+                            """.trimIndent(),
+                        ).build()
+                    "/held-image.png" -> {
+                        requestedImage.complete(Unit)
+                        releaseImage.await(12, TimeUnit.SECONDS)
+                        MockResponse(code = 204)
+                    }
+                    "/parsed" -> {
+                        parsed.complete(Unit)
+                        MockResponse(code = 204)
+                    }
+                    else -> MockResponse(code = 404)
+                }
+            }
+            withMountedSource(root, target) { source, entry, controller ->
+                val opening = async { entry.open(source.id, source, target.toString()) }
+                try {
+                    withTimeout(8_000) {
+                        parsed.await()
+                        requestedImage.await()
+                    }
+                    val ready = withTimeoutOrNull(2_500) { opening.await() }?.isSuccess
+                    assertTrue(ready == true, "The document is parsed but the source browser still waits for the image")
+                    assertEquals(DesktopSourceBrowserSession.Phase.Ready, controller.activeSession.value?.state?.value?.phase)
+                    assertEquals(1L, releaseImage.count)
+                } finally {
+                    releaseImage.countDown()
+                    opening.join()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `document timeout retains a failed browser that can retry`(@TempDir root: File) = runBlocking<Unit> {
+        val releaseResponse = CountDownLatch(1)
+        MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }.use { server ->
+            val target = server.url("/document")
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.url != target) return MockResponse(code = 404)
+                    releaseResponse.await(35, TimeUnit.SECONDS)
+                    return MockResponse.Builder().code(200).addHeader("Content-Type", "text/html")
+                        .body("<!doctype html><title>Recovered document</title>").build()
+                }
+            }
+            withMountedSource(root, target) { source, entry, controller ->
+                try {
+                    val failed = withTimeout(30_000) { entry.open(source.id, source, target.toString()) }
+                    assertTrue(failed.isFailure)
+                    val session = checkNotNull(controller.activeSession.value)
+                    assertEquals(DesktopSourceBrowserSession.Phase.Failed, session.state.value.phase)
+                    releaseResponse.countDown()
+                    controller.retry()
+                    withTimeout(12_000) { session.state.first { it.phase == DesktopSourceBrowserSession.Phase.Ready } }
+                } finally {
+                    releaseResponse.countDown()
+                }
+            }
+        }
+    }
+
+    private suspend fun withMountedSource(
+        root: File,
+        target: HttpUrl,
+        exercise: suspend (HttpSource, DesktopSourceBrowserEntryRuntime, DesktopSourceBrowserController) -> Unit,
+    ) {
+        val source = mockk<HttpSource>(relaxed = true) {
+            every { id } returns 71L
+            every { name } returns "Browser fixture"
+            every { lang } returns "en"
+            every { baseUrl } returns target.resolve("/")!!.toString()
+            every { headers } returns Headers.headersOf("Authorization", "Bearer should-stay-in-app")
+        }
+        val preferences = inMemoryDesktopPreferenceStore()
+        DesktopAppPreferences(preferences).globalNetworkMode.set(GlobalNetworkMode.DIRECT)
+        val owner = initDesktopDIForTest(root, preferences, builtInSources = listOf(source))
+        val network = Injekt.get<DesktopNetworkHelper>()
+        val custom = network.clientForSource(source.id).newBuilder()
+            .addInterceptor { it.proceed(it.request()) }.build()
+        every { source.client } returns custom
+        val controller = Injekt.get<DesktopSourceBrowserController>()
+        val entry = Injekt.get<DesktopSourceBrowserEntryRuntime>()
+        val dependencies = DesktopUiDependencies.fromInjekt()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val app = scope.launchApplication {
+            CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
+                DesktopSourceBrowserRuntimeHost(
+                    controller,
+                    Injekt.get<DesktopAppLock>(),
+                    Injekt.get<SecurityPreferences>(),
+                    Injekt.get<DesktopAppPreferences>(),
+                    visible = false,
+                )
+            }
+        }
+        try {
+            exercise(source, entry, controller)
+        } finally {
+            controller.closeAndJoin()
+            app.cancel()
+            withTimeout(10_000) { app.join() }
+            scope.cancel()
+            owner.closeAndJoin()
+        }
+    }
 }

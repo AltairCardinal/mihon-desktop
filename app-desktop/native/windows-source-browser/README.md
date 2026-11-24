@@ -84,9 +84,9 @@ Windows AWT 的 Canvas 逻辑焦点可能对应顶层 Frame 的系统代理焦�
 
 ready 必须同时具有 CookieManager 且初始化 HRESULT 成功，必需事件注册失败不能误报 ready。`test/initialization_fixture.cpp` 仅编入独立测试 DLL：同一 production 源码真实引擎 ready 后，在返回 production JVM factory 前受控注入 E_FAIL；用实际 State/factory 验证 InitializationFailed 及 profile 锁释放。它证明失败契约，不声称 WebView2 自然拒绝注册，也不进入 production DLL 或应用资源。
 
-组合 owner 在实际 navigation 完成后才进入 Ready；后台状态读取失败反馈 Failed，取消单独传播，不覆盖正常 Returning/Closed。原生 sticky 返回请求每个会话仅响应一次，`onReturn` 失败保留页面且不自动重复保存；用户可通过 Material 返回按钮明确重试。成功返回后先等待 native close，再移除 ComposeWindow/Canvas。`closeAndJoin` 失败通过携带 session 的 pending 异常移交所有权，调用者不得丢弃它；外部强拆 AWT peer 仍违反 close-before-unmount 契约。隐藏 Compose 集成用例通过真实 WM_CLOSE、挂起/失败 owner 回调和实际 Material 按钮语义验证这些路径，不代表可见键盘输入已验收。
+组合 owner 的受管会话在实际 navigation 完成后进入 Ready。Windows 独立浏览会话可在当前顶层 HTTP(S) 文档发出 `DOMContentLoaded` 后进入 Ready，图片等剩余资源继续加载。原生用 navigation ID 核对当前文档，排除引擎生成的网络错误页。首航超过等待期限会进入 Failed 并保留重试，外部取消仍单独传播。后台状态读取失败不覆盖正常 Returning/Closed。原生 sticky 返回请求每个会话仅响应一次，`onReturn` 失败保留页面且不自动重复保存；用户可通过 Material 返回按钮明确重试。成功返回后先等待 native close，再移除 ComposeWindow/Canvas。`closeAndJoin` 失败通过携带 session 的 pending 异常移交所有权，调用者不得丢弃它；外部强拆 AWT peer 仍违反 close-before-unmount 契约。隐藏 Compose 集成用例通过真实 WM_CLOSE、挂起/失败 owner 回调和实际 Material 按钮语义验证这些路径，不代表可见键盘输入已验收。
 
-Windows 的 HTTP 4xx/5xx 主文档也计为导航完成，使站点的拒绝访问或验证页面保持可交互；`navigationHttpStatus` 仅报告最近顶层导航的响应码，导航完成不能证明站点返回 2xx。无 HTTP 响应的传输失败通过 `navigationFailed` 接入共享 owner 的失败状态，避免等待完整加载超时。新导航清除这两个临时状态，Cookie 存储上下文仍只在 WebView2 原有成功条件成立时提交。`WindowsSourceBrowserNavigationFailureNativeTest` 使用真实本地 403 文档与连接拒绝后重试验证此边界。
+Windows 的 HTTP 4xx/5xx 主文档也计为导航完成，使站点的拒绝访问或验证页面保持可交互。`navigationHttpStatus` 可由响应事件提前记录当前顶层文档的 HTTP 状态。仅接受与当前导航 URI 匹配且浏览器标为 document 的响应，跳转中间响应与子资源不计入。导航完成时以 WebView2 的导航结果为准。无 HTTP 响应的传输失败通过 `navigationFailed` 接入共享 owner 的失败状态。新导航清除这些临时状态，Cookie 存储上下文仍只在 WebView2 原有成功条件成立时提交。`WindowsSourceBrowserNavigationFailureNativeTest` 验证主文档 403、连接拒绝和重试，`WindowsIsolatedSourceBrowseTest` 用真实页面与延迟图片验证独立浏览的就绪时点，以及主文档超时后的重试。
 
 ## 当前证据与限制
 

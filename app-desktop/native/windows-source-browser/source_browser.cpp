@@ -117,6 +117,9 @@ struct Host {
     unsigned navigations = 0;
     bool navigationFailed = false;
     int navigationHttpStatus = 0;
+    bool loadingDocumentContent = false;
+    bool documentReady = false;
+    std::wstring navigationUri;
     unsigned long long storageGeneration = 0;
     UINT64 storageNavigationId = 0;
     bool storageCommitted = false;
@@ -147,12 +150,20 @@ struct Host {
     unsigned long long focusIntentGeneration = 0;
     unsigned long long focusIntentToken = 0;
     EventRegistrationToken navigationToken{}, historyToken{}, acceleratorToken{}, focusExitToken{};
+    EventRegistrationToken contentLoadingToken{}, domReadyToken{}, documentResponseToken{};
     EventRegistrationToken storageStartingToken{}, storageSourceToken{}, storageProcessToken{};
     EventRegistrationToken storageCreatedToken{}, storageDestroyedToken{}, storageClearedToken{};
     EventRegistrationToken dialogOpeningToken{}, dialogClosedToken{};
     EventRegistrationToken networkToken{};
     std::promise<void> exited;
     std::shared_future<void> exit = exited.get_future().share();
+    void resetNavigationProgress() {
+        navigationFailed = false;
+        navigationHttpStatus = 0;
+        loadingDocumentContent = false;
+        documentReady = false;
+        navigationUri.clear();
+    }
     void finishPending() { --pending; if (stopping && pending == 0) PostQuitMessage(0); }
 };
 static std::mutex registryMutex;
@@ -593,6 +604,62 @@ static void configureNetwork(const std::shared_ptr<Host>& host) {
         });
     checked(host->web->add_WebResourceRequested(host->networkHandler.Get(), &host->networkToken));
 }
+
+static int documentResponseStatus(ICoreWebView2WebResourceResponseReceivedEventArgs* args, const std::wstring& target) {
+    ComPtr<ICoreWebView2WebResourceRequest> request;
+    if (FAILED(args->get_Request(&request)) || !request) return 0;
+    LPWSTR uri = nullptr;
+    const bool matches = SUCCEEDED(request->get_Uri(&uri)) && uri && target == uri;
+    CoTaskMemFree(uri);
+    if (!matches) return 0;
+
+    ComPtr<ICoreWebView2HttpRequestHeaders> headers;
+    if (FAILED(request->get_Headers(&headers)) || !headers) return 0;
+    LPWSTR destination = nullptr;
+    const bool topLevel = SUCCEEDED(headers->GetHeader(L"Sec-Fetch-Dest", &destination)) &&
+        destination && wcscmp(destination, L"document") == 0;
+    CoTaskMemFree(destination);
+    if (!topLevel) return 0;
+
+    ComPtr<ICoreWebView2WebResourceResponseView> response;
+    int status = 0;
+    if (FAILED(args->get_Response(&response)) || !response ||
+        FAILED(response->get_StatusCode(&status))) return 0;
+    // A redirect has the same navigation ID. Wait for its destination's actual response.
+    return (status >= 200 && status < 300) || (status >= 400 && status <= 599) ? status : 0;
+}
+
+static void observeDocumentProgress(const std::shared_ptr<Host>& host, const ComPtr<ICoreWebView2_2>& web) {
+    checked(host->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
+        [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs* args) -> HRESULT {
+            auto host = weak.lock();
+            if (!host || host->stopping || host->navigationUri.empty()) return S_OK;
+            UINT64 id = 0;
+            BOOL errorPage = TRUE;
+            if (SUCCEEDED(args->get_NavigationId(&id)) && id == host->storageNavigationId &&
+                SUCCEEDED(args->get_IsErrorPage(&errorPage))) {
+                host->loadingDocumentContent = !errorPage;
+            }
+            return S_OK;
+        }).Get(), &host->contentLoadingToken));
+    checked(web->add_DOMContentLoaded(Callback<ICoreWebView2DOMContentLoadedEventHandler>(
+        [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2DOMContentLoadedEventArgs* args) -> HRESULT {
+            auto host = weak.lock();
+            if (!host || host->stopping || !host->loadingDocumentContent) return S_OK;
+            UINT64 id = 0;
+            if (SUCCEEDED(args->get_NavigationId(&id)) && id == host->storageNavigationId) host->documentReady = true;
+            return S_OK;
+        }).Get(), &host->domReadyToken));
+    checked(web->add_WebResourceResponseReceived(Callback<ICoreWebView2WebResourceResponseReceivedEventHandler>(
+        [weak = std::weak_ptr<Host>(host)](ICoreWebView2*, ICoreWebView2WebResourceResponseReceivedEventArgs* args) -> HRESULT {
+            auto host = weak.lock();
+            if (!host || host->stopping || host->navigationUri.empty() ||
+                host->navigationFailed || host->navigationHttpStatus != 0) return S_OK;
+            host->navigationHttpStatus = documentResponseStatus(args, host->navigationUri);
+            return S_OK;
+        }).Get(), &host->documentResponseToken));
+}
+
 static std::string cookieJson(ICoreWebView2Cookie* cookie) {
     LPWSTR name = nullptr, value = nullptr, domain = nullptr, path = nullptr;
     auto release = [&] { CoTaskMemFree(name); CoTaskMemFree(value); CoTaskMemFree(domain); CoTaskMemFree(path); };
@@ -739,6 +806,7 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                 if (web2) host->error = web2->get_CookieManager(&host->cookies);
                                 configureNetwork(host);
                                 configureStorageClear(host);
+                                if (web2 && !host->storageDenyProxy) observeDocumentProgress(host, web2);
                                 RECT bounds; GetClientRect(host->window, &bounds); controller->put_Bounds(bounds);
                                 try {
                                 checked(host->web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
@@ -753,9 +821,16 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
                                             if (!allowed) { args->put_Cancel(TRUE); return S_OK; }
                                         }
                                         ++host->storageGeneration; host->storageCommitted = false;
-                                        host->navigationFailed = false; host->navigationHttpStatus = 0;
+                                        host->resetNavigationProgress();
                                         host->storageSource.clear();
                                         if (FAILED(args->get_NavigationId(&host->storageNavigationId))) host->storageNavigationId = 0;
+                                        if (host->storageNavigationId && !host->storageDenyProxy) {
+                                            LPWSTR uri = nullptr;
+                                            if (SUCCEEDED(args->get_Uri(&uri)) && uri && !requestOrigin(uri).empty()) {
+                                                host->navigationUri = uri;
+                                            }
+                                            CoTaskMemFree(uri);
+                                        }
                                         return S_OK;
                                     }).Get(), &host->storageStartingToken));
                                 checked(host->web->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
@@ -905,6 +980,14 @@ static void runHost(std::shared_ptr<Host> host, std::wstring profile, HWND owner
     invalidateFocusIntent(host, true);
     { std::lock_guard<std::mutex> lock(host->queueMutex); host->accepting = false; host->queue.clear(); }
         if (host->web) host->web->remove_NavigationCompleted(host->navigationToken);
+        if (host->web && !host->storageDenyProxy) {
+            host->web->remove_ContentLoading(host->contentLoadingToken);
+            ComPtr<ICoreWebView2_2> web2;
+            if (SUCCEEDED(host->web.As(&web2))) {
+                web2->remove_DOMContentLoaded(host->domReadyToken);
+                web2->remove_WebResourceResponseReceived(host->documentResponseToken);
+            }
+        }
         if (host->web) host->web->remove_NavigationStarting(host->storageStartingToken);
         if (host->web) host->web->remove_SourceChanged(host->storageSourceToken);
         if (host->web) host->web->remove_ProcessFailed(host->storageProcessToken);
@@ -1205,6 +1288,7 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                         ",\"error\":" + std::to_string(host->error) + ",\"navigations\":" + std::to_string(host->navigations) +
                         ",\"navigationFailed\":" + (host->navigationFailed ? "true" : "false") +
                         ",\"navigationHttpStatus\":" + std::to_string(host->navigationHttpStatus) +
+                        ",\"documentReady\":" + (host->documentReady ? "true" : "false") +
                         ",\"returnRequested\":" + (host->returnRequested ? "true" : "false") +
                         ",\"focusExitSerial\":" + std::to_string(host->focusExitSerial) +
                         ",\"focusExitDirection\":" + std::to_string(host->focusExitDirection) +
@@ -1313,7 +1397,7 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                 }
                 if (operation == 1) {
                     if (host->storageDenyProxy) throw std::runtime_error("Storage cleanup navigation forbidden");
-                    host->navigationFailed = false; host->navigationHttpStatus = 0;
+                    host->resetNavigationProgress();
                     checked(host->web->Navigate(text.c_str())); reply->set_value("{}"); return;
                 }
                 if (operation == 8) {
