@@ -12,7 +12,8 @@ abstract class ZaimanhuaAccessTokenContractTest {
     @Test
     fun `pending native state excludes unknown versions while ordinary and unrelated sources still load`() {
         val contract = ZaimanhuaAccessTokenContract
-        assertFalse(contract.allowsSourceLoad(contract.PACKAGE, contract.VERSION_CODE + 1, contract.SIGNER, true, true))
+        assertTrue(contract.allowsSourceLoad(contract.PACKAGE, contract.VERSION_CODE + 1, contract.SIGNER, true, true))
+        assertFalse(contract.allowsSourceLoad(contract.PACKAGE, contract.VERSION_CODE + 2, contract.SIGNER, true, true))
         assertFalse(contract.allowsSourceLoad(contract.PACKAGE, contract.VERSION_CODE, "0".repeat(64), true, true))
         assertFalse(contract.allowsSourceLoad(contract.PACKAGE, contract.VERSION_CODE, contract.SIGNER, true, false))
         assertTrue(contract.allowsSourceLoad(contract.PACKAGE, contract.VERSION_CODE, contract.SIGNER, true, true))

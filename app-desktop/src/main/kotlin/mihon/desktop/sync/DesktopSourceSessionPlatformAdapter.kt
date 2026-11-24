@@ -9,9 +9,11 @@ import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
+import mihon.data.sync.session.CreativeComicAccessContract
+import mihon.data.sync.session.CreativeComicAccessSessionPort
 import mihon.data.sync.session.DeclaredCookieSessionCatalog
 import mihon.data.sync.session.InstalledCookieSessionSource
 import mihon.data.sync.session.PlatformSessionApplyOutcome
@@ -21,8 +23,6 @@ import mihon.data.sync.session.PlatformSessionCapture
 import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.data.sync.session.ZaimanhuaAccountProof
 import mihon.data.sync.session.ZaimanhuaTokenSessionPort
-import mihon.data.sync.session.CreativeComicAccessSessionPort
-import mihon.data.sync.session.CreativeComicAccessContract
 import mihon.desktop.extension.DesktopZaimanhuaSessionAuthority
 import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.session.AuthMaterialItem
@@ -36,7 +36,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.UUID
 
-/** Exchanges only declared persistent host-only keys, preserving the latest unrelated local state. */
+/** Exchanges declared persistent keys and preserves the latest unrelated local state. */
 class DesktopSourceSessionPlatformAdapter(
     private val cookieJar: DesktopCookieJar,
     private val sourceProvider: () -> List<HttpSource>,
@@ -113,7 +113,12 @@ class DesktopSourceSessionPlatformAdapter(
     }
 
     override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
-        if (isAccessToken(candidate)) accessPort(candidate)?.isCandidateCurrent(candidate) == true else authorized(candidate) != null
+        if (isAccessToken(candidate)) {
+            accessPort(candidate)?.isCandidateCurrent(candidate) == true
+        } else {
+            authorized(candidate) !=
+                null
+        }
 
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         catalog.candidates(
@@ -152,15 +157,14 @@ class DesktopSourceSessionPlatformAdapter(
         val contract = authorized(candidate) ?: return null
         val snapshot = cookieJar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host)))
         val managed = contract.project(snapshot.cookies)
-        if (managed.any { !contract.accepts(it, clock()) }) return null
-        if (managed.isNotEmpty() && managed.map { it.key }.toSet() != contract.cookieKeys) return null
+        val portable = contract.portableGroup(managed, clock()) ?: return null
         return PlatformSessionCapture(
             canonicalScopeKey = contract.canonicalScopeKey(),
             host = contract.host,
             account = candidate.scope.account,
             localOperationGeneration = snapshot.revision,
             explicitDelete = false,
-            cookies = managed,
+            cookies = portable,
             rawPreimageCookies = managed,
             logoutProof = logout.peek(candidate),
         )
@@ -170,7 +174,10 @@ class DesktopSourceSessionPlatformAdapter(
         candidate: SourceSessionExchangeCandidate,
         expectedGen: Long,
     ): Boolean {
-        if (isAccessToken(candidate)) return accessPort(candidate)?.isLocalGenerationCurrent(candidate, expectedGen) == true
+        if (isAccessToken(candidate)) {
+            return accessPort(candidate)?.isLocalGenerationCurrent(candidate, expectedGen) ==
+                true
+        }
         val contract = authorized(candidate) ?: return false
         return cookieJar.snapshot(CookieScope("host:${contract.host}", setOf(contract.host))).revision == expectedGen
     }
@@ -194,6 +201,9 @@ class DesktopSourceSessionPlatformAdapter(
                 )
         ) {
             return PlatformSessionApplyOutcome.NeedsAdapter
+        }
+        if (contract.hasDomainShapeConflict(expectedPreimage, target)) {
+            return PlatformSessionApplyOutcome.LocalNewerOrConflict
         }
         val cookieScope = CookieScope("host:${contract.host}", setOf(contract.host))
         val current = cookieJar.snapshot(cookieScope)

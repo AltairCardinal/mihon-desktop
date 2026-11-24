@@ -3,20 +3,24 @@ package mihon.desktop.network
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.mockk.every
 import io.mockk.mockk
-import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
 import mihon.desktop.platform.DesktopNetworkHelper
+import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.DesktopProxyRuntimeConfig
 import mihon.desktop.settings.DohProvider
 import mihon.desktop.settings.GlobalNetworkMode
 import mihon.desktop.settings.PluginNetworkMode
-import okhttp3.Headers
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import okhttp3.CookieJar
 import okhttp3.Dns
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledOnOs
@@ -25,8 +29,71 @@ import org.junit.jupiter.api.io.TempDir
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import java.io.File
 import java.net.Proxy
+import java.util.concurrent.TimeUnit
 
 class SourceBrowserNetworkContextTest {
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    fun `browse shares the real plugin HTTP cookie jar when only its interceptors differ`(@TempDir root: File) {
+        val preferences = DesktopAppPreferences(InMemoryPreferenceStore())
+        DesktopNetworkHelper(
+            root.resolve("cache"),
+            root.resolve("cookies.json"),
+            globalMode = GlobalNetworkMode.DIRECT,
+            appPreferences = preferences,
+        ).use { helper ->
+            MockWebServer().use { server ->
+                server.start()
+                helper.bindSourceOwner { "fixture.plugin" }
+                val target = server.url("/library")
+                val custom = helper.clientForSource(7).newBuilder()
+                    .addInterceptor { chain ->
+                        chain.proceed(chain.request().newBuilder().header("X-Plugin-API", "fixture").build())
+                    }
+                    .build()
+                val source = mockk<HttpSource> {
+                    every { baseUrl } returns server.url("/").toString().trimEnd('/')
+                    every { client } returns custom
+                    every { headers } returns Headers.headersOf(
+                        "User-Agent",
+                        "Plugin fixture",
+                        "Cookie",
+                        "plugin-static=fixture",
+                        "Authorization",
+                        "Bearer fixture",
+                    )
+                }
+                val runtime = DesktopSourceBrowserEntryRuntime(mockk(), mockk(), helper)
+                val context = ready(runtime.networkContext(7, source, target))
+                assertFalse(context.isolatedBrowse, "A custom interceptor must not disconnect the managed cookie jar")
+                assertEquals(SourceBrowserRoute.Direct, context.route)
+                assertEquals("Plugin fixture", context.userAgent)
+                assertEquals(setOf(server.url("/")), context.allowedOrigins)
+                assertEquals(0, context.headersFor(target).size)
+                val otherOrigin = target.newBuilder().host("unrelated.invalid").build()
+                assertTrue(ready(runtime.networkContext(7, source, otherOrigin)).isolatedBrowse)
+                assertEquals(
+                    SourceBrowserContextResult.Unsupported(SourceBrowserContextFailure.SourceClientUnsupported),
+                    runtime.networkContext(7, source, target, DesktopSourceBrowserPurpose.LoginRecovery),
+                )
+
+                val request = Request.Builder().url(target).build()
+                helper.cookieJar.receiveSetCookie(target, listOf("sid=browser-fixture; Path=/"))
+                helper.cookieJar.receiveSetCookie(otherOrigin, listOf("other=kept; Path=/"))
+                server.enqueue(MockResponse())
+                custom.newCall(request).execute().close()
+                assertEquals("sid=browser-fixture", server.takeRequest(5, TimeUnit.SECONDS)?.headers?.get("Cookie"))
+                helper.cookieJar.clearDomains(setOf(target.host))
+                server.enqueue(MockResponse())
+                custom.newCall(request).execute().close()
+                val cleared = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertNull(cleared.headers["Cookie"])
+                assertEquals("fixture", cleared.headers["X-Plugin-API"])
+                assertEquals("other", custom.cookieJar.loadForRequest(otherOrigin).single().name)
+            }
+        }
+    }
+
     @Test
     @EnabledOnOs(OS.WINDOWS)
     fun `standalone browse accepts a custom DNS cookie jar and interceptors without copying plugin headers`(
@@ -59,6 +126,7 @@ class SourceBrowserNetworkContextTest {
                 every { this@mockk.headers } returns headers
             }
             val context = ready(runtime.networkContext(7, source, url))
+            assertTrue(context.isolatedBrowse)
             assertEquals(SourceBrowserRoute.Direct, context.route)
             assertEquals("Extension fixture", context.userAgent)
             assertEquals(0, context.headersFor(url).size)

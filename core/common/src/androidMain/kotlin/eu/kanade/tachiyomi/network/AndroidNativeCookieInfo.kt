@@ -5,6 +5,33 @@ import okhttp3.HttpUrl
 
 /** Parses GET_COOKIE_INFO's native serialization, deliberately not raw HTTP Set-Cookie semantics. */
 internal object AndroidNativeCookieInfo {
+    fun collect(
+        url: HttpUrl,
+        lines: List<String>,
+        cookies: MutableMap<CookieKey, SessionCookie>,
+        declaredKeys: Set<CookieKey>? = null,
+        ignoreUnrelatedNames: Boolean = true,
+    ): Boolean {
+        val limit = CookieLimits().maxCookies
+        if (lines.size > limit) return false
+        val declaredNames = declaredKeys?.takeIf { ignoreUnrelatedNames }?.mapTo(hashSetOf()) { it.name }
+        for (line in lines) {
+            if (declaredNames != null && isDifferentName(line, declaredNames)) continue
+            val cookie = parse(url, line) ?: return false
+            if (declaredKeys != null && cookie.key !in declaredKeys) continue
+            val previous = cookies.put(cookie.key, cookie)
+            if ((previous != null && previous != cookie) || cookies.size > limit) return false
+        }
+        return true
+    }
+
+    /** An unfamiliar serialization for a declared or ambiguous name still requires full validation. */
+    private fun isDifferentName(line: String, declaredNames: Set<String>): Boolean {
+        val pair = line.substringBefore(';')
+        val name = pair.substringBefore('=', missingDelimiterValue = "").trim()
+        return name.isNotEmpty() && name !in declaredNames
+    }
+
     fun parse(url: HttpUrl, line: String): SessionCookie? {
         if (line.toByteArray().size > CookieLimits().maxCookieBytes) return null
         val attributes = line.split(';').drop(1).map { it.trim() }

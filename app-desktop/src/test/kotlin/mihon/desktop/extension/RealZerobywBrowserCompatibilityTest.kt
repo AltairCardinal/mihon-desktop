@@ -68,6 +68,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 @EnabledOnOs(OS.WINDOWS)
 class RealZerobywBrowserCompatibilityTest {
     @Test
+    fun `verified Zero uses HTTPS for a fresh install and preserves a custom override`(@TempDir root: File) {
+        withSource(root, beforeLoad = {
+            Injekt.get<Application>().getSharedPreferences(
+                "source_$SOURCE_ID",
+                Context.MODE_PRIVATE,
+            ).edit().clear().commit()
+        }) { source, _ ->
+            assertEquals("https://www.zerobyw33.com", source.baseUrl)
+            setBaseUrl("https://custom.example")
+            Injekt.get<DesktopExtensionManager>().loadAll()
+            val reloaded = Injekt.get<DesktopExtensionManager>().getSource(SOURCE_ID) as HttpSource
+            assertEquals("https://custom.example", reloaded.baseUrl)
+        }
+    }
+
+    @Test
     fun `installed Zerobyw resolves browser context from the real work detail URL`(@TempDir root: File) =
         withSource(root) { source, browser ->
             val manga = SManga.create().apply { url = DETAIL_PATH }
@@ -161,7 +177,7 @@ class RealZerobywBrowserCompatibilityTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "ZERO_BROWSER_NATIVE_RESOURCES", matches = ".+")
-    fun `legacy cookie attributes do not prevent opening the mounted Zerobyw browser twice`(@TempDir root: File) {
+    fun `browser writes and clears cookies alongside unseeded legacy records`(@TempDir root: File) {
         root.resolve("cookies.json").writeText(
             """
             {"127.0.0.1":[{"name":"legacy","value":"original","domain":"127.0.0.1","path":"/",
@@ -231,26 +247,54 @@ class RealZerobywBrowserCompatibilityTest {
                     }
                 }
                 try {
-                    repeat(2) {
+                    repeat(2) { visit ->
                         val opened = withTimeout(30_000) { browser.open(SOURCE_ID, source, target.toString()) }
-                        assertTrue(opened.isSuccess, "Mounted browser failed before navigation: ${controller.feedback.value}")
+                        assertTrue(
+                            opened.isSuccess,
+                            "Mounted browser failed before navigation: ${controller.feedback.value}",
+                        )
                         val request = checkNotNull(requests.poll(5, TimeUnit.SECONDS))
                         assertEquals(target, request.url)
-                        assertEquals("known=seed", request.headers["Cookie"])
+                        val sent = request.headers["Cookie"].orEmpty().split("; ").toSet()
+                        assertEquals(
+                            if (visit ==
+                                0
+                            ) {
+                                setOf("known=seed")
+                            } else {
+                                setOf("known=seed", "fromBrowser=new")
+                            },
+                            sent,
+                        )
                         val received = checkNotNull(observedBrowserCookies.poll(5, TimeUnit.SECONDS))
                         assertTrue("fromBrowser=new" in received.split("; "))
-                        controller.returnToApp()
-                        withTimeout(20_000) { controller.activeSession.first { it == null } }
-                        assertEquals(original.cookies, jar.snapshot(cookieScope).cookies)
-                        assertEquals(original.revision, jar.snapshot(cookieScope).revision)
+                        if (visit == 0) {
+                            controller.returnToApp()
+                            withTimeout(20_000) { controller.activeSession.first { it == null } }
+                            val stored = jar.snapshot(cookieScope).cookies.associateBy { it.name }
+                            assertEquals(legacy, stored["legacy"])
+                            assertEquals(known, stored["known"])
+                            assertEquals("new", stored["fromBrowser"]?.value)
+                            assertEquals(SessionCookieSameSite.LAX, stored["fromBrowser"]?.sameSite)
+                        } else {
+                            val confirmation = controller.prepareClear(
+                                requireNotNull(controller.activeSession.value),
+                            ).getOrThrow()
+                            controller.confirmClear(confirmation).getOrThrow()
+                            withTimeout(20_000) { controller.activeSession.first { it == null } }
+                            assertTrue(jar.snapshot(cookieScope).cookies.isEmpty())
+                        }
                     }
                 } finally {
                     controller.closeAndJoin()
                     app.cancel()
                     withTimeout(10_000) { app.join() }
                     scope.cancel()
-                    if (savedResource == null) System.clearProperty(resourceProperty)
-                    else System.setProperty(resourceProperty, savedResource)
+                    if (savedResource == null) {
+                        System.clearProperty(resourceProperty)
+                    } else {
+                        System.setProperty(resourceProperty, savedResource)
+                    }
                 }
             }
         }
@@ -260,6 +304,7 @@ class RealZerobywBrowserCompatibilityTest {
         root: File,
         changeBytes: Boolean = false,
         networkMode: GlobalNetworkMode = GlobalNetworkMode.DIRECT,
+        beforeLoad: () -> Unit = {},
         test: suspend (HttpSource, DesktopSourceBrowserEntryRuntime) -> Unit,
     ) = runBlocking<Unit> {
         Sb07RealExtensionFixture.isolatePreferences()
@@ -268,6 +313,7 @@ class RealZerobywBrowserCompatibilityTest {
         DesktopAppPreferences(preferences).globalNetworkMode.set(networkMode)
         val profile = initDesktopDIForTest(root, preferences)
         try {
+            beforeLoad()
             installFixture(Injekt.get<DesktopPlatformPaths>().extensionsDir, changeBytes)
             Injekt.get<DesktopExtensionManager>().loadAll()
             val source = Injekt.get<SourceManager>().get(SOURCE_ID) as HttpSource

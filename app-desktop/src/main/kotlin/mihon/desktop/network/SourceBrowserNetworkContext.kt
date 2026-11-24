@@ -25,6 +25,7 @@ class SourceBrowserNetworkContext(
     val route: SourceBrowserRoute,
     val isCurrent: () -> Boolean = { true },
     internal val isolatedBrowse: Boolean = false,
+    internal val cookieHosts: Set<String> = allowedOrigins.mapTo(linkedSetOf()) { it.host },
 ) {
     fun headersFor(url: HttpUrl): Headers = if (allowedOrigins.any {
             it.scheme == url.scheme && it.host == url.host && it.port == url.port
@@ -43,6 +44,15 @@ enum class SourceBrowserContextFailure {
     DohUnsupported,
     SocksUnsupported,
     SystemProxyUnsupported,
+}
+
+internal enum class SourceBrowserClientMode {
+    Managed,
+    BrowseWithManagedCookies,
+    BrowseWithCookieManager,
+    BrowseWithSiteCookies,
+    BrowseWithSiteDns,
+    IsolatedBrowse,
 }
 
 enum class SourceBrowserOpenFailure { NetworkContextUnsupported, RuntimeMissing, Unavailable, Busy, InvalidSource }

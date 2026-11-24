@@ -91,6 +91,8 @@ class CookieManager private constructor(private val jar: DesktopCookieJar? = nul
         @JvmStatic
         fun getInstance(): CookieManager = instance
 
+        internal fun isBoundTo(jar: DesktopCookieJar): Boolean = instance.let { it.jar === jar && !it.retired }
+
         /** Only the runtime owner installs/releases a profile; extension callers cannot rebind cached instances. */
         internal fun bind(jar: DesktopCookieJar): AutoCloseable = synchronized(bindingLock) {
             val next = CookieManager(jar)

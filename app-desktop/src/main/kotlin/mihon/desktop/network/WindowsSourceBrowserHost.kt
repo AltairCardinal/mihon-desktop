@@ -523,7 +523,7 @@ class WindowsSourceBrowserHost private constructor(
                 throw CookieAttributesUnavailableException()
             }
             existing.forEach { cookie ->
-                // The delimiter protocol carries only a bounded exact identity, never Cookie values.
+                // Deletion carries only a bounded exact identity, never Cookie values.
                 require(
                     cookie.name.length in 1..1024 && cookie.domain.length in 1..255 && cookie.path.length in 1..4096,
                 )
@@ -538,7 +538,15 @@ class WindowsSourceBrowserHost private constructor(
             check(isCurrent()) { "Browser Cookie projection lease expired" }
             existing.forEach { cookie ->
                 context.ensureActive()
-                call(4, "${cookie.name}\n${cookie.domain}\n${cookie.path}")
+                // Wait for the native delete completion before the next mutation or CDP read.
+                mutateCookies(
+                    7,
+                    buildJsonObject {
+                        put("name", cookie.name)
+                        put("domain", cookie.domain)
+                        put("path", cookie.path)
+                    },
+                )
             }
             writeAndConfirmCookies(desired, context)
             context.ensureActive()

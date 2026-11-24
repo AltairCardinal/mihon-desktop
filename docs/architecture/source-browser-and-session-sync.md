@@ -251,13 +251,23 @@ Windows ABI 6 仅通过固定 Storage.getCookies/Network.setCookies/Network.dele
 
 Desktop 普通 Browse 与 LoginRecovery 共用每 profile 单实例 `DesktopSourceBrowserController`，由现有 DI owner 创建并在网络 Helper 关闭前收尾。全局窗口 owner 保留组合到原生关闭；应用锁隐藏网页，主窗和网页分别应用截图保护。普通入口不持恢复 ticket，也不自动刷新查询。Recovery 固定原 Source 对象、稳定 ID 和原 coordinator action，已终态 ticket 不能回落普通 Browse 导入。
 
-Windows 的 Zerobyw 1.6.2 普通浏览适配由加载器核对已复现安装制品的完整 SHA-256，再核对当前源对象、同源目标及实际受管拦截器顺序。原生浏览器打开插件已解析的站点链接，插件自身的换域、请求标记、缓存和压缩逻辑继续在其 OkHttp 客户端执行。浏览器复用现有代理、CookieJar、DNS、TLS、请求头及 UA 检查。其他制品、跨来源及登录恢复继续使用常规准入。维护时用原安装制品设置 `ZERO_BROWSER_JAR`，定向运行 `:app-desktop:realSourceAccountTest --tests mihon.desktop.extension.RealZerobywBrowserCompatibilityTest`。测试同时用保持原元数据和代码的修改 JAR 验证拒绝。构建生产 WebView2 bridge 后可额外设置 `ZERO_BROWSER_NATIVE_RESOURCES` 为 DLL 所在目录，以当前 Windows 系统代理配置和允许直连的回环站点验证隐藏原生窗口实际发送详情请求。
+零搬运网 1.6.2 的 Windows 适配支持已核验哈希的历史安装和验签安装的已知版本。加载器核对制品、提供者及实际客户端。扩展继续用自己的 OkHttp 拦截器处理换域、缓存和压缩。浏览器访问已解析的同源网页，并使用当前图源的 UA、代理和受管 Cookie。
 
-Windows 普通网页入口在受管会话无法表示插件拦截器、CookieJar 或 DNS 时，可以使用独立的 WebView2 会话。窗口显示会话范围，浏览器使用图源的显式 UA 和应用当前代理策略，其他插件请求头、Cookie 及自定义 DNS 均不传入。配置目录按图源分开，网页在浏览器内部建立的登录状态可供后续打开同一图源时使用。返回、取消及关闭都不会导入浏览器 Cookie，也不会发起源请求重试，应用 Cookie 清除操作不可用。不支持的代理策略、DoH、不同的底层代理或 TLS 配置仍拒绝。CCC、Zerobyw 和登录恢复保留原有准入。插件若要求自定义 DNS 才能连到网站，或其链接指向仅供客户端调用的 API，独立浏览器会如实显示相应站点或网络结果。
+Windows 普通网页入口根据扩展实际公开的 OkHttp 客户端选择会话。普通扩展使用同一 CookieJar 且代理、DNS、TLS 配置匹配时，可以在网页和请求之间传递站点 Cookie。扩展的 API 拦截器继续仅处理扩展请求。网页只接收获准发往对应来源的请求头。E-Hentai 的论坛是单独核验的 Cookie 域，CopyManga 的 API 使用独立登录凭据，哔咔的 API 使用专用 DNS。它们的已核验制品有站点级适配，API 私有请求头不会发给网页。其他自定义 Jar 或 DNS 仍可退回按源隔离的浏览器；该模式显示范围，保留自己的浏览数据。登录恢复沿用原 ticket 和严格的客户端检查。
+
+漫画柜、漫画人、漫画屋和再漫画的原插件会把作品详情链接到不同于图源首页的站点。Windows 按已验证的插件制品和完整 HTTPS 目标来源识别这些网页。详情窗口返回和清除都只操作目标站点范围，API 私有请求头不会随网页导航发送。拷贝漫画另从原插件读取当前配置的网站入口。复验新制品时需分别用 `source.baseUrl` 和原生 `getMangaUrl` 生成的目标跑 Cookie 回写与清除。
+
+Windows 投影按名称、原始域形态和路径逐项删除已知的未分区 Cookie。原生端等待该删除操作的完成回执，再写入目标集合并读回确认。跨域站点的清除只有在所有目标域均确认后才会结束事务。引擎未确认时沿用既有待恢复日志与精确重试。
+
+拷贝漫画签名版 1.6.87 的 API 不使用 CookieJar。Windows 在原插件启用登录、指定站点与 API 均匹配时，为其授权拦截器提供当前网站的访问令牌，沿用原插件的授权格式。用户原有的有效手填凭据优先。网站令牌按请求读取；网页登录返回后即可使用，清除对应站点 Cookie 后即失去该来源的授权。插件区分拷贝和热漫，收到 401 后只记录被拒网站令牌的摘要，重新登录产生不同令牌后可再次使用。独立测试账号的官网 `token` 是 `.copy4000.com` 根路径约 30 天的 Domain Cookie，站点没有设置 Secure 或 HttpOnly。浏览器和本机存储保留原属性，API 授权仅发往已核验的 HTTPS 来源。
+
+拷贝漫画原生凭据收到可归属的 401 时，Windows 也会记录被拒值的摘要。插件留下过期标记后，后续网页登录获得的不同值可生效。升级前留下且无对应摘要的过期标记需经原插件重新登录。Android 原包在用户触发 V2 设置时才通过 WebView 认领现有网站令牌并写入插件偏好。此后清除网站 Cookie 仍会保留独立的插件登录，关闭插件登录开关会停止在 API 请求中发送。这两种凭据目前没有跨端绑定。
 
 原生返回交付 `BrowserPreparedCommit`，只有显式 opt-in 的 consumer 可以使用；既有 Cloudflare guarded committer 与 legacy Completed 保持原义。交付 Prepared 不代表取得提交权，`CookieApplyTransaction` 在真实 IO 准入、有限 prepare 之前才执行 claim。排队期间的 caller 取消、ticket 超时或 Source 替换仍可撤销；claim 后等待真实保存结果，取消返回 false，不能伪报已退出。取消未提交网页登录按当前权威 C 清理原生 scope，不回放打开时 B，也不解除既有 durable pending 门禁。无法无损投影旧 UNKNOWN 属性时只丢弃 native scope，下次首航仍先恢复和播种。
 
-Windows 上已确认身份的零搬运网 1.6.2 扩展使用普通内置浏览时，旧主存 Cookie 缺少 SameSite 或分区知识的记录留在主 Cookie 存储。首航前 WebView2 只接收可完整投影的记录，返回或取消按当时的主存重置该网页 Cookie 范围。该次浏览不以不完整的网页快照提交 Cookie，也不为旧记录补猜属性。没有旧记录需要跳过时按完整会话链路处理；自动登录恢复、其它图源及正式清除继续使用原有事务和属性准入。
+Windows 普通浏览允许旧主存 Cookie 缺少 SameSite 或分区知识。打开时向 WebView2 写入属性完整的记录，并在主存保留旧记录。正常返回时，已观测到的新增和变更参与三方合并。只有本次能交给浏览器的键才可由其缺失推断删除；未进入浏览器的旧键参与原有并发冲突检测。取消按当前主存恢复，显式清除同时删除该站的旧记录和新记录。事务在日志中保留普通浏览的范围标识，重启或其他图源重新打开同一浏览器目录后可继续恢复。CCC、登录恢复和远端会话应用保持各自的属性与准入要求。
+
+本机扩展矩阵可使用 `MIHON_INSTALLED_SOURCE_BROWSER_JARS` 提供扩展目录，`MIHON_INSTALLED_SOURCE_BROWSER_NATIVE_RESOURCES` 提供本次 Windows 生产 DLL 目录。运行 `:app-desktop:realSourceAccountTest --tests '*InstalledSourceBrowserProbe'`。测试加载实际安装制品，在隔离配置中检查 HttpOnly Cookie、按图源的读取路径以及双方清除，使用合成值。零搬运网的完整返回与显式清除另由 `RealZerobywBrowserCompatibilityTest` 覆盖。新版 nHentai.com 源工厂依赖 Android 的 `LruCache` 接口，桌面复用 AndroidX 的缓存实现。安装与重载测试以签名目录声明的 19 个源身份为准。
 
 页面入口、返回和失败反馈已接线；网页历史及本机 Cookie 清除的当前协议见下节。站点本地存储、插件令牌、完整请求期 UA 绑定及可见交互闭环尚未完成，不能将此节当作 SB-03 退出或用户验收。
 
@@ -482,6 +492,14 @@ lease 绑定空间描述、scope、策略 revision、catalog revision、材料�
 首条跨端样本用受控认证服务的单 host、host-only、非分区持久 Cookie。再漫画的插件 TOKEN 在 RS-03D 仅验证本机改账号语义，在 RS-07B 验证实际跨端迁移。取得首条双向 HTTP 成功后，再按 §5.1 的 profile 恢复条件扩至热接收，按 §10 的声明扩至特殊图源材料。
 
 ## 10. 可迁移材料与账号策略
+
+历史桌面安装可能只保存仓库指纹，缺少安装时对产物签名的验证记录。扩展页会将原仓库、原签名身份、同一版本且兼容的目录条目列为可更新。用户执行已有更新操作后，由正式安装器重新下载、验签，并把签名身份与本机运行 JAR 摘要绑定。只有新验证结果可以授权跨设备会话。
+
+Windows 与 Android 的 Cookie 同步按已核验的包、签名、源 ID、来源及键建立组。Komiic 1.6.11 使用其已声明的访问 Cookie。nHentai.net 的指定 1.4.62 和 1.6.1 制品共用四个语言入口，只转移有效、持久、Secure 的根路径 `access_token`，保留原有 host-only 或根域形态。不同域形态发生冲突时停止写入。原插件的刷新材料、API 密钥及站点人机验证保留本机。Android 读取这些声明键时跳过其他名字的分区 Cookie，只要同名键的属性或分区归属不明确，就保持原状态等待处理。
+
+零搬运网签名版 1.6.2 的范围绑定到 `www.zerobyw33.com`。原插件内置的官网入口使用 HTTP。两端发布已识别的原插件时，将这个官网端点升级到 HTTPS，写入插件原有的自定义 URL 设置，使浏览器与插件请求都能使用 Secure Cookie。用户配置的其他域名保持原设置。网站的“自动登录”签发根路径的 host-only、Secure、HttpOnly 持久 Cookie `W6vj_2132_auth` 和 `W6vj_2132_saltkey`。须将完整的一对作为同一次账号变更处理。访客会预先收到 saltkey；只具有该键时可接收登录，事务仍核对访客原值以检测并发变更。注册后或未记住登录产生的会话型 auth 留在本机。网站切换域名、键或认证属性时需用专用账户重新验证。
+
+再漫画的 Android 和 Windows 适配分别核对 1.6.2、1.6.3 的已签名原制品和实际加载的提供者。两版本共用原加密会话组，按插件原有逻辑读写 TOKEN。Android 还核验原 APK 大小、摘要与当前版本的 DEX 字段布局。CCC 继续使用自己的浏览器存储适配。每个插件的本机网页 Cookie 能力与其跨设备可迁移材料分别验证。
 
 | 材料 | 首版策略 |
 |---|---|

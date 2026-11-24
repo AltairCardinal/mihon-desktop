@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.network.rethrowSourceControlFailure
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import mihon.domain.error.AppError
+import mihon.domain.sync.session.ZaimanhuaAccessTokenContract
 import tachiyomi.domain.source.service.SourceRegistration
 import tachiyomi.domain.source.service.toSourceAppError
 import java.io.File
@@ -105,7 +106,8 @@ open class DesktopExtensionLoader(
                 },
                 metadata?.versionCode,
                 authenticatedSigner,
-                metadata?.strictProvider == true && metadata.versionName == "1.6.2" &&
+                metadata?.strictProvider == true &&
+                    ZaimanhuaAccessTokenContract.matchesVersion(metadata.versionCode, metadata.versionName) &&
                     metadata.extensionClass == "keiyoushi.source.Generated",
             )
             val creativeComicClass = if (
@@ -125,7 +127,17 @@ open class DesktopExtensionLoader(
                 creativeComicClass?.let {
                     CreativeComicBrowserStorage.Registration(creativeComicRequestGate, creativeComicToken)
                 },
-                hasZerobywBrowserCompatibility = ZerobywBrowserCompatibility.matchesArtifact(jarFile, metadata),
+                hasZerobywBrowserCompatibility = ZerobywBrowserCompatibility.matchesArtifact(
+                    jarFile,
+                    metadata,
+                    authenticatedSigner,
+                ),
+                installedSourceBrowserCompatibility = InstalledSourceBrowserCompatibility.readArtifact(
+                    jarFile,
+                    metadata,
+                    authenticatedSigner,
+                ),
+                copyMangaAuthorization = CopyMangaBrowserAuthorization.resolve(jarFile, metadata, authenticatedSigner),
             )
             networkContext.register(classLoader, jarFile.nameWithoutExtension)
 
@@ -429,7 +441,13 @@ internal class ExtensionClassLoader(
     private val creativeComicClass: ByteArray? = null,
     private val creativeComicStorage: CreativeComicBrowserStorage.Registration? = null,
     internal val hasZerobywBrowserCompatibility: Boolean = false,
+    internal val installedSourceBrowserCompatibility: InstalledSourceBrowserCompatibility? = null,
+    copyMangaAuthorization: CopyMangaBrowserAuthorization? = null,
 ) : URLClassLoader(arrayOf(jarUrl), parent) {
+    @Volatile
+    internal var copyMangaBrowserAuthorization = copyMangaAuthorization
+        private set
+
     internal val hasCreativeComicCompatibility: Boolean
         get() = creativeComicClass != null && creativeComicStorage != null &&
             findLoadedClass(CreativeComicJvmCompatibility.CLASS_NAME) != null
@@ -438,6 +456,16 @@ internal class ExtensionClassLoader(
         val adapted = creativeComicClass
         if (adapted != null && name == CreativeComicJvmCompatibility.CLASS_NAME) {
             return defineClass(name, adapted, 0, adapted.size, CodeSource(jarUrl, null as Array<Certificate>?))
+        }
+        val copyMangaBytes = copyMangaBrowserAuthorization?.bytes
+        if (copyMangaBytes != null && name == CopyMangaBrowserAuthorization.CLASS_NAME) {
+            return defineClass(
+                name,
+                copyMangaBytes,
+                0,
+                copyMangaBytes.size,
+                CodeSource(jarUrl, null as Array<Certificate>?),
+            )
         }
         return super.findClass(name)
     }
@@ -448,6 +476,7 @@ internal class ExtensionClassLoader(
     }
 
     override fun close() {
+        copyMangaBrowserAuthorization = null
         creativeComicStorage?.close()
         super.close()
     }

@@ -219,7 +219,7 @@ internal object AndroidZaimanhuaSessionAuthority {
                 version,
                 signer,
                 pending,
-                version == 106002L && signer == SIGNER && exactArchive(archive),
+                signer == SIGNER && pinnedArchive(version, archive) != null,
             ),
         ) { "Source session recovery is required before loading this extension" }
     }
@@ -232,20 +232,31 @@ internal object AndroidZaimanhuaSessionAuthority {
         }
     }
 
-    private fun exactArchive(archive: File): Boolean = try {
-        if (archive.length() != 63311L) {
-            false
-        } else {
-            val bytes = ByteArray(63311)
+    private enum class Archive(
+        val code: Long,
+        val size: Int,
+        val digest: String,
+        val client: String,
+        val prefs: String,
+    ) {
+        V162(106002L, 63311, "dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3", "b1", "v2"),
+        V163(106003L, 63771, "81f4102d687b441157b998a1ad8264988fcabfe76c5b004b5c19ba5a6fe2002f", "d1", "y2"),
+    }
+
+    private fun pinnedArchive(version: Long, archive: File): Archive? {
+        val pin = Archive.entries.singleOrNull { it.code == version && archive.length() == it.size.toLong() }
+            ?: return null
+        return try {
+            val bytes = ByteArray(pin.size)
             DataInputStream(archive.inputStream()).use { input ->
                 input.readFully(bytes)
-                check(input.read() == -1)
+                if (input.read() != -1) return null
             }
-            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } ==
-                "dacd9547f06cc2f93669c8a3615ab918f422ed5b1329dbbecad480dde4e0a9b3"
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            pin.takeIf { digest == it.digest }
+        } catch (_: java.io.IOException) {
+            null
         }
-    } catch (_: Exception) {
-        false
     }
 
     /** Bind only the pinned Android DEX before the source is published or its lazy client is evaluated. */
@@ -257,8 +268,8 @@ internal object AndroidZaimanhuaSessionAuthority {
         loader: ClassLoader,
         sources: List<Source>,
     ) {
-        if (packageName != PACKAGE || version != 106002L || signer != SIGNER) return
-        if (!exactArchive(archive)) return
+        if (packageName != PACKAGE || signer != SIGNER) return
+        val archivePin = pinnedArchive(version, archive) ?: return
         val source = sources.singleOrNull() ?: return
         if (source.id != SOURCE_ID || source.javaClass.name != "keiyoushi.source.Generated" ||
             source.javaClass.classLoader !== loader
@@ -267,7 +278,7 @@ internal object AndroidZaimanhuaSessionAuthority {
         }
         try {
             val owner = source.javaClass.getMethod("getClient").declaringClass
-            if (owner.name != "b1" || owner.classLoader !== loader) return
+            if (owner.name != archivePin.client || owner.classLoader !== loader) return
             val field = owner.getDeclaredField("a").apply { isAccessible = true }
             if (field.type != Lazy::class.java || !Modifier.isFinal(field.modifiers) ||
                 Modifier.isStatic(field.modifiers)
@@ -277,7 +288,7 @@ internal object AndroidZaimanhuaSessionAuthority {
             val original = field.get(source) as? Lazy<*> ?: return
             if (original.isInitialized()) return
             val preferencesOwner = source.javaClass.superclass
-            if (preferencesOwner.name != "v2" ||
+            if (preferencesOwner.name != archivePin.prefs ||
                 preferencesOwner.classLoader !== loader
             ) {
                 return

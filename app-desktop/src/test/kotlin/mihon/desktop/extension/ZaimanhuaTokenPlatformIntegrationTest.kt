@@ -55,6 +55,35 @@ import java.util.concurrent.atomic.AtomicLong
 @Tag("real-source-account")
 class ZaimanhuaTokenPlatformIntegrationTest {
     @Test
+    fun `signed 1_6_3 receives and clears its original account session`(@TempDir root: File) = runBlocking<Unit> {
+        withTokenFixture(root, version = "1.6.3") { source, adapter, _, _ ->
+            val candidate = adapter.candidates("fixture-space", 1).single()
+            assertEquals(ZaimanhuaAccessTokenContract.ADAPTER, candidate.scope.adapter)
+            val before = checkNotNull(adapter.capture(candidate))
+            assertInstanceOf(
+                PlatformSessionApplyOutcome.Applied::class.java,
+                adapter.applyGroup(
+                    candidate,
+                    emptyList(),
+                    listOf(ZaimanhuaAccessTokenContract.rawMaterial(token())),
+                    PlatformSessionApplyPreimage(before),
+                    false,
+                    zaimanhuaReceivePermit(adapter, candidate, before.localOperationGeneration),
+                ),
+            )
+            val updated = adapter.candidates("fixture-space", 1).single()
+            val captured = checkNotNull(adapter.capture(updated))
+            assertEquals(token(), captured.extraMaterials.single().value)
+            assertInstanceOf(
+                PlatformSessionApplyOutcome.Applied::class.java,
+                adapter.clearLocallyRevokedGroup(updated, PlatformSessionApplyPreimage(captured)),
+            )
+            val preferences = Context().getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+            assertNull(preferences.getString("TOKEN", null))
+        }
+    }
+
+    @Test
     fun `cancelling an untouched capture drain preserves ongoing leases and resumes local requests`(
         @TempDir root: File,
     ) =
@@ -470,6 +499,7 @@ class ZaimanhuaTokenPlatformIntegrationTest {
         root: File,
         clock: () -> Long = System::currentTimeMillis,
         onAccountProof: () -> Unit = {},
+        version: String = "1.6.2",
         block: suspend (
             eu.kanade.tachiyomi.source.online.HttpSource,
             DesktopSourceSessionPlatformAdapter,
@@ -500,7 +530,7 @@ class ZaimanhuaTokenPlatformIntegrationTest {
                     }
                 }
                 val store = FaultStore(DesktopSyncSecureStore(root.resolve("secrets"), backend))
-                withSignedZaimanhuaSessionFixture(root.resolve("extensions")) { manager, source ->
+                withSignedZaimanhuaSessionFixture(root.resolve("extensions"), version) { manager, source ->
                     fun adapter() = DesktopSourceSessionPlatformAdapter(
                         helper.cookieJar,
                         { listOf(source) },

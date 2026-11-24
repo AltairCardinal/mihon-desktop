@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mihon.desktop.extension.CreativeComicBrowserStorage
+import mihon.desktop.extension.InstalledSourceBrowserCompatibility
 import mihon.desktop.extension.ZerobywBrowserCompatibility
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
@@ -135,13 +136,36 @@ class DesktopSourceBrowserEntryRuntime(
             target,
             headerOrigin,
         )
-        if (result == SourceBrowserContextResult.Unsupported(SourceBrowserContextFailure.SourceClientUnsupported) &&
+        val clientUnsupported = SourceBrowserContextResult.Unsupported(
+            SourceBrowserContextFailure.SourceClientUnsupported,
+        )
+        if (result == clientUnsupported &&
             com.sun.jna.Platform.isWindows() &&
             purpose == DesktopSourceBrowserPurpose.Browse &&
             sourceId != ZerobywBrowserCompatibility.SOURCE_ID &&
             sourceId != CreativeComicBrowserStorage.SOURCE_ID
         ) {
-            return helper.browserNetworkContext(sourceId, actual, headers, target, target, isolatedBrowse = true)
+            val website = InstalledSourceBrowserCompatibility.website(source, actual, headerOrigin, target)
+            if (website != null || sameOrigin) {
+                val shared = helper.browserNetworkContext(
+                    sourceId,
+                    actual,
+                    headers,
+                    target,
+                    headerOrigin,
+                    website?.mode ?: SourceBrowserClientMode.BrowseWithManagedCookies,
+                    website?.cookieHosts ?: setOf(headerOrigin.host),
+                )
+                if (shared != clientUnsupported) return shared
+            }
+            return helper.browserNetworkContext(
+                sourceId,
+                actual,
+                headers,
+                target,
+                target,
+                SourceBrowserClientMode.IsolatedBrowse,
+            )
         }
         return result
     }

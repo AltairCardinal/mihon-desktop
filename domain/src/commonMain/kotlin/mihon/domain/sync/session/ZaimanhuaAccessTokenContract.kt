@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.security.MessageDigest
 import java.util.Base64
 
-/** The original 1.6.2 plugin's one portable preference. Server identity proof is required separately. */
+/** The original plugin's one portable preference. Server identity proof is required separately. */
 object ZaimanhuaAccessTokenContract {
     const val PACKAGE = "eu.kanade.tachiyomi.extension.zh.zaimanhua"
     const val SIGNER = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2"
@@ -33,6 +33,11 @@ object ZaimanhuaAccessTokenContract {
     fun owns(identity: SourceSessionSourceIdentity): Boolean = identity.sourceId == SOURCE_ID &&
         identity.ownerPackage == PACKAGE && identity.signerSha256 == SIGNER
 
+    fun supportsVersion(code: Long?): Boolean = code == VERSION_CODE || code == 106003L
+
+    fun matchesVersion(code: Long?, name: String?): Boolean =
+        (code == VERSION_CODE && name == "1.6.2") || (code == 106003L && name == "1.6.3")
+
     fun allowsSourceLoad(
         packageName: String,
         versionCode: Long?,
@@ -40,7 +45,7 @@ object ZaimanhuaAccessTokenContract {
         pending: Boolean,
         knownArtifact: Boolean,
     ): Boolean = packageName != PACKAGE || !pending ||
-        (knownArtifact && versionCode == VERSION_CODE && signer == SIGNER)
+        (knownArtifact && supportsVersion(versionCode) && signer == SIGNER)
 
     fun canonicalScopeKey(): String = "declared-zmh-token-v1:" + digest(
         listOf(PACKAGE, SIGNER, SOURCE_ID.toString(), VERSION_CODE.toString(), TOKEN_ORIGIN, TOKEN_KEY),

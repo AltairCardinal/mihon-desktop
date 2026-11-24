@@ -33,7 +33,27 @@ class AndroidCookieJar : CookieJar {
         return AndroidCookieSessions.access { exportNative(scope, urls) }
     }
 
-    private fun exportNative(scope: CookieScope, urls: Set<HttpUrl>): AndroidCookieExportResult {
+    /** Read only the exact URLs needed by a host-owned Cookie declaration. */
+    fun exportDeclaredSession(scope: CookieScope, site: HttpUrl, keys: Set<CookieKey>): AndroidCookieExportResult {
+        if (scope.allowedHosts != setOf(site.host) || keys.size !in 1..16 || keys.any {
+                it.canonicalDomain != site.host || it.partitionKey != null || !it.path.startsWith('/')
+            }
+        ) {
+            return AndroidCookieExportResult.NeedsAdapter
+        }
+        val urls = keys.mapTo(linkedSetOf()) {
+            val url = site.newBuilder().encodedPath(it.path).build()
+            if (url.encodedPath != it.path) return AndroidCookieExportResult.NeedsAdapter
+            url
+        }
+        return AndroidCookieSessions.access { exportNative(scope, urls, keys) }
+    }
+
+    private fun exportNative(
+        scope: CookieScope,
+        urls: Set<HttpUrl>,
+        declaredKeys: Set<CookieKey>? = null,
+    ): AndroidCookieExportResult {
         val routedHost = scope.allowedHosts.firstOrNull { !AndroidCookieSessions.allowsDefaultHost(it) }
         val native = if (routedHost == null) {
             manager
@@ -52,8 +72,10 @@ class AndroidCookieJar : CookieJar {
         ) {
             return AndroidCookieExportResult.NeedsAdapter
         }
-        val coverage = synchronized(observationLock) {
-            urls + observedUrls.filter { it.host in scope.allowedHosts }
+        val coverage = if (declaredKeys == null) {
+            synchronized(observationLock) { urls + observedUrls.filter { it.host in scope.allowedHosts } }
+        } else {
+            urls
         }
         if (coverage.isEmpty() || coverage.size > MAX_URLS) return AndroidCookieExportResult.NeedsAdapter
         return try {
@@ -63,13 +85,8 @@ class AndroidCookieJar : CookieJar {
             val cookies = linkedMapOf<CookieKey, SessionCookie>()
             for (url in coverage) {
                 val lines = CookieManagerCompat.getCookieInfo(native, url.toString())
-                if (lines.size > CookieLimits().maxCookies) return AndroidCookieExportResult.NeedsAdapter
-                for (line in lines) {
-                    val cookie = AndroidNativeCookieInfo.parse(url, line)
-                        ?: return AndroidCookieExportResult.NeedsAdapter
-                    val previous = cookies.put(cookie.key, cookie)
-                    if (previous != null && previous != cookie) return AndroidCookieExportResult.NeedsAdapter
-                    if (cookies.size > CookieLimits().maxCookies) return AndroidCookieExportResult.NeedsAdapter
+                if (!AndroidNativeCookieInfo.collect(url, lines, cookies, declaredKeys)) {
+                    return AndroidCookieExportResult.NeedsAdapter
                 }
             }
             val snapshot = CookieSnapshot(

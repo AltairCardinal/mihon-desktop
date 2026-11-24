@@ -101,6 +101,20 @@
       "size": 158787,
       "sha256": "e577425bc642edeab11502a71c953a5a02a04ea64566414cf7d15bd9153ae98f",
       "url": "https://github.com/keiyoushi/extensions/releases/download/b035310-3/tachiyomi-zh.zaimanhua-v1.6.2.jar"
+    },
+    {
+      "name": "tachiyomi-zh.zaimanhua-v1.6.3.apk",
+      "size": 63771,
+      "sha256": "81f4102d687b441157b998a1ad8264988fcabfe76c5b004b5c19ba5a6fe2002f",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b4f9106-3/tachiyomi-zh.zaimanhua-v1.6.3.apk",
+      "releaseTag": "b4f9106-3"
+    },
+    {
+      "name": "tachiyomi-zh.zaimanhua-v1.6.3.jar",
+      "size": 161569,
+      "sha256": "4d131062d2f17dd5917606918d58159faf319541acb3c5819874a7623341b64a",
+      "url": "https://github.com/keiyoushi/extensions/releases/download/b4f9106-3/tachiyomi-zh.zaimanhua-v1.6.3.jar",
+      "releaseTag": "b4f9106-3"
     }
   ],
   "historicalLocalInputs": [

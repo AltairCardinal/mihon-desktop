@@ -644,7 +644,6 @@ object AndroidPluginAccountSessions {
     const val ZAIMANHUA_PACKAGE = "eu.kanade.tachiyomi.extension.zh.zaimanhua"
     const val ZAIMANHUA_SIGNER_SHA256 = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2"
     internal const val ZAIMANHUA_SOURCE_ID = 524579092615598717L
-    internal const val ZAIMANHUA_VERSION_CODE = 106002L
     private const val MAX_LOGIN_BODY_BYTES = 8_192L
     private val chapterPath = Regex("/app/v1/comic/chapter/[^/]+")
 }

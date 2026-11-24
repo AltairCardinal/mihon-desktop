@@ -1,56 +1,57 @@
 package mihon.desktop.platform
 
-import tachiyomi.core.common.feedback.DiagnosticNetworkInterceptor
 import eu.kanade.tachiyomi.network.DesktopCookieHttpObservation
 import eu.kanade.tachiyomi.network.DesktopCookieJar
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
+import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import mihon.desktop.extension.DesktopExtensionNetworkContext
+import mihon.desktop.network.CF_CLEARANCE_COOKIE_NAME
 import mihon.desktop.network.CloudflareChallengeManager
-import mihon.desktop.network.DesktopCloudflareInterceptor
-import mihon.desktop.network.DesktopCloudflareCredentialInterceptor
-import mihon.desktop.network.DesktopExtensionCookiePort
+import mihon.desktop.network.CookieImportResult
 import mihon.desktop.network.DesktopCloudflareCookieImportResult
+import mihon.desktop.network.DesktopCloudflareCredentialInterceptor
+import mihon.desktop.network.DesktopCloudflareInterceptor
+import mihon.desktop.network.DesktopConnectionTestResult
+import mihon.desktop.network.DesktopExtensionCookiePort
 import mihon.desktop.network.DesktopNetworkMaintenancePort
 import mihon.desktop.network.DesktopNetworkRoutingPort
-import mihon.desktop.network.DesktopConnectionTestResult
 import mihon.desktop.network.DesktopPluginNetworkSupport
 import mihon.desktop.network.DesktopRouteObservation
-import mihon.desktop.network.CF_CLEARANCE_COOKIE_NAME
-import mihon.desktop.network.CookieImportResult
+import mihon.desktop.network.SourceBrowserClientMode
 import mihon.desktop.network.validateCloudflareCookieInput
-import mihon.desktop.settings.DohProvider
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.DesktopProxyRuntimeConfig
+import mihon.desktop.settings.DohProvider
 import mihon.desktop.settings.GlobalNetworkMode
 import mihon.desktop.settings.PluginNetworkMode
-import mihon.desktop.extension.DesktopExtensionNetworkContext
-import eu.kanade.tachiyomi.source.Source
-import eu.kanade.tachiyomi.source.online.HttpSource
 import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.Connection
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.EventListener
-import okhttp3.Interceptor
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
+import tachiyomi.core.common.feedback.DiagnosticNetworkInterceptor
 import java.io.File
+import java.io.IOException
 import java.io.InterruptedIOException
-import java.net.URI
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.SocketAddress
 import java.net.SocketTimeoutException
-import java.io.IOException
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -166,13 +167,14 @@ class DesktopNetworkHelper(
         return clientForPlugin(packageName)
     }
 
-    fun browserNetworkContext(
+    internal fun browserNetworkContext(
         sourceId: Long,
         actualClient: OkHttpClient,
         headers: okhttp3.Headers,
         target: okhttp3.HttpUrl,
         headerOrigin: okhttp3.HttpUrl = target,
-        isolatedBrowse: Boolean = false,
+        clientMode: SourceBrowserClientMode = SourceBrowserClientMode.Managed,
+        cookieHosts: Set<String> = setOf(headerOrigin.host),
     ): mihon.desktop.network.SourceBrowserContextResult {
         fun unsupported(reason: mihon.desktop.network.SourceBrowserContextFailure) =
             mihon.desktop.network.SourceBrowserContextResult.Unsupported(reason)
@@ -180,17 +182,30 @@ class DesktopNetworkHelper(
             return unsupported(mihon.desktop.network.SourceBrowserContextFailure.DohUnsupported)
         }
         val expected = clientForSource(sourceId)
+        val isolatedBrowse = clientMode == SourceBrowserClientMode.IsolatedBrowse
+        val usesCookieManager = clientMode == SourceBrowserClientMode.BrowseWithCookieManager
+        val cookieJarCompatible = when (clientMode) {
+            SourceBrowserClientMode.IsolatedBrowse -> true
+            SourceBrowserClientMode.BrowseWithCookieManager, SourceBrowserClientMode.BrowseWithSiteCookies ->
+                actualClient.cookieJar === okhttp3.CookieJar.NO_COOKIES
+            else -> actualClient.cookieJar === expected.cookieJar
+        }
+        fun cookieManagerCurrent() = !usesCookieManager || android.webkit.CookieManager.isBoundTo(cookieJar)
+        val useWebsiteDns = clientMode == SourceBrowserClientMode.BrowseWithSiteDns
         if (actualClient.proxy != expected.proxy || actualClient.proxySelector !== expected.proxySelector ||
             actualClient.connectionSpecs != expected.connectionSpecs || actualClient.protocols != expected.protocols ||
             actualClient.sslSocketFactory !== expected.sslSocketFactory ||
             actualClient.hostnameVerifier !== expected.hostnameVerifier ||
             actualClient.certificatePinner != expected.certificatePinner ||
             actualClient.socketFactory !== expected.socketFactory ||
-            (!isolatedBrowse && (
-                actualClient.cookieJar !== expected.cookieJar || actualClient.dns !== expected.dns ||
+            !cookieJarCompatible || !cookieManagerCurrent() ||
+            (!isolatedBrowse && !useWebsiteDns && actualClient.dns !== expected.dns) ||
+            (
+                clientMode == SourceBrowserClientMode.Managed && (
                     actualClient.interceptors != expected.interceptors ||
-                    actualClient.networkInterceptors != expected.networkInterceptors
-                ))
+                        actualClient.networkInterceptors != expected.networkInterceptors
+                    )
+                )
         ) {
             return unsupported(mihon.desktop.network.SourceBrowserContextFailure.SourceClientUnsupported)
         }
@@ -203,7 +218,7 @@ class DesktopNetworkHelper(
                 "content-length",
                 "transfer-encoding",
             )
-        val browserHeaders = if (isolatedBrowse) okhttp3.Headers.headersOf() else headers
+        val browserHeaders = if (clientMode == SourceBrowserClientMode.Managed) headers else okhttp3.Headers.headersOf()
         if (browserHeaders.size > 64 || browserHeaders.names().size != browserHeaders.size ||
             browserHeaders.names().any { it.lowercase() in forbidden } ||
             browserHeaders.sumOf { (name, value) ->
@@ -218,7 +233,7 @@ class DesktopNetworkHelper(
         }
         fun baseAgent() = headers["User-Agent"].takeUnless { it.isNullOrBlank() } ?: defaultUserAgentProvider()
         fun selection(snapshot: eu.kanade.tachiyomi.network.CookieRequestBindingSnapshot) =
-            if (headers.values("Cookie").isNotEmpty()) {
+            if (browserHeaders.values("Cookie").isNotEmpty()) {
                 null
             } else {
                 challengeManager?.solverUserAgentSelectionForOutboundRequest(
@@ -274,17 +289,20 @@ class DesktopNetworkHelper(
                 setOf(headerOrigin.newBuilder().encodedPath("/").query(null).fragment(null).build()),
                 route,
                 isCurrent = {
-                    val valid = !revoked.get() && browserPolicy(sourceId) == policy &&
-                        systemSnapshot?.isCurrent() != false && (bindingSnapshot == null || runCatching {
-                            val now = cookieJar.requestBindingSnapshot(target)
-                            val selected = selection(now)
-                            now.epoch == bindingSnapshot.epoch && selected?.identity === binding?.identity &&
-                                (selected?.userAgent ?: baseAgent()) == agent
-                        }.getOrDefault(false))
+                    val valid = !revoked.get() && browserPolicy(sourceId) == policy && cookieManagerCurrent() &&
+                        systemSnapshot?.isCurrent() != false && (
+                            bindingSnapshot == null || runCatching {
+                                val now = cookieJar.requestBindingSnapshot(target)
+                                val selected = selection(now)
+                                now.epoch == bindingSnapshot.epoch && selected?.identity === binding?.identity &&
+                                    (selected?.userAgent ?: baseAgent()) == agent
+                            }.getOrDefault(false)
+                            )
                     if (!valid) revoked.set(true)
                     valid
                 },
                 isolatedBrowse = isolatedBrowse,
+                cookieHosts = cookieHosts,
             ),
         )
     }

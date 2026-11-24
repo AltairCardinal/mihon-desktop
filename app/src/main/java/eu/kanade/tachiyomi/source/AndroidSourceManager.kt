@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import mihon.domain.sync.session.ZaimanhuaAccessTokenContract
+import mihon.domain.sync.session.ZerobywSourceSession
 import tachiyomi.domain.source.model.StubSource
 import tachiyomi.domain.source.repository.StubSourceRepository
 import tachiyomi.domain.source.service.SourceManager
@@ -48,6 +50,16 @@ class AndroidSourceManager(
 
     override val querySources: Flow<List<Source>> = sourcesMapFlow.map { it.values.toList() }
 
+    private fun useSecureZeroDefault(source: HttpSource) {
+        try {
+            val endpoint = ZerobywSourceSession.secureDefault(source.baseUrl) ?: return
+            val prefs = context.getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+            prefs.edit().putString(ZerobywSourceSession.URL_PREFERENCE, endpoint).commit()
+        } catch (_: ClassCastException) {
+            // Keep unreadable custom settings for the plugin's settings screen.
+        }
+    }
+
     init {
         scope.launch {
             extensionManager.isInitialized.first { it }
@@ -63,6 +75,14 @@ class AndroidSourceManager(
                         ),
                     )
                     extensions.forEach { extension ->
+                        val zero = ZerobywSourceSession.cookieContract
+                        if (extension.pkgName == zero.ownerPackage &&
+                            extension.authenticatedSignerSha256 == zero.signerSha256 &&
+                            extension.versionCode in zero.ownerVersionCodes
+                        ) {
+                            val source = extension.sources.singleOrNull() as? HttpSource
+                            if (source != null && source.id in zero.sourceIds) useSecureZeroDefault(source)
+                        }
                         extension.sources.forEach {
                             mutableMap[it.id] = it
                             registerStubSource(StubSource.from(it))
@@ -70,7 +90,7 @@ class AndroidSourceManager(
                     }
                     val accountSource = extensions.singleOrNull {
                         it.pkgName == AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE &&
-                            it.versionCode == AndroidPluginAccountSessions.ZAIMANHUA_VERSION_CODE &&
+                            ZaimanhuaAccessTokenContract.supportsVersion(it.versionCode) &&
                             it.authenticatedSignerSha256 == AndroidPluginAccountSessions.ZAIMANHUA_SIGNER_SHA256
                     }?.sources?.singleOrNull {
                         it.id == AndroidPluginAccountSessions.ZAIMANHUA_SOURCE_ID && mutableMap[it.id] === it

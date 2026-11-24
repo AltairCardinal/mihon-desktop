@@ -221,6 +221,22 @@ class DesktopExtensionPresentationPort(
             } ?: candidates.last()
         }
 
+    internal fun updateCandidate(
+        catalog: DesktopExtensionCatalogState,
+        item: DesktopExtensionItem,
+        installed: List<InstalledExtension> = runtimeSnapshot.value.installed,
+    ): DesktopAvailableExtension? {
+        val previous = item.installed ?: return null
+        val current = installed.singleOrNull { it.pkgName == previous.pkgName } ?: return null
+        if (current.repoUrl.normalizedRepo() != previous.repoUrl.normalizedRepo() ||
+            current.repoFingerprint.normalizedSigningKeyFingerprint() !=
+            previous.repoFingerprint.normalizedSigningKeyFingerprint()
+        ) {
+            return null
+        }
+        return catalog.candidateFor(current)?.takeIf { canUpdate(current, it) }
+    }
+
     fun project(
         catalog: DesktopExtensionCatalogState,
         runtime: DesktopExtensionRuntimeSnapshot = runtimeSnapshot.value,
@@ -234,28 +250,11 @@ class DesktopExtensionPresentationPort(
         val installed = runtime.installed.mapNotNull { extension ->
             val installedFingerprint = extension.repoFingerprint.normalizedSigningKeyFingerprint()
             val installedRepo = extension.repoUrl.normalizedRepo()
-            val candidate = catalog.available.find {
-                it.pkgName == extension.pkgName &&
-                    (extension.repoUrl.isBlank() || it.repoUrl.normalizedRepo() == installedRepo) &&
-                    (
-                        extension.repoFingerprint.isBlank() ||
-                            it.repoFingerprint.normalizedSigningKeyFingerprint() ==
-                            installedFingerprint
-                        )
-            }
+            val candidate = catalog.candidateFor(extension)
             val bundled = extension.pkgName == BUNDLED_MANGADEX
             try {
                 extension.item(
-                    hasUpdate = !bundled && candidate != null &&
-                        candidate.compatibility == ExtensionCompatibility.Compatible && (
-                            extension.requiresApkReconversion ||
-                                updatePolicy.isUpdateAvailable(
-                                    candidate.versionCode,
-                                    candidate.libVersion,
-                                    extension.versionCode,
-                                    extractExtensionLibVersion(extension.versionName) ?: 0.0,
-                                )
-                            ),
+                    hasUpdate = candidate != null && canUpdate(extension, candidate),
                     isObsolete = !bundled && candidate == null && extension.repoUrl.isNotBlank() &&
                         successfulRepos.any {
                             it.baseUrl.normalizedRepo() == installedRepo &&
@@ -296,6 +295,37 @@ class DesktopExtensionPresentationPort(
             available,
             catalog.catalog.failures,
             loadFailures,
+        )
+    }
+
+    private fun DesktopExtensionCatalogState.candidateFor(extension: InstalledExtension): DesktopAvailableExtension? {
+        val installedRepo = extension.repoUrl.normalizedRepo()
+        val installedFingerprint = extension.repoFingerprint.normalizedSigningKeyFingerprint()
+        return available.firstOrNull {
+            it.pkgName == extension.pkgName &&
+                (extension.repoUrl.isBlank() || it.repoUrl.normalizedRepo() == installedRepo) &&
+                (
+                    extension.repoFingerprint.isBlank() ||
+                        it.repoFingerprint.normalizedSigningKeyFingerprint() == installedFingerprint
+                    )
+        }
+    }
+
+    private fun canUpdate(extension: InstalledExtension, candidate: DesktopAvailableExtension): Boolean {
+        if (extension.pkgName == BUNDLED_MANGADEX || candidate.compatibility != ExtensionCompatibility.Compatible) {
+            return false
+        }
+        // Old installs retained the repository fingerprint. Reinstalling can bind the same version to its signer.
+        val canRestoreSigner = extension.metadataSnapshot?.let { meta ->
+            meta.authenticatedSignerSha256 == null && extension.repoUrl.normalizedRepo().isNotBlank() &&
+                extension.repoFingerprint.normalizedSigningKeyFingerprint().matches(SHA256_FINGERPRINT) &&
+                candidate.versionCode == extension.versionCode && candidate.versionName == extension.versionName
+        } == true
+        return extension.requiresApkReconversion || canRestoreSigner || updatePolicy.isUpdateAvailable(
+            candidate.versionCode,
+            candidate.libVersion,
+            extension.versionCode,
+            extractExtensionLibVersion(extension.versionName) ?: 0.0,
         )
     }
 }
@@ -374,6 +404,8 @@ internal fun ExtensionInstallState.presentationStep() = when (this) {
 }
 
 private fun String.normalizedRepo() = trim().removeSuffix("/")
+
+private val SHA256_FINGERPRINT = Regex("[0-9a-f]{64}")
 
 private fun String.normalizedLanguageTag() = when (this) {
     "zh-CN" -> "zh-Hans"

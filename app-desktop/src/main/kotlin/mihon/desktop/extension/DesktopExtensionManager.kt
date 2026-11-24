@@ -259,6 +259,8 @@ class DesktopExtensionManager(
 
     private fun publishInstalledExtensions() {
         val snapshot = snapshotInstalledExtensions()
+        snapshot.extensions.firstOrNull { it.pkgName == ZerobywBrowserCompatibility.PACKAGE }
+            ?.sources?.singleOrNull()?.let(ZerobywBrowserCompatibility::useSecureDefault)
         val inventorySnapshot = scanDesktopExtensionInventory(loader.extensionsDirectory, snapshot.extensions)
         synchronized(runtimeLock) {
             // Snapshot projection performs file I/O outside the runtime lock. A slower, older

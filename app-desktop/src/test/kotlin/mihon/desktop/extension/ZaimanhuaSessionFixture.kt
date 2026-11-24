@@ -11,9 +11,10 @@ import java.security.MessageDigest
 
 internal suspend fun withSignedZaimanhuaSessionFixture(
     directory: File,
+    version: String = "1.6.2",
     block: suspend (DesktopExtensionManager, HttpSource) -> Unit,
 ) {
-    val archive = Sb07RealExtensionFixture.artifact("zaimanhua")
+    val archive = Sb07RealExtensionFixture.artifact("zaimanhua", version = version)
     DesktopExtensionManager(
         loader = DesktopExtensionLoader(directory),
         artifactProvider = { _, destination -> archive.copyTo(destination, overwrite = true) },
@@ -21,8 +22,8 @@ internal suspend fun withSignedZaimanhuaSessionFixture(
         val artifact = ExtensionArtifact(
             name = "再漫画",
             packageName = "eu.kanade.tachiyomi.extension.zh.zaimanhua",
-            versionCode = 106002,
-            versionName = "1.6.2",
+            versionCode = 106000L + version.substringAfterLast('.').toLong(),
+            versionName = version,
             language = "zh",
             isNsfw = false,
             sources = listOf(

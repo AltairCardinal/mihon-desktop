@@ -55,7 +55,7 @@ class ZaimanhuaLocalRecoveryWiringTest {
                 withSignedZaimanhuaSessionFixture(directory) { _, _ -> Unit }
                 val jar = directory.resolve("${ZaimanhuaAccessTokenContract.PACKAGE}.jar")
                 val meta = checkNotNull(readExtensionMeta(jar))
-                writeExtensionMeta(jar, meta.copy(versionCode = 106003, versionName = "1.6.3"))
+                writeExtensionMeta(jar, meta.copy(versionCode = 106004, versionName = "1.6.4"))
                 node.edit().putBoolean("__mihon_zmh_pending", true).commit()
                 val loader = DesktopExtensionLoader(directory)
                 val blocked = loader.loadExtensions()

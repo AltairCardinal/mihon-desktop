@@ -48,6 +48,8 @@ import mihon.domain.sync.session.SourceSessionAdapterIdentity
 import mihon.domain.sync.session.SourceSessionCookieContract
 import mihon.domain.sync.session.SourceSessionCookieContracts
 import mihon.domain.sync.session.SourceSessionScope
+import mihon.domain.sync.session.SourceSessionSourceIdentity
+import mihon.domain.sync.session.SourceSessionSourceTrust
 import mihon.domain.sync.transport.SyncRepository
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -76,6 +78,147 @@ import java.io.File
 class DesktopSourceSessionWiringTest {
     @TempDir
     lateinit var tempDir: File
+
+    @Test
+    fun `Zero remembers only its complete persistent account cookie pair`() = runBlocking {
+        val url = "https://www.zerobyw33.com/".toHttpUrl()
+        val source = StubHttpSource(8_743_284_448_117_690_086L, url.toString())
+        val identity = SourceSessionSourceIdentity(
+            source.id,
+            "eu.kanade.tachiyomi.extension.zh.zerobyw",
+            "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2",
+        )
+        val jar = DesktopCookieJar(File(tempDir, "zero.json"))
+        val adapter = DesktopSourceSessionPlatformAdapter(
+            jar,
+            { listOf(source) },
+            { SourceSessionSourceTrust(identity, true, "zero", 106002L) },
+            contracts = SourceSessionCookieContracts.production(),
+        )
+        val candidate = adapter.candidates("space", 1L).single()
+        assertTrue(candidate.adapterSupported)
+        val salt = "W6vj_2132_saltkey"
+        val auth = "W6vj_2132_auth"
+        val attrs = "Secure; HttpOnly; Path=/; SameSite=Lax"
+        jar.receiveSetCookie(url, listOf("$salt=fixture-salt; $attrs; Max-Age=3600"))
+        val anonymous = checkNotNull(adapter.capture(candidate)) { "A visitor already has a salt before login" }
+        assertTrue(anonymous.cookies.isEmpty())
+        assertEquals(listOf(salt), anonymous.rawPreimageCookies.map { it.name })
+        jar.receiveSetCookie(url, listOf("$auth=fixture-session; $attrs"))
+        assertNull(adapter.capture(candidate))
+        jar.receiveSetCookie(
+            url,
+            listOf("$auth=fixture-login; $attrs; Max-Age=3600", "neighbor=retained; Path=/; Max-Age=3600"),
+        )
+        val before = checkNotNull(adapter.capture(candidate)).cookies
+        assertEquals(setOf(auth, salt), before.map { it.name }.toSet())
+        val changed = before.map { it.copy(value = "updated-" + it.name) }
+        assertEquals(PlatformSessionApplyOutcome.NeedsAdapter, adapter.apply(candidate, changed.take(1), before, false))
+        for (invalid in listOf(changed[0].copy(httpOnly = false), changed[0].copy(secure = false))) {
+            assertEquals(
+                PlatformSessionApplyOutcome.NeedsAdapter,
+                adapter.apply(candidate, listOf(invalid, changed[1]), before, false),
+            )
+        }
+        assertTrue(adapter.apply(candidate, changed, before, false) is PlatformSessionApplyOutcome.Applied)
+        assertTrue(adapter.apply(candidate, emptyList(), changed, true) is PlatformSessionApplyOutcome.Applied)
+        assertEquals(listOf("neighbor"), jar.loadForRequest(url).map { it.name })
+    }
+
+    @Test
+    fun `NHentai net production scope shares one secure persistent browser cookie across four aliases`() = runBlocking {
+        val origin = "https://nhentai.net:443"
+        val owner = "eu.kanade.tachiyomi.extension.all.nhentai"
+        val signer = "a5e2027162d4b7294d54fd069af923eee4078cc097765d3a0d84a747d3a8356e"
+        val sources = listOf(
+            7_309_872_737_163_460_316L,
+            3_122_156_392_225_024_195L,
+            4_726_175_775_739_752_699L,
+            2_203_215_402_871_965_477L,
+        ).map { StubHttpSource(it, origin) }
+        val url = origin.toHttpUrl()
+        val stateFile = File(tempDir, "nhentai-cookie.json")
+        val jar = DesktopCookieJar(stateFile)
+        var version = 104062L
+        val adapter = DesktopSourceSessionPlatformAdapter(
+            jar,
+            { sources },
+            { source ->
+                SourceSessionSourceTrust(SourceSessionSourceIdentity(source.id, owner, signer), true, "v1", version)
+            },
+            contracts = SourceSessionCookieContracts.production(),
+        )
+        val priorVersion = adapter.candidates("space", 1L).first()
+        assertTrue(priorVersion.adapterSupported)
+        version = 106001L
+        val candidates = adapter.candidates("space", 1L)
+        assertEquals(sources.map { it.id }.toSet(), candidates.map { it.scope.source.sourceId }.toSet())
+        assertTrue(candidates.all { it.adapterSupported && it.scope.sharingSources.size == 4 })
+        assertEquals(setOf(adapter.canonicalScopeKey(priorVersion)), candidates.map(adapter::canonicalScopeKey).toSet())
+        assertFalse(adapter.isCandidateCurrent(priorVersion))
+
+        jar.receiveSetCookie(url, listOf("access_token=temporary; Secure; Path=/"))
+        assertNull(adapter.capture(candidates.first()))
+        jar.receiveSetCookie(url, listOf("access_token=insecure; Path=/; Max-Age=3600"))
+        assertNull(adapter.capture(candidates.first()))
+        jar.receiveSetCookie(
+            url,
+            listOf(
+                "access_token=fixture-local; Secure; Path=/; SameSite=Lax; Max-Age=3600",
+                "access_token=fixture-neighbor; Secure; Path=/other; Max-Age=3600",
+                "refresh_token=fixture-stays; Secure; Path=/; Max-Age=3600",
+                "cf_clearance=fixture-challenge; Secure; Path=/; Max-Age=3600",
+                "api_key=fixture-unmanaged; Secure; Path=/; Max-Age=3600",
+            ),
+        )
+        val exact = checkNotNull(adapter.capture(candidates.first())).cookies.single()
+        assertEquals(CookieKey("access_token", "nhentai.net", "/"), exact.key)
+        assertTrue(exact.hostOnly && exact.secure)
+        assertEquals(
+            PlatformSessionApplyOutcome.LocalNewerOrConflict,
+            adapter.apply(candidates.last(), listOf(exact.copy(hostOnly = false)), listOf(exact), false),
+        )
+        assertTrue(
+            adapter.apply(candidates.last(), listOf(exact.copy(value = "fixture-remote")), listOf(exact), false)
+                is PlatformSessionApplyOutcome.Applied,
+        )
+        val testPath = url.newBuilder().encodedPath("/other").build()
+        val reopened = DesktopCookieJar(stateFile)
+        assertTrue(reopened.loadForRequest(testPath).any { it.value == "fixture-remote" })
+        val remote = checkNotNull(adapter.capture(candidates.last())).cookies.single()
+        assertTrue(
+            adapter.apply(candidates.first(), emptyList(), listOf(remote), true) is PlatformSessionApplyOutcome.Applied,
+        )
+        assertEquals(
+            setOf("fixture-neighbor", "fixture-stays", "fixture-challenge", "fixture-unmanaged"),
+            jar.loadForRequest(testPath).map { it.value }.toSet(),
+        )
+
+        jar.receiveSetCookie(url, listOf("access_token=domain; Domain=nhentai.net; Secure; Path=/; Max-Age=3600"))
+        val domainCookie = checkNotNull(adapter.capture(candidates.first())).cookies.single()
+        assertFalse(domainCookie.hostOnly)
+        val sibling = "https://sibling.nhentai.net/".toHttpUrl()
+        assertTrue(jar.loadForRequest(sibling).any { it.value == "domain" })
+        assertTrue(
+            adapter.apply(
+                candidates.last(),
+                listOf(domainCookie.copy(value = "domain-remote")),
+                listOf(domainCookie),
+                false,
+            )
+                is PlatformSessionApplyOutcome.Applied,
+        )
+        val domainRemote = checkNotNull(adapter.capture(candidates.last())).cookies.single()
+        assertEquals("domain-remote", domainRemote.value)
+        assertFalse(domainRemote.hostOnly)
+        assertTrue(
+            adapter.apply(candidates.first(), emptyList(), listOf(domainRemote), true)
+                is PlatformSessionApplyOutcome.Applied,
+        )
+        assertTrue(jar.loadForRequest(sibling).none { it.name == "access_token" })
+        version = 106002L
+        assertTrue(adapter.candidates("space", 1L).none { it.adapterSupported })
+    }
 
     @Test
     fun `missing installed package or signer never grants trust`() {

@@ -94,8 +94,8 @@ internal object Sb07RealExtensionFixture {
         }
     }
 
-    fun artifact(slug: String, kind: String = "jar"): File {
-        val name = "tachiyomi-zh.$slug-v${versions.getValue(slug)}.$kind"
+    fun artifact(slug: String, kind: String = "jar", version: String = versions.getValue(slug)): File {
+        val name = "tachiyomi-zh.$slug-v$version.$kind"
         val manifest = Json.parseToJsonElement(
             Files.readString(
                 repositoryRoot.resolve(

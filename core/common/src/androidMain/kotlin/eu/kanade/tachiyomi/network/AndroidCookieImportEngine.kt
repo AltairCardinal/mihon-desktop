@@ -378,7 +378,8 @@ internal class AndroidCookieImportEngine(
                     return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 }
                 val native = backend?.manager
-                val old = read(keys, native) ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
+                val old = read(keys, native, exactKeysOnly = true)
+                    ?: return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 if (!supported(scope, keys, old, exactSiteDomain = exactSiteDomain)) {
                     return@owned gate.finish(AndroidCookieImportResult.NeedsAdapter)
                 }
@@ -412,12 +413,13 @@ internal class AndroidCookieImportEngine(
                 }
                 pending = raw
                 if (!journal.compareAndSet(null, raw)) return@owned gate.repair()
-                if (write(record.keys, next, native, exactSiteDomain = exactSiteDomain) &&
+                if (write(record.keys, next, native, exactSiteDomain = exactSiteDomain, exactKeysOnly = true) &&
                     journal.compareAndSet(raw, null)
                 ) {
                     gate.finish(AndroidCookieImportResult.Applied)
                 } else {
-                    if (gate.nativeSettled() && write(record.keys, old, native, exactSiteDomain = exactSiteDomain) &&
+                    if (gate.nativeSettled() &&
+                        write(record.keys, old, native, exactSiteDomain = exactSiteDomain, exactKeysOnly = true) &&
                         journal.compareAndSet(raw, null)
                     ) {
                         gate.finish(AndroidCookieImportResult.NativeFailure)
@@ -465,7 +467,13 @@ internal class AndroidCookieImportEngine(
             }
             val backend = gate.activeNamedBackend(record.scope.allowedHosts.single())
             if (record.namedRoute != backend?.route) return@owned gate.repair()
-            if (write(record.keys, record.old, backend?.manager, exactSiteDomain = exactSiteDomain) &&
+            if (write(
+                    record.keys,
+                    record.old,
+                    backend?.manager,
+                    exactSiteDomain = exactSiteDomain,
+                    exactKeysOnly = true,
+                ) &&
                 journal.compareAndSet(raw, null)
             ) {
                 finishFirstRecovery(AndroidCookieImportResult.Restored)
@@ -631,20 +639,20 @@ internal class AndroidCookieImportEngine(
         return found.values.toList()
     }
 
-    private fun read(keys: Set<CookieKey>, backend: CookieManager? = null): List<SessionCookie>? {
+    private fun read(
+        keys: Set<CookieKey>,
+        backend: CookieManager? = null,
+        exactKeysOnly: Boolean = false,
+    ): List<SessionCookie>? {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return null
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return null
         val manager = backend ?: CookieManager.getInstance()
         val found = linkedMapOf<CookieKey, SessionCookie>()
-        for (key in keys) {
+        for (target in keys.mapTo(linkedSetOf(), ::url)) {
             if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return null
-            val target = url(key)
-            for (raw in CookieManagerCompat.getCookieInfo(manager, target.toString())) {
-                val cookie = AndroidNativeCookieInfo.parse(target, raw) ?: return null
-                if (cookie.key in keys) {
-                    val previous = found.put(cookie.key, cookie)
-                    if (previous != null && previous != cookie) return null
-                }
+            val lines = CookieManagerCompat.getCookieInfo(manager, target.toString())
+            if (!AndroidNativeCookieInfo.collect(target, lines, found, keys, ignoreUnrelatedNames = exactKeysOnly)) {
+                return null
             }
         }
         return found.values.toList()
@@ -656,6 +664,7 @@ internal class AndroidCookieImportEngine(
         backend: CookieManager? = null,
         authorizeNativeWrite: ((operation: () -> Unit) -> Boolean)? = null,
         exactSiteDomain: Boolean = false,
+        exactKeysOnly: Boolean = false,
     ): Boolean {
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         val manager = backend ?: CookieManager.getInstance()
@@ -672,7 +681,7 @@ internal class AndroidCookieImportEngine(
         }
         if (!eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible) return false
         manager.flush()
-        return read(keys, manager)?.associateBy { it.key } == desired
+        return read(keys, manager, exactKeysOnly)?.associateBy { it.key } == desired
     }
 
     private suspend fun setNativeCookie(

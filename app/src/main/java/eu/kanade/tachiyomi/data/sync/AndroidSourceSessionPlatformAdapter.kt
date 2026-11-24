@@ -16,8 +16,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import mihon.data.sync.runtime.SourceSessionExchangeCandidate
-import mihon.data.sync.session.DeclaredCookieSessionCatalog
 import mihon.data.sync.session.CreativeComicAccessContract
+import mihon.data.sync.session.DeclaredCookieSessionCatalog
 import mihon.data.sync.session.InstalledCookieSessionSource
 import mihon.data.sync.session.PlatformSessionApplyOutcome
 import mihon.data.sync.session.PlatformSessionApplyPermit
@@ -124,8 +124,13 @@ class AndroidSourceSessionPlatformAdapter(
     }
 
     override fun isCandidateCurrent(candidate: SourceSessionExchangeCandidate): Boolean =
-        if (isCreativeComic(candidate)) creativeComic?.isCandidateCurrent(candidate) == true
-        else if (isToken(candidate)) tokens?.isCandidateCurrent(candidate) == true else authorized(candidate) != null
+        if (isCreativeComic(candidate)) {
+            creativeComic?.isCandidateCurrent(candidate) == true
+        } else if (isToken(candidate)) {
+            tokens?.isCandidateCurrent(candidate) == true
+        } else {
+            authorized(candidate) != null
+        }
 
     override fun candidates(spaceId: String, generation: Long): List<SourceSessionExchangeCandidate> =
         catalog.candidates(
@@ -166,9 +171,8 @@ class AndroidSourceSessionPlatformAdapter(
         val before = AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return null
         val cookieScope = CookieScope("host:${contract.host}", setOf(contract.host))
         val root = contract.origin.toHttpUrlOrNull() ?: return null
-        val urls = contract.cookieKeys.mapTo(linkedSetOf()) { root.newBuilder().encodedPath(it.path).build() }
         val exported = try {
-            cookieJar.exportSession(cookieScope, urls)
+            cookieJar.exportDeclaredSession(cookieScope, root, contract.cookieKeys)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -178,15 +182,14 @@ class AndroidSourceSessionPlatformAdapter(
         val after = AndroidCookieChanges.hostOperationGeneration(contract.host) ?: return null
         if (before != after || authorized(candidate) == null) return null
         val managed = contract.project(snapshot.cookies)
-        if (managed.any { !contract.accepts(it, clock()) }) return null
-        if (managed.isNotEmpty() && managed.map { it.key }.toSet() != contract.cookieKeys) return null
+        val portable = contract.portableGroup(managed, clock()) ?: return null
         return PlatformSessionCapture(
             contract.canonicalScopeKey(),
             contract.host,
             candidate.scope.account,
             after,
             false,
-            managed,
+            portable,
             rawPreimageCookies = managed,
             logoutProof = logout.peek(candidate),
         )
@@ -288,6 +291,15 @@ class AndroidSourceSessionPlatformAdapter(
         ) {
             return PlatformSessionApplyOutcome.NeedsAdapter
         }
+        if (contract.hasDomainShapeConflict(expectedPreimage, target)) {
+            return PlatformSessionApplyOutcome.LocalNewerOrConflict
+        }
+        val exactSiteDomain = when (contract.domain) {
+            SourceSessionCookieDomain.HOST_ONLY -> false
+            SourceSessionCookieDomain.EXACT_SITE_DOMAIN -> true
+            SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN ->
+                (target.firstOrNull() ?: expectedPreimage.firstOrNull())?.hostOnly == false
+        }
         val deletes = contract.cookieKeys - target.map { it.key }.toSet()
         if (authorized(candidate) == null) return PlatformSessionApplyOutcome.NeedsAdapter
         val scope = CookieScope("host:${contract.host}", setOf(contract.host))
@@ -296,7 +308,7 @@ class AndroidSourceSessionPlatformAdapter(
             target,
             deletes,
             expectedPreimage,
-            exactSiteDomain = contract.domain == SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
+            exactSiteDomain = exactSiteDomain,
         )
         val preserve = localPreserveKeys[contract]
         val hot = if (permit != null && preserve != null && cold in HOT_FALLBACK_RESULTS) {

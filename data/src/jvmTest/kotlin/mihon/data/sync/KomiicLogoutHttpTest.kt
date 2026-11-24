@@ -134,7 +134,7 @@ class KomiicLogoutHttpTest {
             "https://komiic.com:443",
             setOf(CookieKey("komiic-access-token", "komiic.com", "/")),
             SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
-            ownerVersionCode = versionCode,
+            ownerVersionCodes = setOf(versionCode),
         ),
         "/auth/logout",
         SourceSessionLogoutResponseEvidence.KOMIIC_EXACT_SITE_DOMAIN,

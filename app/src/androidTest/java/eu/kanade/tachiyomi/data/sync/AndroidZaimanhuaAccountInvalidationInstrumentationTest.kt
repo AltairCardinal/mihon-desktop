@@ -251,17 +251,26 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
     @Test
     fun pinnedZaimanhuaTokenGroupUsesTheProductionNativeAdapter() = runPinnedScenario(true)
 
-    private fun runPinnedScenario(tokenOnly: Boolean) = runBlocking<Unit> {
+    @Test
+    fun signed163TokenGroupUsesTheProductionNativeAdapter() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("zaimanhua163") == "1")
+        runPinnedScenario(true, latest = true)
+    }
+
+    private fun runPinnedScenario(tokenOnly: Boolean, latest: Boolean = false) = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val network = Injekt.get<NetworkHelper>()
         withTimeout(10_000) { while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(10) }
 
         val cacheDir = checkNotNull(context.externalCacheDir) { "External cache dir unavailable" }
-        val apkFile = File(cacheDir, APK_NAME)
+        val apkFile = File(cacheDir, if (latest) "tachiyomi-zh.zaimanhua-v1.6.3.apk" else APK_NAME)
         check(apkFile.isFile) { "Missing pinned APK at ${apkFile.absolutePath}" }
-        assertEquals(APK_SIZE, apkFile.length())
-        assertEquals(APK_SHA256, sha256(apkFile.readBytes()))
+        assertEquals(if (latest) 63771L else APK_SIZE, apkFile.length())
+        assertEquals(
+            if (latest) "81f4102d687b441157b998a1ad8264988fcabfe76c5b004b5c19ba5a6fe2002f" else APK_SHA256,
+            sha256(apkFile.readBytes()),
+        )
 
         val loginCalls = AtomicInteger()
         val requestPaths = CopyOnWriteArrayList<String>()
@@ -344,7 +353,7 @@ class AndroidZaimanhuaAccountInvalidationInstrumentationTest {
             ) { "Failed to inspect pinned Zaimanhua APK archive" }
             assertEquals(AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE, archiveInfo.packageName)
             val versionCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
-            assertEquals(APK_VERSION_CODE, versionCode)
+            assertEquals(if (latest) 106003L else APK_VERSION_CODE, versionCode)
             Injekt.get<TrustExtension>().trust(
                 AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE,
                 versionCode,

@@ -58,7 +58,7 @@ data class SourceSessionLogoutContract(
         if (responseEvidence == SourceSessionLogoutResponseEvidence.KOMIIC_EXACT_SITE_DOMAIN) {
             require(
                 cookieContract.canonicalScopeKey() == KomiicSourceSession.cookieContract.canonicalScopeKey() &&
-                    cookieContract.ownerVersionCode == KomiicSourceSession.cookieContract.ownerVersionCode &&
+                    cookieContract.ownerVersionCodes == KomiicSourceSession.cookieContract.ownerVersionCodes &&
                     encodedPath == "/auth/logout",
             )
         }

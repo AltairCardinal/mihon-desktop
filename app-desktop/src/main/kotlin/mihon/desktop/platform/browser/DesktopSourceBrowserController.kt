@@ -3,13 +3,10 @@ package mihon.desktop.platform.browser
 import com.sun.jna.Platform
 import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookieApplyStatus
-import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieProjectionResult
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.CookieSnapshot
 import eu.kanade.tachiyomi.network.DesktopCookieJar
-import eu.kanade.tachiyomi.network.SessionCookieSameSite
-import eu.kanade.tachiyomi.network.SourceSessionMerge
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
@@ -36,7 +33,6 @@ import mihon.data.sync.session.CreativeComicAccountProof
 import mihon.desktop.extension.CreativeComicBrowserStorage
 import mihon.desktop.extension.CreativeComicMaterialSettlement
 import mihon.desktop.extension.CreativeComicSessionRuntime
-import mihon.desktop.extension.ZerobywBrowserCompatibility
 import mihon.desktop.network.BrowserAccessTokenCapture
 import mihon.desktop.network.BrowserUserAgentProjectionPort
 import mihon.desktop.network.DesktopBrowserLoginTicket
@@ -46,6 +42,9 @@ import mihon.desktop.network.SourceBrowserNetworkContext
 import mihon.desktop.network.SourceBrowserOpenException
 import mihon.desktop.network.SourceBrowserOpenFailure
 import mihon.desktop.network.SourceBrowserRoute
+import mihon.desktop.network.isUnseededLegacyCookie
+import mihon.desktop.network.isWindowsSiteBrowse
+import mihon.desktop.network.windowsSiteBrowseId
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
 import mihon.domain.sync.security.SyncSecureStore
@@ -121,8 +120,6 @@ class DesktopSourceBrowserController(
         val retrying = AtomicBoolean()
 
         @Volatile var base: CookieSnapshot? = null
-
-        @Volatile var browseWithoutCookieImport = false
 
         @Volatile var webProof: CookieSnapshot? = null
 
@@ -384,8 +381,14 @@ class DesktopSourceBrowserController(
         owned = Active(
             session,
             CookieScope(
-                "source-browser-$sourceId",
-                networkContext.allowedOrigins.mapTo(linkedSetOf(url.host)) { it.host },
+                if (Platform.isWindows() && purpose == DesktopSourceBrowserPurpose.Browse &&
+                    sourceId != CreativeComicBrowserStorage.SOURCE_ID
+                ) {
+                    windowsSiteBrowseId(sourceId)
+                } else {
+                    "source-browser-$sourceId"
+                },
+                networkContext.cookieHosts + url.host,
             ),
             networkContext,
             purpose,
@@ -525,31 +528,12 @@ class DesktopSourceBrowserController(
         helper.cookieJar.get(owned.target)
         if (!sourceCurrent(owned) || owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.InvalidSource)
         val base = helper.cookieJar.snapshot(owned.cookieScope)
-        val browserSeed = if (native is WindowsSourceBrowserPlatformHost &&
-            owned.purpose == DesktopSourceBrowserPurpose.Browse &&
-            owned.sourceId == ZerobywBrowserCompatibility.SOURCE_ID &&
-            ZerobywBrowserCompatibility.matchesSource(owned.source) &&
-            SourceSessionMerge.validate(base) == null
-        ) {
-            base.withoutLegacyBrowserCookies()
-        } else {
-            base
-        }
         val seed = port.withLease { current.get() === owned && !owned.cancelled.get() && !stopped.get() }
-            .replaceScope(UUID.randomUUID().toString(), browserSeed)
+            .replaceScope(UUID.randomUUID().toString(), base)
         if (seed != CookieProjectionResult.Applied) throw failWork(DesktopSourceBrowserFailure.SnapshotIncomplete)
         if (!sourceCurrent(owned) || owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.InvalidSource)
-        owned.browseWithoutCookieImport = browserSeed.cookies.size != base.cookies.size
         owned.base = base
     }
-
-    private fun CookieSnapshot.withoutLegacyBrowserCookies(): CookieSnapshot = copy(
-        cookies = cookies.filterNot { cookie ->
-            cookie.partitionKey == null && cookie.partitionKnowledge != CookiePartitionKnowledge.PARTITIONED &&
-                (cookie.sameSite == SessionCookieSameSite.UNKNOWN ||
-                    cookie.partitionKnowledge == CookiePartitionKnowledge.UNKNOWN)
-        },
-    )
 
     private suspend fun returned(owned: Active, native: DesktopSourceBrowserCookies) {
         synchronized(owned) {
@@ -571,12 +555,6 @@ class DesktopSourceBrowserController(
     private suspend fun returnedWork(owned: Active, native: DesktopSourceBrowserCookies) {
         if (owned.cancelled.get()) throw failWork(DesktopSourceBrowserFailure.Cancelled)
         if (owned.context.isolatedBrowse) return
-        if (owned.browseWithoutCookieImport) {
-            // The native scope omits some master keys, so its absence cannot authorize a browser commit.
-            resetNative(owned, native)
-            feedbackState.value = null
-            return
-        }
         val status = helper.cookieJar.status.value
         if (status != CookieApplyStatus.Ready) {
             val materialOperation = owned.materialOperationId
@@ -600,7 +578,11 @@ class DesktopSourceBrowserController(
                 }
                 val base = owned.base
                 val web = owned.webProof
-                if (base != null && web != null) requireNotNull(owned.browserChanges).committed(base, web, result.snapshot)
+                if (base != null &&
+                    web != null
+                ) {
+                    requireNotNull(owned.browserChanges).committed(base, web, result.snapshot)
+                }
                 owned.imported.set(true)
                 return
             } finally {
@@ -608,8 +590,17 @@ class DesktopSourceBrowserController(
             }
         }
         val base = owned.base ?: throw failWork(DesktopSourceBrowserFailure.SnapshotIncomplete)
-        val captured = native.captureForReturn(base)
+        val observed = native.captureForReturn(base)
             ?: throw failWork(DesktopSourceBrowserFailure.SnapshotIncomplete)
+        // An absent key is a deletion only if this visit could have sent it to the browser.
+        // Retain the original record for the three-way merge; concurrent HTTP changes still win.
+        val captured = if (owned.cookieScope.isWindowsSiteBrowse()) {
+            val observedKeys = observed.cookies.mapTo(mutableSetOf()) { it.key } + observed.explicitDeletes
+            val unseen = base.cookies.filter { it.isUnseededLegacyCookie() && it.key !in observedKeys }
+            observed.copy(cookies = observed.cookies + unseen)
+        } else {
+            observed
+        }
         if (!sourceCurrent(owned)) throw failWork(DesktopSourceBrowserFailure.InvalidSource)
         if (owned.purpose == DesktopSourceBrowserPurpose.LoginRecovery && owned.ticket?.isActive != true) {
             throw failWork(DesktopSourceBrowserFailure.Cancelled)
@@ -787,12 +778,7 @@ class DesktopSourceBrowserController(
         }
         val current = helper.cookieJar.snapshot(owned.cookieScope)
         val port = native.projectionPort()
-        val target = if (owned.browseWithoutCookieImport && SourceSessionMerge.validate(current) == null) {
-            current.withoutLegacyBrowserCookies()
-        } else {
-            current
-        }
-        val result = port.replaceScope(UUID.randomUUID().toString(), target)
+        val result = port.replaceScope(UUID.randomUUID().toString(), current)
         if (result == CookieProjectionResult.Unrepresentable) {
             // Unknown legacy master attributes cannot be guessed. Discard this scope in native only;
             // every future open must seed from the master before navigation, so it cannot import it later.

@@ -188,7 +188,8 @@ internal object DesktopZaimanhuaSessionAuthority {
     /** Bind the SDK's still-lazy original client before its authenticated source instance is published. */
     fun bind(loaded: LoadedExtension, trust: (Source) -> SourceSessionSourceTrust) {
         val metadata = loaded.metadata ?: return
-        if (metadata.pkgName != PACKAGE || metadata.versionCode != 106002L || metadata.versionName != "1.6.2" ||
+        if (metadata.pkgName != PACKAGE ||
+            !ZaimanhuaAccessTokenContract.matchesVersion(metadata.versionCode, metadata.versionName) ||
             !metadata.strictProvider || loaded.authenticatedSignerSha256 != SIGNER ||
             loaded.registeredSourceId != SOURCE_ID
         ) {

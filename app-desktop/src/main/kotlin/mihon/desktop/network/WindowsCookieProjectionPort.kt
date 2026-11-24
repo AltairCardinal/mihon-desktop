@@ -3,7 +3,9 @@ package mihon.desktop.network
 import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieProjectionPort
 import eu.kanade.tachiyomi.network.CookieProjectionResult
+import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.CookieSnapshot
+import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.network.SourceSessionMerge
 import kotlinx.coroutines.CancellationException
@@ -18,14 +20,20 @@ class WindowsCookieProjectionPort(
         isCurrent: () -> Boolean,
     ): CookieProjectionPort = WindowsCookieProjectionPort(host, isCurrent)
     override suspend fun replaceScope(operationId: String, target: CookieSnapshot): CookieProjectionResult {
-        if (SourceSessionMerge.validate(target) != null || target.cookies.any {
+        if (SourceSessionMerge.validate(target) != null) return CookieProjectionResult.Unrepresentable
+        val records = if (target.scope.isWindowsSiteBrowse()) {
+            target.cookies.filterNot { it.isUnseededLegacyCookie() }
+        } else {
+            target.cookies
+        }
+        if (records.any {
                 it.partitionKey != null || it.partitionKnowledge != CookiePartitionKnowledge.UNPARTITIONED ||
                     it.sameSite == SessionCookieSameSite.UNKNOWN
             }
         ) {
             return CookieProjectionResult.Unrepresentable
         }
-        val cookies = target.cookies.map { cookie ->
+        val cookies = records.map { cookie ->
             val domain = checkNotNull(SourceSessionMerge.canonicalCookieDomain(cookie.canonicalDomain))
             WindowsSourceBrowserHost.Cookie(
                 cookie.name,
@@ -57,3 +65,16 @@ class WindowsCookieProjectionPort(
         }
     }
 }
+
+// The operation journal retains this scope ID when a different source reopens the same native profile.
+internal fun windowsSiteBrowseId(sourceId: Long) = "windows-site-browse:$sourceId"
+
+internal fun CookieScope.isWindowsSiteBrowse(): Boolean {
+    val sourceId = id.substringAfter(':', "").toLongOrNull() ?: return false
+    return sourceId >= 0 && id == windowsSiteBrowseId(sourceId)
+}
+
+/** Old HTTP records can stay in the jar even when their browser attributes cannot be reconstructed. */
+internal fun SessionCookie.isUnseededLegacyCookie(): Boolean =
+    partitionKey == null && partitionKnowledge != CookiePartitionKnowledge.PARTITIONED &&
+        (sameSite == SessionCookieSameSite.UNKNOWN || partitionKnowledge == CookiePartitionKnowledge.UNKNOWN)

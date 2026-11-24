@@ -8,7 +8,7 @@ import eu.kanade.tachiyomi.network.SourceSessionMerge
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 
-enum class SourceSessionCookieDomain { HOST_ONLY, EXACT_SITE_DOMAIN }
+enum class SourceSessionCookieDomain { HOST_ONLY, EXACT_SITE_DOMAIN, SECURE_HOST_OR_EXACT_SITE_DOMAIN }
 
 /** Host-owned adaptation evidence. Extensions cannot grant themselves a material declaration. */
 class SourceSessionCookieContract(
@@ -20,10 +20,13 @@ class SourceSessionCookieContract(
     val origin: String,
     cookieKeys: Set<CookieKey>,
     val domain: SourceSessionCookieDomain = SourceSessionCookieDomain.HOST_ONLY,
-    val ownerVersionCode: Long? = null,
+    ownerVersionCodes: Set<Long> = emptySet(),
+    private val requireSecureHttpOnly: Boolean = false,
+    private val anonymousKey: CookieKey? = null,
 ) {
     val sourceIds = sourceIds.toSet()
     val cookieKeys = cookieKeys.toSet()
+    val ownerVersionCodes = ownerVersionCodes.toSet()
     val host: String = origin.toHttpUrlOrNull()?.host.orEmpty()
 
     init {
@@ -32,12 +35,17 @@ class SourceSessionCookieContract(
         require(signerSha256.matches(Regex("[0-9a-f]{64}")) && signerSha256 != "0".repeat(64))
         require(this.sourceIds.isNotEmpty() && this.sourceIds.size <= 256 && this.sourceIds.all { it >= 0 })
         require(SourceSessionScope.canonicalOrigin(origin) == origin)
-        require(ownerVersionCode == null || ownerVersionCode > 0L)
-        if (domain == SourceSessionCookieDomain.EXACT_SITE_DOMAIN) {
+        require(!requireSecureHttpOnly || origin.toHttpUrlOrNull()?.isHttps == true)
+        require(this.ownerVersionCodes.all { it > 0L })
+        if (domain != SourceSessionCookieDomain.HOST_ONLY) {
             val site = checkNotNull(origin.toHttpUrlOrNull())
             require(site.isHttps && site.port == 443 && site.topPrivateDomain() == host)
         }
         require(this.cookieKeys.isNotEmpty() && this.cookieKeys.size <= 16)
+        require(anonymousKey == null || (this.cookieKeys.size > 1 && anonymousKey in this.cookieKeys))
+        if (domain == SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN) {
+            require(this.cookieKeys.size == 1)
+        }
         require(
             this.cookieKeys.all {
                 it.canonicalDomain == host && it.partitionKey == null && it.name != "cf_clearance" &&
@@ -52,13 +60,23 @@ class SourceSessionCookieContract(
     fun owns(source: SourceSessionSourceIdentity, sourceOrigin: String, versionCode: Long? = null): Boolean =
         source.ownerPackage == ownerPackage && source.signerSha256 == signerSha256 &&
             source.sourceId in sourceIds && sourceOrigin == origin &&
-            (ownerVersionCode == null || ownerVersionCode == versionCode)
+            (ownerVersionCodes.isEmpty() || (versionCode != null && versionCode in ownerVersionCodes))
 
     fun project(cookies: List<SessionCookie>): List<SessionCookie> = cookies.filter { it.key in cookieKeys }
+
+    /** An anonymous companion remains in the local comparison preimage, but grants no session to publish. */
+    fun portableGroup(managed: List<SessionCookie>, nowMillis: Long): List<SessionCookie>? {
+        if (managed.any { !accepts(it, nowMillis) }) return null
+        if (managed.isEmpty() || (anonymousKey != null && managed.singleOrNull()?.key == anonymousKey)) {
+            return emptyList()
+        }
+        return managed.takeIf { it.size == cookieKeys.size && it.map { cookie -> cookie.key }.toSet() == cookieKeys }
+    }
 
     fun accepts(cookie: SessionCookie, nowMillis: Long): Boolean {
         val expiresAt = cookie.expiresAt
         return cookie.key in cookieKeys && acceptsDomain(cookie) &&
+            (!requireSecureHttpOnly || (cookie.secure && cookie.httpOnly)) &&
             SourceSessionMerge.canonicalCookieDomain(cookie.canonicalDomain) == host && expiresAt != null &&
             expiresAt > nowMillis && cookie.sameSite != SessionCookieSameSite.UNKNOWN &&
             cookie.partitionKnowledge == CookiePartitionKnowledge.UNPARTITIONED && cookie.partitionKey == null
@@ -67,19 +85,29 @@ class SourceSessionCookieContract(
     private fun acceptsDomain(cookie: SessionCookie): Boolean = when (domain) {
         SourceSessionCookieDomain.HOST_ONLY -> cookie.hostOnly
         SourceSessionCookieDomain.EXACT_SITE_DOMAIN -> !cookie.hostOnly && cookie.secure
+        SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN -> cookie.secure
     }
+
+    /** Distinct native Cookie slots must never replace one another through a single-key patch. */
+    fun hasDomainShapeConflict(before: List<SessionCookie>, after: List<SessionCookie>): Boolean =
+        domain == SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN &&
+            (before + after).map { it.hostOnly }.distinct().size > 1
 
     /** A new namespace quarantines sourceId/origin-only records and every incompatible material contract. */
     fun canonicalScopeKey(): String {
         val domainMode = when (domain) {
             SourceSessionCookieDomain.HOST_ONLY -> "host-only"
             SourceSessionCookieDomain.EXACT_SITE_DOMAIN -> "exact-site-domain"
+            SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN -> "secure-host-or-exact-site-domain"
         }
         val fields = listOf("declared-cookie-v2", ownerPackage, signerSha256, id, version.toString(), origin) +
             sourceIds.sorted().map(Long::toString) +
             cookieKeys.sortedWith(compareBy({ it.path }, { it.name })).flatMap {
                 listOf(it.canonicalDomain, it.path, it.name, domainMode, "unpartitioned", "persistent")
-            }
+            } + listOfNotNull(
+                "secure-http-only".takeIf { requireSecureHttpOnly },
+                anonymousKey?.let { "anonymous:${it.canonicalDomain}:${it.path}:${it.name}" },
+            )
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(fields.joinToString("") { "${it.length}:$it" }.encodeToByteArray())
             .joinToString("") { "%02x".format(it) }
@@ -112,8 +140,55 @@ class SourceSessionCookieContracts(contracts: List<SourceSessionCookieContract> 
     }
 
     companion object {
-        fun production() = SourceSessionCookieContracts(listOf(KomiicSourceSession.cookieContract))
+        fun production() = SourceSessionCookieContracts(
+            listOf(
+                KomiicSourceSession.cookieContract,
+                NHentaiNetSourceSession.cookieContract,
+                ZerobywSourceSession.cookieContract,
+            ),
+        )
     }
+}
+
+/** The site's remember-me login uses this host-only pair. A session-only login stays on the device. */
+object ZerobywSourceSession {
+    private const val HOST = "www.zerobyw33.com"
+    const val URL_PREFERENCE = "overrideBaseUrl"
+
+    fun secureDefault(current: String): String? = if (current.trimEnd('/') == "http://$HOST") "https://$HOST" else null
+
+    val cookieContract = SourceSessionCookieContract(
+        id = "zerobyw-remember-login",
+        version = 1,
+        ownerPackage = "eu.kanade.tachiyomi.extension.zh.zerobyw",
+        signerSha256 = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2",
+        sourceIds = setOf(8_743_284_448_117_690_086L),
+        origin = "https://$HOST:443",
+        cookieKeys = setOf(CookieKey("W6vj_2132_auth", HOST, "/"), CookieKey("W6vj_2132_saltkey", HOST, "/")),
+        ownerVersionCodes = setOf(106002L),
+        requireSecureHttpOnly = true,
+        anonymousKey = CookieKey("W6vj_2132_saltkey", HOST, "/"),
+    )
+}
+
+/** The pinned source reads this one browser Cookie from its root. Refresh and API keys stay local. */
+object NHentaiNetSourceSession {
+    val cookieContract = SourceSessionCookieContract(
+        id = "nhentai-net-access",
+        version = 1,
+        ownerPackage = "eu.kanade.tachiyomi.extension.all.nhentai",
+        signerSha256 = "a5e2027162d4b7294d54fd069af923eee4078cc097765d3a0d84a747d3a8356e",
+        sourceIds = setOf(
+            7_309_872_737_163_460_316L,
+            3_122_156_392_225_024_195L,
+            4_726_175_775_739_752_699L,
+            2_203_215_402_871_965_477L,
+        ),
+        origin = "https://nhentai.net:443",
+        cookieKeys = setOf(CookieKey("access_token", "nhentai.net", "/")),
+        domain = SourceSessionCookieDomain.SECURE_HOST_OR_EXACT_SITE_DOMAIN,
+        ownerVersionCodes = setOf(104062L, 106001L),
+    )
 }
 
 object KomiicSourceSession {
@@ -126,6 +201,6 @@ object KomiicSourceSession {
         origin = "https://komiic.com:443",
         cookieKeys = setOf(CookieKey("komiic-access-token", "komiic.com", "/")),
         domain = SourceSessionCookieDomain.EXACT_SITE_DOMAIN,
-        ownerVersionCode = 106011L,
+        ownerVersionCodes = setOf(106011L),
     )
 }

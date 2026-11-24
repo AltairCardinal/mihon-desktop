@@ -272,10 +272,14 @@ class ExtensionsScreenModel(
         mutableState.update { it.copy(searchQuery = query) }
     }
 
-    fun updateAllCandidates() = latestCatalog?.let(port::canonicalCandidates)?.values.orEmpty().filter { candidate ->
-        state.value.projection?.installed.orEmpty().any {
-            it.presentation.hasUpdate && it.operationPackageName == candidate.pkgName
-        }
+    fun updateAllCandidates() = synchronized(lock) {
+        val catalog = latestCatalog ?: return@synchronized emptyList()
+        val installed = port.runtimeSnapshot.value.installed
+        val offered = state.value.projection?.installed.orEmpty().filter { it.presentation.hasUpdate }
+            .associateBy { it.operationPackageName }
+        catalog.available.asSequence().map { it.pkgName }.distinct()
+            .mapNotNull { pkg -> offered[pkg]?.let { port.updateCandidate(catalog, it, installed) } }
+            .toList()
     }
 
     fun install(item: DesktopExtensionItem): Job = synchronized(lock) {
@@ -316,9 +320,9 @@ class ExtensionsScreenModel(
         return install(candidate.item())
     }
 
-    fun update(item: DesktopExtensionItem): Job? {
+    fun update(item: DesktopExtensionItem): Job? = synchronized(lock) {
         checkOpen()
-        return latestCatalog?.let(port::canonicalCandidates)?.get(item.operationPackageName)?.let { install(it.item()) }
+        latestCatalog?.let { port.updateCandidate(it, item) }?.let { install(it.item()) }
     }
 
     fun retry(item: DesktopExtensionItem): Job? = if (
@@ -329,7 +333,7 @@ class ExtensionsScreenModel(
         install(item)
     }
 
-    fun updateAll(): List<Job> = updateAllCandidates().map { install(it.item()) }
+    fun updateAll(): List<Job> = synchronized(lock) { updateAllCandidates().map { install(it.item()) } }
 
     fun cancel(packageName: String): Job {
         checkOpen()
