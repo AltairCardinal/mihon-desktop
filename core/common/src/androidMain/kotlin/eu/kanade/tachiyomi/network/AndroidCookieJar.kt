@@ -10,7 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -197,10 +197,15 @@ class AndroidCookieJar : CookieJar {
         return withContext(NonCancellable) {
             withContext(Dispatchers.IO) {
                 caller.ensureActive()
-                val op = AndroidCookieSessions.access {
+                val (op, matching) = AndroidCookieSessions.access {
                     AndroidCookieSessions.requireDefaultHost(url.host)
                     AndroidCookieSessions.markUnsafe()
-                    AndroidCookieChanges.start(url.host, AndroidCookieChangeOrigin.HostClear)
+                    val matching = readClearableUrlCookies(url)
+                    val domains = matching.orEmpty().filterNot { it.hostOnly }.mapTo(linkedSetOf()) {
+                        it.canonicalDomain
+                    }
+                    val target = AndroidCookieScopeTarget.forHost(url.host).copy(domainWide = domains)
+                    AndroidCookieChanges.start(target, AndroidCookieChangeOrigin.HostClear, host = url.host) to matching
                 }
                 val pending = PendingClear(op)
                 val verified = pending.verified
@@ -208,42 +213,24 @@ class AndroidCookieJar : CookieJar {
                     val known = AndroidCookieChanges.declarations(url.host).filter {
                         AndroidCookieChanges.present(it, this@AndroidCookieJar)
                     }
-                    val count = withContext(Dispatchers.Main.immediate) {
-                        if (!AndroidCookieChanges.current(op)) throw java.io.IOException("Cookie clear was superseded")
-                        removeNative(url, null, -1, pending)
+                    val count = if (matching == null) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (!AndroidCookieChanges.current(op)) throw IOException("Cookie clear was superseded")
+                            removeNative(url, null, -1, pending)
+                        }
+                    } else {
+                        withTimeoutOrNull(10_000) { clearUrlCookies(url, matching, pending) }
+                            ?: throw IOException("Native Cookie deletion timed out")
                     }
                     for (watch in known) {
                         val target = HttpUrl.Builder().scheme(
                             "https",
                         ).host(watch.key.canonicalDomain).encodedPath(watch.key.path).build()
-                        val applied = withTimeout(10_000) {
-                            withContext(Dispatchers.Main.immediate) {
-                                if (!AndroidCookieChanges.current(op)) return@withContext false
-                                suspendCancellableCoroutine { continuation ->
-                                    val native = manager
-                                    if (native == null) {
-                                        continuation.resume(false)
-                                    } else {
-                                        pending.add()
-                                        try {
-                                            native.setCookie(
-                                                target.toString(),
-                                                "${watch.key.name}=; Path=${watch.key.path}; Max-Age=0",
-                                            ) {
-                                                try {
-                                                    if (continuation.isActive) continuation.resume(it)
-                                                } finally {
-                                                    pending.done()
-                                                }
-                                            }
-                                        } catch (failure: RuntimeException) {
-                                            pending.done()
-                                            throw failure
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        val applied = expireUrlCookie(
+                            target,
+                            "${watch.key.name}=; Path=${watch.key.path}; Max-Age=0",
+                            pending,
+                        )
                         if (applied && AndroidCookieChanges.current(op) &&
                             AndroidCookieChanges.absent(watch, this@AndroidCookieJar) &&
                             AndroidCookieChanges.current(op)
@@ -261,6 +248,62 @@ class AndroidCookieJar : CookieJar {
             }
         }
     }
+
+    private fun readClearableUrlCookies(url: HttpUrl): List<SessionCookie>? {
+        val native = manager ?: return null
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return null
+        val lines = CookieManagerCompat.getCookieInfo(native, url.toString())
+        if (lines.size > CookieLimits().maxCookies) throw IOException("Cookie clear exceeded the native query budget")
+        return lines.filterNot(CookieHttpAttributes::hasPartitioned).map { line ->
+            AndroidNativeCookieInfo.parse(url, line)
+                ?: throw IOException("Cookie clear could not identify a native slot")
+        }
+    }
+
+    private suspend fun clearUrlCookies(url: HttpUrl, cookies: List<SessionCookie>, pending: PendingClear): Int {
+        if (readClearableUrlCookies(url)?.toSet() != cookies.toSet()) {
+            throw IOException("Cookie clear was superseded")
+        }
+        for (cookie in cookies) {
+            val line = buildString {
+                append("${cookie.name}=; Path=${cookie.path}; Max-Age=0")
+                if (!cookie.hostOnly) append("; Domain=${cookie.canonicalDomain}")
+                if (cookie.secure) append("; Secure")
+                if (cookie.httpOnly) append("; HttpOnly")
+            }
+            if (!expireUrlCookie(url, line, pending)) throw IOException("Native Cookie deletion failed")
+        }
+        val remaining = readClearableUrlCookies(url)?.mapTo(hashSetOf()) { it.key to it.hostOnly }
+        if (!AndroidCookieChanges.current(pending.op) || remaining == null ||
+            cookies.any { (it.key to it.hostOnly) in remaining }
+        ) {
+            throw IOException("Native Cookie deletion was not verified")
+        }
+        return cookies.size
+    }
+
+    private suspend fun expireUrlCookie(url: HttpUrl, line: String, pending: PendingClear): Boolean =
+        withTimeoutOrNull(10_000) {
+            withContext(Dispatchers.Main.immediate) {
+                val native = manager ?: return@withContext false
+                if (!AndroidCookieChanges.current(pending.op)) return@withContext false
+                suspendCancellableCoroutine { continuation ->
+                    pending.add()
+                    try {
+                        native.setCookie(url.toString(), line) {
+                            try {
+                                if (continuation.isActive) continuation.resume(it)
+                            } finally {
+                                pending.done()
+                            }
+                        }
+                    } catch (failure: RuntimeException) {
+                        pending.done()
+                        throw failure
+                    }
+                }
+            }
+        } ?: false
 
     private class PendingClear(val op: AndroidCookieMutation) {
         private val remaining = java.util.concurrent.atomic.AtomicInteger(1)

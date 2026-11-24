@@ -275,6 +275,45 @@ class AndroidCookieChangesInstrumentationTest {
         }
     }
 
+    @Test fun copyMangaWebViewClearRemovesRootDomainToken() = runBlocking {
+        ready()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val website = "https://www.copy4000.com/".toHttpUrl()
+        val chapter = website.resolve("/comic/example")!!
+        val api = "https://api.copy4000.com/".toHttpUrl()
+        val otherPath = website.resolve("/private/")!!
+        val manager = android.webkit.CookieManager.getInstance()
+        val model = eu.kanade.tachiyomi.ui.webview.WebViewScreenModel(null)
+        fun pairs(url: HttpUrl) = manager.getCookie(url.toString()).orEmpty().split("; ").toSet()
+        try {
+            set(website, "token=website-fixture; Domain=copy4000.com; Path=/; Max-Age=2592000")
+            set(chapter, "token=chapter-fixture; Path=/comic; Secure; HttpOnly; Max-Age=3600")
+            set(api, "token=sibling-fixture; Path=/; Max-Age=3600")
+            set(otherPath, "recovery=private-fixture; Domain=copy4000.com; Path=/private/; Max-Age=3600")
+            set(website, "partition=local-fixture; Path=/; Secure; SameSite=None; Partitioned; Max-Age=3600")
+            assertTrue("token=website-fixture" in pairs(chapter))
+            assertTrue("token=chapter-fixture" in pairs(chapter))
+            assertTrue("token=website-fixture" in pairs(api))
+            assertTrue("partition=local-fixture" in pairs(chapter))
+
+            model.clearCookies(context, chapter.toString()).join()
+
+            assertFalse("Website token still visible from the chapter", "token=website-fixture" in pairs(chapter))
+            assertFalse("Host-only token still visible from the chapter", "token=chapter-fixture" in pairs(chapter))
+            assertFalse("Website token still visible from sibling origin", "token=website-fixture" in pairs(api))
+            assertTrue("token=sibling-fixture" in pairs(api))
+            assertTrue("recovery=private-fixture" in pairs(otherPath))
+            assertTrue("partition=local-fixture" in pairs(chapter))
+        } finally {
+            model.onDispose()
+            set(website, "token=; Domain=copy4000.com; Path=/; Max-Age=0")
+            set(chapter, "token=; Path=/comic; Secure; HttpOnly; Max-Age=0")
+            set(api, "token=; Path=/; Max-Age=0")
+            set(otherPath, "recovery=; Domain=copy4000.com; Path=/private/; Max-Age=0")
+            set(website, "partition=; Path=/; Secure; SameSite=None; Partitioned; Max-Age=0")
+        }
+    }
+
     @Test fun disjointSiteHostOnlyWriteDoesNotCancelClearAndSameHostWriteSupersedesIt() = runBlocking {
         ready()
         val network = Injekt.get<NetworkHelper>()

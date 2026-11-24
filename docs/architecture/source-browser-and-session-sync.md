@@ -130,6 +130,8 @@ RS-03C 已完成 Activity、隐藏 Cloudflare 和共享 WebViewScreenContent／S
 
 明确删除只接受宿主已经执行的精确声明 key 操作，并等待系统 callback 与 native 读回确认。普通 URL 删除的数量不是成功删除证明；过期、401、未覆盖 path 或普通空读取也不是整组 Revoke。宿主清除可补充删除已声明认证 key 的精确 path，未声明 Cookie 保持既有清除语义。网页仍沿 Android 即时 native 保存语义；返回只通知重新采集，取消不能撤回已经提交的本地登录。
 
+Android 内置网页的“清除此站 Cookie”在系统支持 `GET_COOKIE_INFO` 时，按当前网址可见的原生 domain、path 和 host-only 形态逐槽过期，等待系统回调后复读验证。清除期间按观察到的共享父域与并发写入仲裁。分区 Cookie、邻站的 host-only Cookie 和当前网址以外的未声明路径保留原值。遇到无法解析的原生属性时提示清除失败。缺少 `GET_COOKIE_INFO` 的 WebView 沿用原普通 URL 清除能力，无法确认共享父域和路径上的精确删除。
+
 原生释放由真实 App 安装的 `AndroidCookieWebViewReleases` 使用既有 ProcessLifecycleOwner.lifecycleScope 在 Main 执行，按实际 peer identity 保留未释放资源；共享页面 owner 包括已 pop 但 destroy 失败的 child，临时 detach 的父页保持原 peer。一次周期含首次最多3次尝试，后续间隔250/500ms；耗尽仍保留引用/Busy，真实 App.onStart 仅为未释放项重新开启有界周期。页面 scope 结束不会丢弃队列，全组释放成功才结束 visit。普通 stopLoading RuntimeException 仍继续 destroy，致命 Error 传播；成功回调只交付一次。
 
 此队列仅为进程内资源所有权，不复制 Cookie 值、不新增磁盘日志。持续原生故障可能保留资源直至后续前台重试或进程结束，不能以假成功解除观察屏障。destroy 返回成功只表示该次资源释放完成，不证明原生 Cookie 写入静止，也不重置 everCreated/未知 writer 历史或恢复冷导入资格；冷接收时序与日常热应用须由 RS-03E/03F 分别验证。
