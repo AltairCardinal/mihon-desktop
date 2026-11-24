@@ -400,6 +400,7 @@ dependencies {
     implementation(libs.bundles.okhttp)
     implementation(libs.okio)
     implementation(libs.conscrypt.android) // TLS 1.3 support for Android < 10
+    implementation(androidx.webkit)
 
     // Data serialization (JSON, protobuf, xml)
     implementation(kotlinx.bundles.serialization)
@@ -465,7 +466,6 @@ dependencies {
     androidTestImplementation(platform(androidCompose.bom))
     androidTestImplementation(androidCompose.ui.test.junit4)
     androidTestImplementation(libs.okhttp.mockwebserver)
-    androidTestImplementation(androidx.webkit)
 
     // For detecting memory leaks; see https://square.github.io/leakcanary/
     // debugImplementation(libs.leakcanary.android)

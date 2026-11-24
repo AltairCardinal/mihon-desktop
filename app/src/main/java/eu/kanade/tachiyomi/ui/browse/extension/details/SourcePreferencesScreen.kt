@@ -38,8 +38,10 @@ import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.preference.SharedPreferencesDataStore
 import eu.kanade.tachiyomi.data.sync.AndroidPluginAccountSessions
 import eu.kanade.tachiyomi.data.sync.AndroidSourceLogoutResult
+import eu.kanade.tachiyomi.extension.util.AndroidCopyMangaBrowserAuthorization
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.SourcePreferenceScreenSetup
+import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.source.setupSourcePreferenceScreen
 import eu.kanade.tachiyomi.source.sourcePreferences
 import eu.kanade.tachiyomi.widget.TachiyomiTextInputEditText.Companion.setIncognito
@@ -448,5 +450,11 @@ internal object AndroidSourcePreferencesAdapter {
     fun setupPreferenceScreen(
         source: TachiyomiSource?,
         screen: SourcePreferenceScreen,
-    ): SourcePreferenceScreenSetup = setupSourcePreferenceScreen(source, screen)
+    ): SourcePreferenceScreenSetup {
+        val setup = setupSourcePreferenceScreen(source, screen)
+        if (setup == SourcePreferenceScreenSetup.Success && source is HttpSource) {
+            AndroidCopyMangaBrowserAuthorization.bindLoginPreference(source, screen)
+        }
+        return setup
+    }
 }

@@ -2539,6 +2539,9 @@
     <string name="desktop_source_browser_clear_cookies_pending">Cookie 清理尚未完成，请重试以完成原操作。</string>
     <string name="desktop_source_browser_clear_cookies_close_failed">关闭（未完成）</string>
     <string name="source_session_site_logout_action">退出当前账号并同步</string>
+    <string name="source_session_copy_manga_website_login">可从拷贝漫画的作品详情进入内置网页登录，也可在下方手工登录 API。</string>
+    <string name="source_session_copy_manga_website_account">使用拷贝漫画网页账号</string>
+    <string name="source_session_copy_manga_website_account_summary">浏览时使用内置网页会话。关闭后可继续使用本机已保存的插件账号。</string>
     <string name="source_session_site_logout_title">退出当前账号？</string>
     <string name="source_session_site_logout_body">将通过此图源执行站内退出，并同步退出此前已确认的同一账号会话。其他账号不受影响。</string>
     <string name="source_session_site_logout_queued">本机已退出，对应账号退出已排队，将在下次同步时发送。</string>

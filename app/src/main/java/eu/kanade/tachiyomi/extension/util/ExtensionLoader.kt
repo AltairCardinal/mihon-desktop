@@ -440,6 +440,14 @@ internal object ExtensionLoader {
 
         val currentSigner = getCurrentSigner(pkgInfo)
         try {
+            AndroidCopyMangaBrowserAuthorization.bindIfPinned(
+                pkgName,
+                versionCode,
+                currentSigner,
+                sessionArtifact,
+                classLoader,
+                sources,
+            )
             CreativeComicAndroidClient.bindIfPinned(
                 pkgName,
                 versionCode,

@@ -1638,4 +1638,7 @@
     <string name="desktop_library_update_banner_chapters">%1$d個作品有更新，合計%2$d個新章節</string>
     <string name="desktop_library_update_banner_failures">%1$d個作品更新失敗</string>
     <string name="pref_reader_eink">E-Ink</string>
+    <string name="source_session_copy_manga_website_login">可從拷貝漫畫的作品詳情進入內建網頁登入，也可在下方手動登入 API。</string>
+    <string name="source_session_copy_manga_website_account">使用拷貝漫畫網頁帳號</string>
+    <string name="source_session_copy_manga_website_account_summary">瀏覽時使用內建網頁工作階段。關閉後可繼續使用已儲存的擴充套件帳號。</string>
 </resources>
