@@ -1318,7 +1318,7 @@
     <string name="desktop_challenge_cookie_names">已保存的 Cookie 名称</string>
     <string name="desktop_challenge_verification_open_external">打开系统浏览器</string>
     <string name="desktop_challenge_verification_open_failed">无法打开网站，请重试。</string>
-    <string name="desktop_challenge_verification_opened_internal">验证页面已在应用内打开。返回图源后可手动重试。</string>
+    <string name="desktop_challenge_verification_opened_internal">已打开网站。验证仅在该浏览器窗口内有效。</string>
     <string name="desktop_challenge_verification_opened_external">验证页面已在系统浏览器中打开。你可以继续浏览网页，也可以返回图源后再试一次。</string>
     <string name="desktop_challenge_verification_cookie_present">已获取验证 Cookie，仅在此浏览会话中有效。</string>
     <string name="desktop_challenge_verification_return_to_source">你可以在这里完成验证并继续浏览。返回 Mihon 后，请在原图源页面手动重试。</string>

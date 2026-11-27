@@ -51,6 +51,7 @@ class CloudflareChallengeManager(
     override val challenges: SharedFlow<CloudflareChallenge> = _challenges
 
     private val recentChallenge = AtomicReference<CloudflareChallenge?>()
+    private val recentInternalPage = AtomicReference<OpenedVerificationPage?>()
     private val solverUserAgents = ConcurrentHashMap<String, SolverUserAgentBinding>()
     private val hostCommitLocks = List(COMMIT_LOCK_STRIPES) { Mutex() }
     internal val commitLockCount: Int
@@ -206,6 +207,13 @@ class CloudflareChallengeManager(
         _challenges.tryEmit(challenge)
     }
 
+    internal fun hasOpenedPageSince(url: HttpUrl, requestingExtension: String?, startedAtNanos: Long): Boolean {
+        val opened = recentInternalPage.get() ?: return false
+        return opened.openedAtNanos - startedAtNanos >= 0 &&
+            opened.requestingExtension == requestingExtension &&
+            opened.site.scheme == url.scheme && opened.site.host == url.host && opened.site.port == url.port
+    }
+
     override suspend fun recover(
         challenge: CloudflareChallenge,
         intent: ChallengeRecoveryIntent,
@@ -269,12 +277,23 @@ class CloudflareChallengeManager(
             false
         }
         if (!opened) return challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
-        challenge.completeFromActiveAction(
+        val completed = challenge.completeFromActiveAction(
             ChallengeRecoveryTerminal.BrowserOpened,
             ChallengeRecoveryState.BrowserOpened(external),
         )
+        if (completed && !external) {
+            recentInternalPage.set(
+                OpenedVerificationPage(challenge.verificationSite, challenge.requestingExtension, System.nanoTime()),
+            )
+        }
         return challenge.state.value
     }
+
+    private data class OpenedVerificationPage(
+        val site: HttpUrl,
+        val requestingExtension: String?,
+        val openedAtNanos: Long,
+    )
 
     private suspend fun recoverWithSolver(challenge: CloudflareChallenge): ChallengeRecoveryState {
         val solver = flareSolverrClient ?: flareSolverrClientProvider?.invoke()

@@ -18,12 +18,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import mihon.desktop.network.ChallengeRecoveryAction
 import mihon.desktop.network.ChallengeRecoveryIntent
 import mihon.desktop.network.ChallengeRecoveryState
@@ -45,8 +49,10 @@ import mihon.desktop.ui.settings.flareSolverrSettingsSection
 import mihon.desktop.ui.settings.flareSolverrSettingsState
 import mihon.desktop.ui.settings.updateFlareSolverrEnabled
 import mihon.desktop.ui.settings.updateFlareSolverrUrl
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -65,11 +71,105 @@ import tachiyomi.i18n.MR
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.prefs.Preferences
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DesktopChallengeLoginWiringTest {
+    @Test
+    fun `verification prompt is published from headers without waiting for the body`() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(
+                MockResponse.Builder().code(403)
+                    .addHeader("Server", "cloudflare")
+                    .addHeader("Cf-Mitigated", "challenge")
+                    .body("""<h1 id="challenge-error-title">Verify</h1>""")
+                    .bodyDelay(4, TimeUnit.SECONDS)
+                    .build(),
+            )
+            val manager = CloudflareChallengeManager()
+            val client = OkHttpClient.Builder().addInterceptor(CloudflareInterceptor(manager)).build()
+            val emitted = async(start = CoroutineStart.UNDISPATCHED) { manager.challenges.first() }
+            val call = client.newCall(Request.Builder().url(server.url("/catalog")).build())
+            val response = async(Dispatchers.IO) { runCatching { call.execute().close() } }
+            try {
+                val challenge = withTimeout(2_000) { emitted.await() }
+                assertEquals(
+                    ChallengeRecoveryState.Cancelled,
+                    manager.recover(challenge, ChallengeRecoveryIntent.Cancel),
+                )
+                assertInstanceOf(IOException::class.java, response.await().exceptionOrNull())
+            } finally {
+                emitted.cancel()
+                call.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `requests already loading when the verification page opens do not reopen the prompt`() = runBlocking {
+        MockWebServer().use { server ->
+            val secondaryStarted = CountDownLatch(1)
+            val releaseSecondary = CountDownLatch(1)
+            val challengeResponse = MockResponse.Builder().code(403)
+                .addHeader("Server", "cloudflare")
+                .body("""<h1 id="challenge-error-title">Verify</h1>""")
+                .build()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.target == "/secondary") {
+                        secondaryStarted.countDown()
+                        check(releaseSecondary.await(10, TimeUnit.SECONDS))
+                    }
+                    return challengeResponse
+                }
+            }
+            server.start()
+            val manager = CloudflareChallengeManager(openVerificationPage = { _, _ -> true })
+            val client = OkHttpClient.Builder().addInterceptor(CloudflareInterceptor(manager)).build()
+            val challenges = Channel<CloudflareChallenge>(2)
+            val collect = launch(start = CoroutineStart.UNDISPATCHED) {
+                manager.challenges.take(2).collect { challenges.send(it) }
+            }
+            fun load(path: String) = async(Dispatchers.IO) {
+                runCatching { client.newCall(Request.Builder().url(server.url(path)).build()).execute().close() }
+            }
+            val secondary = load("/secondary")
+            try {
+                assertTrue(secondaryStarted.await(5, TimeUnit.SECONDS))
+                val original = load("/catalog")
+                val challenge = withTimeout(5_000) { challenges.receive() }
+                val controller = DesktopChallengeLoginController(manager, Locale.ENGLISH)
+                assertTrue(controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp).dismiss)
+                assertInstanceOf(IOException::class.java, original.await().exceptionOrNull())
+
+                releaseSecondary.countDown()
+                withTimeout(5_000) {
+                    select<Unit> {
+                        challenges.onReceive {
+                            manager.recover(it, ChallengeRecoveryIntent.Cancel)
+                            throw AssertionError("A request already loading showed another verification prompt")
+                        }
+                        secondary.onAwait { assertInstanceOf(IOException::class.java, it.exceptionOrNull()) }
+                    }
+                }
+
+                val fresh = load("/fresh")
+                val freshChallenge = withTimeout(5_000) { challenges.receive() }
+                assertEquals("/fresh", freshChallenge.request.url.encodedPath)
+                manager.recover(freshChallenge, ChallengeRecoveryIntent.Cancel)
+                assertInstanceOf(IOException::class.java, fresh.await().exceptionOrNull())
+                assertEquals(3, server.requestCount)
+            } finally {
+                releaseSecondary.countDown()
+                collect.cancel()
+            }
+        }
+    }
+
     @Test
     fun `a challenged HTTP request releases without retry after the verification page opens`() = runTest {
         MockWebServer().use { server ->
