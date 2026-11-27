@@ -95,7 +95,6 @@ class DesktopChallengeLoginWiringTest {
             val challenge = emitted.await()
             val controller = DesktopChallengeLoginController(manager, Locale.ENGLISH)
             assertEquals(requested.host, controller.uiState(challenge).targetHost)
-            assertFalse(controller.uiState(challenge).canOpenExternal)
 
             val result = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp)
 
@@ -112,15 +111,14 @@ class DesktopChallengeLoginWiringTest {
     }
 
     @Test
-    fun `failed internal opening can be followed by explicitly opening the system browser`() = runTest {
+    fun `failed opening can be retried in the app`() = runTest {
         val attempts = mutableListOf<Boolean>()
         val manager = CloudflareChallengeManager(openVerificationPage = { _, external ->
             attempts += external
-            external
+            attempts.size == 2
         })
         val controller = DesktopChallengeLoginController(manager, Locale.ENGLISH)
         val challenge = manager.publish(request())
-        assertTrue(controller.uiState(challenge).canOpenExternal)
 
         val failed = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp)
         assertFalse(failed.dismiss)
@@ -131,13 +129,13 @@ class DesktopChallengeLoginWiringTest {
         )
         assertEquals(listOf(false), attempts)
 
-        val external = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenExternal)
-        assertTrue(external.dismiss)
+        val retry = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp)
+        assertTrue(retry.dismiss)
         assertEquals(
-            MR.strings.desktop_challenge_verification_opened_external.localized(Locale.ENGLISH),
-            external.feedback,
+            MR.strings.desktop_challenge_verification_opened_internal.localized(Locale.ENGLISH),
+            retry.feedback,
         )
-        assertEquals(listOf(false, true), attempts)
+        assertEquals(listOf(false, false), attempts)
     }
 
     @Test
@@ -178,13 +176,11 @@ class DesktopChallengeLoginWiringTest {
     }
 
     @Test
-    fun `challenge dialog offers site verification without cookie acquisition guidance`() {
+    fun `challenge dialog shows the approved Chinese website prompt`() {
         val controller = DesktopChallengeLoginController(CloudflareChallengeManager(), Locale.ENGLISH)
         val state = controller.uiState(CloudflareChallenge(request()))
-        val instructions = MR.strings.desktop_challenge_description.localized(Locale.ENGLISH)
-
-        assertTrue(instructions.contains("Complete the site’s verification in your browser"))
-        assertFalse(instructions.contains("cookie", ignoreCase = true))
+        assertEquals("请完成网站验证以获取cookie", MR.strings.desktop_challenge_description.localized(Locale.SIMPLIFIED_CHINESE))
+        assertEquals("打开网站", MR.strings.desktop_challenge_open_browser.localized(Locale.SIMPLIFIED_CHINESE))
         assertNull(state.feedback)
     }
 
@@ -207,6 +203,7 @@ class DesktopChallengeLoginWiringTest {
                 it.config.getOrElse(SemanticsProperties.TestTag) { "" } == "challenge-open-in-app"
             }
             scene.render()
+            assertEquals(2, nodes().count { it.config.contains(SemanticsActions.OnClick) })
             val open = primary()
             assertFalse(open.config.contains(SemanticsProperties.Disabled))
             assertTrue(checkNotNull(open.config[SemanticsActions.OnClick].action).invoke())

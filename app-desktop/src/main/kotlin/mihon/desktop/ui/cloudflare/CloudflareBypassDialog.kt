@@ -1,9 +1,8 @@
 package mihon.desktop.ui.cloudflare
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,11 +19,10 @@ data class DesktopChallengeLoginUiState(
     val targetHost: String,
     val feedback: String?,
     val opening: Boolean,
-    val canOpenExternal: Boolean,
     val timedOut: Boolean,
 )
 
-enum class DesktopChallengeHomeAction { OpenInApp, OpenExternal, Dismiss }
+enum class DesktopChallengeHomeAction { OpenInApp, Dismiss }
 
 data class DesktopChallengeHomeResult(
     val dismiss: Boolean = false,
@@ -48,7 +46,6 @@ class DesktopChallengeLoginController(
             else -> null
         },
         opening = state is ChallengeRecoveryState.Running,
-        canOpenExternal = challenge.verificationSite.isHttps,
         timedOut = state == ChallengeRecoveryState.TimedOut,
     )
 
@@ -67,10 +64,6 @@ class DesktopChallengeLoginController(
         }
         val intent = when (action) {
             DesktopChallengeHomeAction.OpenInApp -> ChallengeRecoveryIntent.OpenVerificationPage()
-            DesktopChallengeHomeAction.OpenExternal -> {
-                if (!challenge.verificationSite.isHttps) return DesktopChallengeHomeResult()
-                ChallengeRecoveryIntent.OpenVerificationPage(external = true)
-            }
             DesktopChallengeHomeAction.Dismiss -> ChallengeRecoveryIntent.Cancel
         }
         val outcome = recoveryPort.recover(challenge, intent)
@@ -78,11 +71,7 @@ class DesktopChallengeLoginController(
         return when (outcome) {
             is ChallengeRecoveryState.BrowserOpened -> DesktopChallengeHomeResult(
                 dismiss = true,
-                feedback = if (outcome.external) {
-                    MR.strings.desktop_challenge_verification_opened_external.localized(locale)
-                } else {
-                    MR.strings.desktop_challenge_verification_opened_internal.localized(locale)
-                },
+                feedback = MR.strings.desktop_challenge_verification_opened_internal.localized(locale),
             )
             ChallengeRecoveryState.Cancelled -> DesktopChallengeHomeResult(dismiss = true)
             else -> DesktopChallengeHomeResult()
@@ -108,30 +97,19 @@ fun CloudflareBypassDialog(
                 state.feedback?.let { Text(it) }
             }
         },
+        dismissButton = {
+            TextButton(onClick = { onAction(DesktopChallengeHomeAction.Dismiss) }) {
+                val label = if (state.timedOut) MR.strings.desktop_challenge_close else MR.strings.desktop_challenge_cancel
+                Text(text(label))
+            }
+        },
         confirmButton = {
-            FlowRow(horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { onAction(DesktopChallengeHomeAction.Dismiss) }) {
-                    val label = if (state.timedOut) {
-                        MR.strings.desktop_challenge_close
-                    } else {
-                        MR.strings.desktop_challenge_cancel
-                    }
-                    Text(text(label))
-                }
-                if (!state.timedOut) {
-                    if (state.canOpenExternal) {
-                        TextButton(
-                            onClick = { onAction(DesktopChallengeHomeAction.OpenExternal) },
-                            enabled = !state.opening,
-                            modifier = Modifier.testTag("challenge-open-external-browser"),
-                        ) { Text(text(MR.strings.desktop_challenge_verification_open_external)) }
-                    }
-                    TextButton(
-                        onClick = { onAction(DesktopChallengeHomeAction.OpenInApp) },
-                        enabled = !state.opening,
-                        modifier = Modifier.testTag("challenge-open-in-app"),
-                    ) { Text(text(MR.strings.desktop_challenge_open_browser)) }
-                }
+            if (!state.timedOut) {
+                Button(
+                    onClick = { onAction(DesktopChallengeHomeAction.OpenInApp) },
+                    enabled = !state.opening,
+                    modifier = Modifier.testTag("challenge-open-in-app"),
+                ) { Text(text(MR.strings.desktop_challenge_open_browser)) }
             }
         },
     )
