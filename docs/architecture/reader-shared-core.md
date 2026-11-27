@@ -148,6 +148,10 @@ Desktop跨runtime资源门禁及采样恢复、Android原SSIV／Coil初始解码
 业务决策来源；图形、文件、source、生命周期和输入差异限制在 adapter。剩余 `RV-01` 只做全量、运行时与
 正式发布产物验收，不再接受功能实现或第二套兼容链。
 
+页表只提供图片地址时，session 保留原始地址供显式重试使用。重试仍创建新的尝试并重新获取图片；
+页表提供网页地址时，重试会重新解析。Desktop 邻章预取命中本地内容时也要保留页表的直连图片地址，
+以便后续读取失败时能回到图源请求该页。
+
 固定原版行为、上游修复和 Fork 偏差以
 [`reader-authority.md`](./reader-authority.md) 为准；执行顺序和门禁以
 [`2026-08-02-reader-core-migration-and-presentation-roadmap.md`](../roadmap/2026-08-02-reader-core-migration-and-presentation-roadmap.md)

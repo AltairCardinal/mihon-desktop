@@ -963,8 +963,10 @@ class DesktopReaderSession(
         if (index < 0) return false
         when (event) {
             is ReaderPageMaterializeEvent.Ready -> {
-                pages[index] = pages[index].copy(
-                    imageUrl = event.imageUrl,
+                val descriptor = pages[index]
+                pages[index] = descriptor.copy(
+                    // Without a page URL, a file-backed hit must keep the only source image URL.
+                    imageUrl = if (descriptor.url.isBlank()) descriptor.imageUrl else event.imageUrl,
                     encodedPageRef = event.encodedPageRef,
                     initialLoadState = ReaderPageLoadState.Ready,
                     encodedPageProvenance = event.encodedPageProvenance,

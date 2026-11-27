@@ -1,5 +1,6 @@
 package mihon.domain.reader.session
 
+import mihon.domain.error.AppError
 import mihon.domain.reader.materialize.ReaderChapterMaterializeResult
 import mihon.domain.reader.materialize.ReaderPageMaterializeEvent
 import mihon.domain.reader.scheduler.ReaderRequestKind
@@ -45,6 +46,45 @@ class ReaderSessionCoreTest {
                 ReaderPageMaterializeEvent.Downloading("https://example.test/9.png"),
             ),
         )
+    }
+
+    @Test
+    fun `retry restores the listed image address when the source provides no page address`() {
+        val chapterId = ReaderChapterId(7)
+        val pageId = ReaderPageId(chapterId, 0)
+        val directImage = "https://example.test/chapter/5.webp"
+        val core = core(chapterId)
+        val generation = core.openChapter(chapterId).snapshot.generation
+        core.acceptChapterMaterialization(
+            chapterId,
+            generation,
+            ReaderChapterMaterializeResult.Loaded(
+                listOf(ReaderPageDescriptor(sourcePageIndex = 0, imageUrl = directImage)),
+            ),
+        )
+        core.settleViewport(setOf(pageId), pageId, wasRead = false)
+        val request = requireNotNull(core.pollNextPageRequest())
+        assertTrue(
+            core.acceptPageMaterialization(
+                request,
+                ReaderPageMaterializeEvent.Downloading("partial:temporary-page"),
+            ),
+        )
+        assertTrue(
+            core.acceptPageMaterialization(
+                request,
+                ReaderPageMaterializeEvent.Failed(AppError.Network()),
+            ),
+        )
+        assertTrue(core.completePageRequest(request.jobKey))
+
+        core.retryPage(pageId)
+
+        val page = core.snapshot.activeChapter.pages.single()
+        assertEquals(directImage, page.imageUrl)
+        assertEquals(ReaderPageLoadState.Queued, page.loadState)
+        assertEquals(1L, page.attemptGeneration)
+        assertTrue(requireNotNull(core.pollNextPageRequest()).forceRefresh)
     }
 
     @Test

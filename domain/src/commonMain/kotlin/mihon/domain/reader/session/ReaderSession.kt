@@ -76,6 +76,7 @@ data class ReaderPageSession(
     val partialPageCandidate: PartialReaderPageCandidate? = null,
     val partialPageOrdinal: Int? = partialPageCandidate?.readerOrdinal,
     val encodedPageProvenance: ReaderEncodedPageProvenance? = null,
+    internal val directImageUrl: String? = null,
 ) {
     init {
         require(attemptGeneration >= 0L) { "attemptGeneration must be non-negative" }
@@ -224,6 +225,7 @@ object ReaderSessionReducer {
                 partialPageCandidate = descriptor.partialPageCandidate,
                 partialPageOrdinal = descriptor.partialPageOrdinal,
                 encodedPageProvenance = descriptor.encodedPageProvenance,
+                directImageUrl = descriptor.imageUrl?.takeIf { descriptor.url.isBlank() },
             )
         }
         return ReaderSessionReduction(
@@ -303,7 +305,7 @@ object ReaderSessionReducer {
         val currentPage = snapshot.activeChapter.pages[pageIndex]
         check(currentPage.attemptGeneration < Long.MAX_VALUE) { "Reader page attempt generation is exhausted" }
         val retriedPage = currentPage.copy(
-            imageUrl = null,
+            imageUrl = currentPage.directImageUrl,
             encodedPageRef = null,
             loadState = ReaderPageLoadState.Queued,
             attemptGeneration = currentPage.attemptGeneration + 1L,
