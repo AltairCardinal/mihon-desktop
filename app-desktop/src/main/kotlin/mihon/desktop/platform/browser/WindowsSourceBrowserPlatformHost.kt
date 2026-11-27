@@ -58,6 +58,9 @@ internal class WindowsSourceBrowserPlatformHost(val native: WindowsSourceBrowser
             DesktopSourceBrowserHost.HistoryStep(it.wentBack, it.historySerial, it.navigations)
         }
 
+    override suspend fun hasVerificationCookies(origin: HttpUrl, names: Set<String>): Boolean =
+        native.hasVerificationCookies(origin, names)
+
     override suspend fun close() = native.close()
 
     companion object {

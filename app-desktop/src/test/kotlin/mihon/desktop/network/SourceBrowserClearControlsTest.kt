@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import tachiyomi.i18n.MR
 
 @OptIn(ExperimentalComposeUiApi::class)
 class SourceBrowserClearControlsTest {
@@ -141,6 +142,29 @@ class SourceBrowserClearControlsTest {
         }
     }
 
+    @Test
+    fun `verification status replaces the guide and disappears when the cookie is no longer present`() = runBlocking {
+        val fixture = Fixture()
+        val guide = MR.strings.desktop_challenge_verification_return_to_source.localized()
+        val received = MR.strings.desktop_challenge_verification_cookie_present.localized()
+        fixture.scene(coroutineContext, showVerificationGuide = true).useScene { scene ->
+            fun text() = fixture.nodes(scene).flatMap {
+                it.config.getOrElse(SemanticsProperties.Text) { emptyList() }
+            }.map { it.text }
+            fixture.render(scene)
+            assertTrue(guide in text())
+            assertFalse(received in text())
+
+            fixture.phase.value = fixture.phase.value.copy(verificationCookiesPresent = true)
+            fixture.await(scene) { received in text() }
+            assertFalse(guide in text())
+
+            fixture.phase.value = fixture.phase.value.copy(verificationCookiesPresent = false)
+            fixture.await(scene) { guide in text() }
+            assertFalse(received in text())
+        }
+    }
+
     private class Fixture {
         val phase = MutableStateFlow(DesktopSourceBrowserSession.State(DesktopSourceBrowserSession.Phase.Ready))
         val clearing = MutableStateFlow(false)
@@ -176,10 +200,17 @@ class SourceBrowserClearControlsTest {
         }
         fun scene(
             context: kotlin.coroutines.CoroutineContext,
+            showVerificationGuide: Boolean = false,
             bind: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean) -> Unit = {},
         ) = ImageComposeScene(960, 720, coroutineContext = context) {
             CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
-                SourceBrowserWindowBody(session, controller, bindShortcuts = bind, page = {})
+                SourceBrowserWindowBody(
+                    session,
+                    controller,
+                    bindShortcuts = bind,
+                    showVerificationGuide = showVerificationGuide,
+                    page = {},
+                )
             }
         }
         suspend fun render(scene: ImageComposeScene) {

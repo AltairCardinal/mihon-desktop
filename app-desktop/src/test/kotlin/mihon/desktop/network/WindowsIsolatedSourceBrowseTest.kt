@@ -40,6 +40,7 @@ import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
@@ -59,6 +60,7 @@ import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.SwingUtilities
 
 @Tag("native-window")
@@ -109,6 +111,9 @@ class WindowsIsolatedSourceBrowseTest {
     ) = runBlocking<Unit> {
         MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }.use { server ->
             val sourceRequests = LinkedBlockingQueue<RecordedRequest>()
+            val step = AtomicInteger()
+            val cookieSent = CompletableDeferred<Unit>()
+            val crossed = CompletableDeferred<Unit>()
             val documents = LinkedBlockingQueue<RecordedRequest>()
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
@@ -119,8 +124,31 @@ class WindowsIsolatedSourceBrowseTest {
                     "/" -> MockResponse.Builder().code(200)
                         .addHeader("Content-Type", "text/html")
                         .addHeader("Set-Cookie", "website=isolated; Path=/; Max-Age=3600")
-                        .body("<!doctype html><title>Verification fixture</title>")
+                        .body(
+                            """
+                            <!doctype html><title>Verification fixture</title>
+                            <script>
+                              setInterval(async () => {
+                                const reply = await fetch('/verification-step', {cache: 'no-store'});
+                                const next = await reply.text();
+                                if (next) location.href = next;
+                              }, 150);
+                            </script>
+                            """.trimIndent(),
+                        )
                         .build().also { documents.add(request) }
+                    "/verification-step" -> MockResponse.Builder().code(200).apply {
+                        if (request.headers["Cookie"]?.contains("cf_clearance=fixture") == true) {
+                            cookieSent.complete(Unit)
+                        }
+                        when (step.get()) {
+                            1 -> addHeader("Set-Cookie", "cf_clearance=fixture; Path=/; HttpOnly; Max-Age=60")
+                            2 -> body(server.url("/other-site").newBuilder().host("localhost").build().toString())
+                        }
+                    }.build()
+                    "/other-site" -> MockResponse.Builder().code(200)
+                        .addHeader("Content-Type", "text/html")
+                        .body("<!doctype html><title>Other site</title>").build().also { crossed.complete(Unit) }
                     else -> MockResponse(code = 404)
                 }
             }
@@ -182,6 +210,18 @@ class WindowsIsolatedSourceBrowseTest {
                 assertSame(native, controller.activeSession.value)
                 assertEquals(1L, native.foregroundRequest.value)
                 assertEquals(1, sourceRequests.size)
+
+                assertFalse(native.state.value.verificationCookiesPresent)
+                step.set(1)
+                withTimeout(5_000) {
+                    cookieSent.await()
+                    native.state.first { it.verificationCookiesPresent }
+                }
+                step.set(2)
+                withTimeout(5_000) {
+                    crossed.await()
+                    native.state.first { !it.verificationCookiesPresent }
+                }
 
                 controller.returnToApp()
                 withTimeout(20_000) { controller.activeSession.first { it == null } }

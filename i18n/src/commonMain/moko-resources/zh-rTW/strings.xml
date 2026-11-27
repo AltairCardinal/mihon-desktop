@@ -986,6 +986,7 @@
     <string name="desktop_challenge_verification_open_failed">無法開啟網站，請重試。</string>
     <string name="desktop_challenge_verification_opened_internal">驗證頁面已在應用程式內開啟。返回來源後可手動重試。</string>
     <string name="desktop_challenge_verification_opened_external">驗證頁面已在系統瀏覽器中開啟。你可以繼續瀏覽網頁，也可以返回來源後再試一次。</string>
+    <string name="desktop_challenge_verification_cookie_present">已取得驗證 Cookie，僅在此瀏覽工作階段中有效。</string>
     <string name="desktop_challenge_verification_return_to_source">你可以在這裡完成驗證並繼續瀏覽。返回 Mihon 後，請在原來源頁面手動重試。</string>
     <string name="desktop_challenge_description">請完成網站驗證以取得cookie</string>
     <string name="desktop_challenge_domain">域名</string>

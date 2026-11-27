@@ -61,6 +61,7 @@ class DesktopSourceBrowserSession private constructor(
     private val prepareNavigation: suspend (DesktopSourceBrowserCookies) -> Unit,
     private val navigationAllowed: () -> Boolean,
     internal val verificationPage: Boolean = false,
+    verificationCookieNames: Set<String> = emptySet(),
 ) {
     enum class Phase { Opening, Ready, Returning, Failed, CleanupPending, Closed }
     enum class Failure { Open, Return, Cleanup }
@@ -71,6 +72,7 @@ class DesktopSourceBrowserSession private constructor(
         val focusExitDirection: Int = 0,
         val openReason: SourceBrowserOpenFailure? = null,
         val historyNavigating: Boolean = false,
+        val verificationCookiesPresent: Boolean = false,
     )
 
     val displayHost: String = target.host
@@ -80,8 +82,11 @@ class DesktopSourceBrowserSession private constructor(
     private val foregroundRequests = MutableStateFlow(0L)
     val foregroundRequest = foregroundRequests.asStateFlow()
 
-    internal fun requestForeground(): Boolean {
+    private val observedVerificationCookieNames = MutableStateFlow(verificationCookieNames)
+
+    internal fun requestForeground(cookieNames: Set<String>): Boolean {
         if (state.value.phase != Phase.Ready) return false
+        observedVerificationCookieNames.value = cookieNames
         foregroundRequests.update { it + 1 }
         return true
     }
@@ -167,6 +172,7 @@ class DesktopSourceBrowserSession private constructor(
                     mutableState.value = State(Phase.Ready)
                     browserEdt { requestCanvasFocus(canvas, DesktopSourceBrowserHost.FocusReason.PROGRAMMATIC) }
                     monitor = scope.launch {
+                        if (isolatedBrowse) launch { observeVerificationCookies(current) }
                         try {
                             while (true) {
                                 val native = current.state()
@@ -229,6 +235,33 @@ class DesktopSourceBrowserSession private constructor(
                     mutableState.value = State(Phase.Failed, Failure.Open)
                 }
             }
+        }
+    }
+
+    private suspend fun observeVerificationCookies(current: DesktopSourceBrowserHost) {
+        val site = target.newBuilder()
+            .username("").password("").encodedPath("/").query(null).fragment(null).build()
+        while (state.value.phase == Phase.Ready && !returnGate.get()) {
+            val names = observedVerificationCookieNames.value
+            val present = if (names.isEmpty()) {
+                false
+            } else {
+                try {
+                    current.hasVerificationCookies(site, names)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            mutableState.update {
+                if (it.phase == Phase.Ready && !returnGate.get()) {
+                    it.copy(verificationCookiesPresent = present && names == observedVerificationCookieNames.value)
+                } else {
+                    it
+                }
+            }
+            delay(750)
         }
     }
 
@@ -559,6 +592,7 @@ class DesktopSourceBrowserSession private constructor(
             navigationAllowed: () -> Boolean,
             onReturn: suspend (DesktopSourceBrowserCookies) -> Unit,
             verificationPage: Boolean = false,
+            verificationCookieNames: Set<String> = emptySet(),
         ) = DesktopSourceBrowserSession(
             hostFactory,
             target,
@@ -567,6 +601,7 @@ class DesktopSourceBrowserSession private constructor(
             prepareNavigation,
             navigationAllowed,
             verificationPage,
+            verificationCookieNames,
         )
 
         internal fun createWindowsFixture(

@@ -1168,6 +1168,7 @@
     <string name="desktop_challenge_verification_open_failed">Could not open the website. Please try again.</string>
     <string name="desktop_challenge_verification_opened_internal">Verification page opened in the app. You can return to the source and try again.</string>
     <string name="desktop_challenge_verification_opened_external">Verification page opened in your system browser. Continue on the website, or return to the source and try again.</string>
+    <string name="desktop_challenge_verification_cookie_present">Verification cookie received. Available only in this browser session.</string>
     <string name="desktop_challenge_verification_return_to_source">Finish verification and continue browsing here. When you return to Mihon, retry the original action on the source page.</string>
     <string name="desktop_challenge_description">Complete the website verification to obtain the cookie</string>
     <string name="desktop_challenge_domain">Domain</string>

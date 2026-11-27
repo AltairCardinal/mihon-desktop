@@ -351,6 +351,7 @@ class DesktopSourceBrowserController(
         networkContext: SourceBrowserNetworkContext,
         purpose: DesktopSourceBrowserPurpose = DesktopSourceBrowserPurpose.Browse,
         ticket: DesktopBrowserLoginTicket? = null,
+        verificationCookieNames: Set<String> = emptySet(),
         isCurrentSource: () -> Boolean = { true },
     ): Result<Unit> {
         if (stopped.get() || !runCatching { isCurrentSource() && networkContext.isCurrent() }.getOrDefault(false)) {
@@ -365,7 +366,7 @@ class DesktopSourceBrowserController(
             if (displayed != null && displayed.context.isolatedBrowse && displayed.source === source &&
                 displayed.target.scheme == url.scheme && displayed.target.host == url.host &&
                 displayed.target.port == url.port && sourceCurrent(displayed) && !displayed.cancelled.get() &&
-                displayed.session.requestForeground()
+                displayed.session.requestForeground(verificationCookieNames)
             ) {
                 return Result.success(Unit)
             }
@@ -389,6 +390,7 @@ class DesktopSourceBrowserController(
             navigationAllowed = { sourceCurrent(owned) && !owned.cancelled.get() && owned.clearAttempt == null },
             onReturn = { native -> returned(owned, native) },
             verificationPage = purpose == DesktopSourceBrowserPurpose.Verification,
+            verificationCookieNames = verificationCookieNames,
         )
         owned = Active(
             session,

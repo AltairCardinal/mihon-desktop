@@ -1448,6 +1448,50 @@ extern "C" __declspec(dllexport) int sb_call(unsigned long long id, int operatio
                     checked(host->cookies->DeleteCookiesWithDomainAndPath(name.c_str(), domain.c_str(), path.c_str()));
                     reply->set_value("{}"); return;
                 }
+                if (operation == 13) {
+                    const auto separator = text.find(L'\n');
+                    if (!host->documentReady || host->networkPolicyFailed || separator == std::wstring::npos ||
+                        separator > 8192 || text.size() > 42 * 1024) {
+                        reply->set_value("false"); return;
+                    }
+                    const auto origin = requestOrigin(text.substr(0, separator));
+                    const auto source = storageSource(host);
+                    if (origin.empty() || requestOrigin(source) != origin) {
+                        reply->set_value("false"); return;
+                    }
+                    const auto names = lines(text.substr(separator + 1));
+                    if (names.empty() || names.size() > 32) { reply->set_value("false"); return; }
+
+                    const auto navigation = host->storageNavigationId;
+                    ++host->pending;
+                    const auto started = host->cookies->GetCookies(source.c_str(),
+                        Callback<ICoreWebView2GetCookiesCompletedHandler>(
+                            [host, reply, source, navigation, remaining = names](
+                                HRESULT status, ICoreWebView2CookieList* list) mutable -> HRESULT {
+                                try {
+                                    UINT count = 0;
+                                    if (!host->stopping && !host->networkPolicyFailed && host->documentReady &&
+                                        navigation == host->storageNavigationId && storageSource(host) == source &&
+                                        SUCCEEDED(status) && list && SUCCEEDED(list->get_Count(&count)) && count <= 4096) {
+                                        for (UINT i = 0; i < count && !remaining.empty(); ++i) {
+                                            ComPtr<ICoreWebView2Cookie> cookie;
+                                            checked(list->GetValueAtIndex(i, &cookie));
+                                            LPWSTR name = nullptr;
+                                            const auto nameStatus = cookie->get_Name(&name);
+                                            if (SUCCEEDED(nameStatus) && name) {
+                                                const auto found = std::find(remaining.begin(), remaining.end(), name);
+                                                if (found != remaining.end()) remaining.erase(found);
+                                            }
+                                            CoTaskMemFree(name);
+                                        }
+                                    }
+                                    reply->set_value(remaining.empty() ? "true" : "false");
+                                } catch (...) { reply->set_value("false"); }
+                                host->finishPending(); return S_OK;
+                            }).Get());
+                    if (FAILED(started)) { host->finishPending(); reply->set_value("false"); }
+                    return;
+                }
                 if (operation == 2) {
                     ++host->pending;
                     HRESULT hr = host->cookies->GetCookies(nullptr, Callback<ICoreWebView2GetCookiesCompletedHandler>(

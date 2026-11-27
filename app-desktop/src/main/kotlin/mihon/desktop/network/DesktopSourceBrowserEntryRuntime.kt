@@ -65,6 +65,7 @@ class DesktopSourceBrowserEntryRuntime(
                 target,
                 network.context,
                 DesktopSourceBrowserPurpose.Verification,
+                verificationCookieNames = challenge.request.requiredCookieNames,
                 isCurrentSource = { sourceManager.get(source.id) === source },
             )
         }

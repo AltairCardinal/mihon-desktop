@@ -52,5 +52,7 @@ internal interface DesktopSourceBrowserHost : DesktopSourceBrowserCookies {
 
     suspend fun goBackStep(isCurrent: () -> Boolean): HistoryStep
 
+    suspend fun hasVerificationCookies(origin: HttpUrl, names: Set<String>): Boolean = false
+
     suspend fun close()
 }

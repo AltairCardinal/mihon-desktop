@@ -438,6 +438,18 @@ class WindowsSourceBrowserHost private constructor(
         }
     }
 
+    /** Reports presence only. Cookie values never leave WebView2 for this check. */
+    internal suspend fun hasVerificationCookies(origin: HttpUrl, names: Set<String>): Boolean =
+        withContext(Dispatchers.IO) {
+            if (names.isEmpty() || names.size > 32 || names.any { name ->
+                    name.isBlank() || name.length > 1024 || name.any { it <= ' ' || it > '~' }
+                }
+            ) {
+                return@withContext false
+            }
+            call(13, names.joinToString("\n", prefix = "$origin\n"), outputCapacity = 16) == "true"
+        }
+
     /** Enumerates this isolated profile, including HttpOnly and cookies outside the current URL's path. */
     suspend fun cookies(): List<Cookie> = withContext(Dispatchers.IO) { readCookies() }
 

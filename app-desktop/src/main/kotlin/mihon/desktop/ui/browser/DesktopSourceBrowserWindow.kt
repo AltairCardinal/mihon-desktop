@@ -211,7 +211,14 @@ internal fun SourceBrowserWindowBody(
                     }
                 }
                 if (showVerificationGuide) {
-                    Text(MR.strings.desktop_challenge_verification_return_to_source.localized(), Modifier.padding(8.dp))
+                    val cookiePresent =
+                        state.phase == DesktopSourceBrowserSession.Phase.Ready && state.verificationCookiesPresent
+                    val message = if (cookiePresent) {
+                        MR.strings.desktop_challenge_verification_cookie_present
+                    } else {
+                        MR.strings.desktop_challenge_verification_return_to_source
+                    }
+                    Text(message.localized(), Modifier.padding(8.dp))
                 } else if (session.isolatedBrowse) {
                     Text(MR.strings.desktop_source_browser_isolated.localized(), Modifier.padding(8.dp))
                 }
