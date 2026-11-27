@@ -1,6 +1,8 @@
 package mihon.desktop.network
 
 import android.webkit.CookieManager
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.window.launchApplication
 import eu.kanade.tachiyomi.network.CookieApplyResult
 import eu.kanade.tachiyomi.network.CookiePartitionKnowledge
 import eu.kanade.tachiyomi.network.CookieProjectionResult
@@ -9,7 +11,15 @@ import eu.kanade.tachiyomi.network.SessionCookie
 import eu.kanade.tachiyomi.network.SessionCookieSameSite
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mihon.desktop.DesktopUiDependencies
+import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.di.inMemoryDesktopPreferenceStore
 import mihon.desktop.di.initDesktopDIForTest
 import mihon.desktop.extension.DesktopExtensionManager
@@ -17,9 +27,13 @@ import mihon.desktop.extension.InstalledExtension
 import mihon.desktop.extension.Sb07RealExtensionFixture
 import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.DesktopPlatformPaths
+import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.GlobalNetworkMode
+import mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost
+import mihon.desktop.ui.cloudflare.DesktopChallengeHomeAction
+import mihon.desktop.ui.cloudflare.DesktopChallengeLoginController
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -34,6 +48,7 @@ import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
+import tachiyomi.domain.source.service.SourceLoginRequest
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -54,6 +69,76 @@ class InstalledSourceBrowserProbe {
     @EnabledIfEnvironmentVariable(named = "MIHON_INSTALLED_SOURCE_BROWSER_DETAIL_PROBE", matches = "1")
     fun `installed detail targets consume and clear a synthetic browser cookie`(@TempDir root: File) = runBlocking {
         probe(root, details = true)
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MIHON_JM_LIVE_VERIFICATION", matches = "1")
+    fun `signed JM extension opens its live verification host and returns without importing the browser session`(
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        Sb07RealExtensionFixture.isolatePreferences()
+        val pkg = "eu.kanade.tachiyomi.extension.zh.jinmantiantang"
+        val originals = File(checkNotNull(System.getenv("MIHON_INSTALLED_SOURCE_BROWSER_JARS")))
+        val destination = root.resolve("extensions").apply { mkdir() }
+        for (suffix in listOf(".jar", ".meta.json")) {
+            originals.resolve(pkg + suffix).copyTo(destination.resolve(pkg + suffix))
+        }
+        val previous = Injekt
+        val preferences = inMemoryDesktopPreferenceStore()
+        DesktopAppPreferences(preferences).globalNetworkMode.set(GlobalNetworkMode.SYSTEM)
+        val profile = initDesktopDIForTest(root, preferences)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val installed = Injekt.get<DesktopExtensionManager>().installedExtensions.value.single { it.pkgName == pkg }
+            assertEquals("1.6.64", installed.versionName)
+            assertEquals("c0a1879c7fb13e0c3b1e1fac41c6f1fab23d266d93cb18ea586fc0dba316f67e", installed.artifactSha256)
+            val source = Injekt.get<SourceManager>().get(6286738698187452081L) as HttpSource
+            val site = source.baseUrl.toHttpUrl()
+            assertEquals("18comic.vip", site.host)
+            val controller = Injekt.get<DesktopSourceBrowserController>()
+            val helper = Injekt.get<DesktopNetworkHelper>()
+            val cookieScope = CookieScope("jm-verification", setOf(site.host))
+            val before = helper.cookieJar.snapshot(cookieScope)
+            val dependencies = DesktopUiDependencies.fromInjekt()
+            val app = scope.launchApplication {
+                CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
+                    DesktopSourceBrowserRuntimeHost(
+                        controller,
+                        Injekt.get(),
+                        Injekt.get(),
+                        Injekt.get(),
+                        visible = false,
+                    )
+                }
+            }
+            try {
+                val manager = Injekt.get<CloudflareChallengeManager>()
+                val challenge = manager.publish(SourceLoginRequest(site, emptySet(), 60_000), requestingExtension = pkg)
+                val result = DesktopChallengeLoginController(manager).execute(
+                    { challenge },
+                    challenge,
+                    DesktopChallengeHomeAction.OpenInApp,
+                )
+                assertTrue(result.dismiss, "Browser did not open: ${challenge.state.value}")
+                val session = checkNotNull(controller.activeSession.value)
+                assertTrue(session.verificationPage && session.isolatedBrowse)
+                assertEquals(site.host, session.displayHost)
+                controller.returnToApp()
+                withTimeout(20_000) { controller.activeSession.first { it == null } }
+                val after = helper.cookieJar.snapshot(cookieScope)
+                assertEquals(before.cookies, after.cookies)
+                assertEquals(before.revision, after.revision)
+                assertEquals(before.epoch, after.epoch)
+            } finally {
+                controller.closeAndJoin()
+                app.cancel()
+                withTimeout(10_000) { app.join() }
+            }
+        } finally {
+            scope.cancel()
+            profile.closeAndJoin()
+            Injekt = previous
+        }
     }
 
     private suspend fun probe(root: File, details: Boolean) {

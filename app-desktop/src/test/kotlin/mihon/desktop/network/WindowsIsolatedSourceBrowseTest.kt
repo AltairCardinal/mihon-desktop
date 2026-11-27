@@ -9,10 +9,12 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -28,14 +30,19 @@ import mihon.desktop.security.DesktopAppLock
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.GlobalNetworkMode
 import mihon.desktop.ui.browser.DesktopSourceBrowserRuntimeHost
+import mihon.desktop.ui.cloudflare.DesktopChallengeHomeAction
+import mihon.desktop.ui.cloudflare.DesktopChallengeLoginController
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.Headers
 import okhttp3.HttpUrl
+import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -45,11 +52,14 @@ import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.parallel.Isolated
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.awt.Frame
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import javax.swing.SwingUtilities
 
 @Tag("native-window")
 @EnabledOnOs(OS.WINDOWS)
@@ -92,6 +102,95 @@ class WindowsIsolatedSourceBrowseTest {
                 }
             }
         }
+
+    @Test
+    fun `challenge opens the installed extension mirror in an isolated window and can bring it forward`(
+        @TempDir root: File,
+    ) = runBlocking<Unit> {
+        MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }.use { server ->
+            val sourceRequests = LinkedBlockingQueue<RecordedRequest>()
+            val documents = LinkedBlockingQueue<RecordedRequest>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                    "/catalog" -> MockResponse.Builder().code(403)
+                        .addHeader("Server", "cloudflare")
+                        .body("""<h1 id="challenge-error-title">Verify</h1>""")
+                        .build().also { sourceRequests.add(request) }
+                    "/" -> MockResponse.Builder().code(200)
+                        .addHeader("Content-Type", "text/html")
+                        .addHeader("Set-Cookie", "website=isolated; Path=/; Max-Age=3600")
+                        .body("<!doctype html><title>Verification fixture</title>")
+                        .build().also { documents.add(request) }
+                    else -> MockResponse(code = 404)
+                }
+            }
+            val site = server.url("/")
+            // The alternate host belongs to one registered extension; it is not its configured home.
+            val alternate = site.newBuilder().host("localhost").build()
+            withMountedSource(root, alternate, visible = true) { source, entry, controller ->
+                val helper = Injekt.get<DesktopNetworkHelper>()
+                val packageName = "fixture.mirror"
+                helper.bindSourceOwner { id -> packageName.takeIf { id == source.id } }
+                val client = helper.clientForSource(source.id).newBuilder()
+                    .addInterceptor { it.proceed(it.request()) }.build()
+                every { source.client } returns client
+                val cookieScope = CookieScope("fixture", setOf(site.host))
+                helper.cookieJar.receiveSetCookie(site, listOf("managed=app; Path=/; Max-Age=3600; SameSite=Lax"))
+                val before = helper.cookieJar.snapshot(cookieScope)
+                val manager = Injekt.get<CloudflareChallengeManager>()
+                val emitted = async(start = CoroutineStart.UNDISPATCHED) { manager.challenges.first() }
+                val request = async(Dispatchers.IO) {
+                    runCatching {
+                        client.newCall(Request.Builder().url(server.url("/catalog?private=query")).build())
+                            .execute().close()
+                    }
+                }
+                val challenge = withTimeout(8_000) { emitted.await() }
+                assertEquals(packageName, challenge.requestingExtension)
+                val windowOpened = withTimeout(30_000) {
+                    DesktopChallengeLoginController(manager).execute(
+                        { challenge },
+                        challenge,
+                        DesktopChallengeHomeAction.OpenInApp,
+                    )
+                }
+                assertTrue(windowOpened.dismiss, "Opening failed: ${challenge.state.value}")
+                val native = checkNotNull(controller.activeSession.value)
+                assertTrue(native.isolatedBrowse)
+                assertTrue(native.verificationPage)
+                val document = checkNotNull(documents.poll(4, TimeUnit.SECONDS))
+                assertNull(document.headers["Authorization"])
+                assertNull(document.headers["Cookie"])
+                assertInstanceOf(IOException::class.java, request.await().exceptionOrNull())
+
+                lateinit var window: Frame
+                SwingUtilities.invokeAndWait {
+                    window = Frame.getFrames().single { it.isShowing && it.title.endsWith(" — ${site.host}") }
+                    window.extendedState = window.extendedState or Frame.ICONIFIED
+                }
+                suspend fun awaitIconified(expected: Boolean) = withTimeout(5_000) {
+                    while (true) {
+                        var iconified = false
+                        SwingUtilities.invokeAndWait { iconified = (window.extendedState and Frame.ICONIFIED) != 0 }
+                        if (iconified == expected) break
+                        delay(25)
+                    }
+                }
+                awaitIconified(true)
+                entry.openVerificationPage(challenge).getOrThrow()
+                awaitIconified(false)
+                assertSame(native, controller.activeSession.value)
+                assertEquals(1L, native.foregroundRequest.value)
+                assertEquals(1, sourceRequests.size)
+
+                controller.returnToApp()
+                withTimeout(20_000) { controller.activeSession.first { it == null } }
+                assertEquals(before.cookies, helper.cookieJar.snapshot(cookieScope).cookies)
+                assertEquals(before.revision, helper.cookieJar.snapshot(cookieScope).revision)
+                assertEquals(1, sourceRequests.size)
+            }
+        }
+    }
 
     @Test
     fun `parsed page is ready while an image is still loading`(@TempDir root: File) = runBlocking<Unit> {
@@ -173,6 +272,7 @@ class WindowsIsolatedSourceBrowseTest {
     private suspend fun withMountedSource(
         root: File,
         target: HttpUrl,
+        visible: Boolean = false,
         exercise: suspend (HttpSource, DesktopSourceBrowserEntryRuntime, DesktopSourceBrowserController) -> Unit,
     ) {
         val source = mockk<HttpSource>(relaxed = true) {
@@ -200,7 +300,7 @@ class WindowsIsolatedSourceBrowseTest {
                     Injekt.get<DesktopAppLock>(),
                     Injekt.get<SecurityPreferences>(),
                     Injekt.get<DesktopAppPreferences>(),
-                    visible = false,
+                    visible = visible,
                 )
             }
         }

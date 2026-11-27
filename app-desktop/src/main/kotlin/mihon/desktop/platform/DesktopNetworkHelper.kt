@@ -23,6 +23,7 @@ import mihon.desktop.network.DesktopExtensionCookiePort
 import mihon.desktop.network.DesktopNetworkMaintenancePort
 import mihon.desktop.network.DesktopNetworkRoutingPort
 import mihon.desktop.network.DesktopPluginNetworkSupport
+import mihon.desktop.network.DesktopRequestingExtension
 import mihon.desktop.network.DesktopRouteObservation
 import mihon.desktop.network.SourceBrowserClientMode
 import mihon.desktop.network.validateCloudflareCookieInput
@@ -161,6 +162,8 @@ class DesktopNetworkHelper(
     fun bindSourceOwner(owner: (Long) -> String?) {
         sourceOwner = owner
     }
+
+    internal fun ownsSource(packageName: String, sourceId: Long): Boolean = sourceOwner(sourceId) == packageName
 
     fun clientForSource(sourceId: Long): OkHttpClient {
         val packageName = sourceOwner(sourceId) ?: return client
@@ -607,7 +610,10 @@ class DesktopNetworkHelper(
                     }
                 }
             }
-            return chain.proceed(chain.request())
+            val request = chain.request().newBuilder()
+                .tag(DesktopRequestingExtension::class.java, DesktopRequestingExtension(packageName))
+                .build()
+            return chain.proceed(request)
         }
     }
 

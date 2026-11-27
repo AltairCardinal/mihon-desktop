@@ -12,6 +12,7 @@ import mihon.desktop.platform.DesktopNetworkHelper
 import mihon.desktop.platform.browser.DesktopSourceBrowserController
 import mihon.desktop.platform.browser.DesktopSourceBrowserPurpose
 import mihon.desktop.ui.browse.SourceBrowserEntryPort
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.domain.source.service.SourceLoginRequest
@@ -34,6 +35,39 @@ class DesktopSourceBrowserEntryRuntime(
             failure as? SourceBrowserOpenException ?: SourceBrowserOpenException(SourceBrowserOpenFailure.Unavailable),
         )
     }
+
+    internal suspend fun openVerificationPage(challenge: CloudflareChallenge): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val target = challenge.verificationSite
+            val unavailable = Result.failure<Unit>(SourceBrowserOpenException(SourceBrowserOpenFailure.Unavailable))
+            if (!com.sun.jna.Platform.isWindows()) return@withContext unavailable
+            val registered = sourceManager.getOnlineSources()
+            val candidates = challenge.requestingExtension?.let { requestingExtension ->
+                registered.filter { helper.ownsSource(requestingExtension, it.id) }
+            } ?: registered
+            val sameSite = candidates.filter { source ->
+                source.baseUrl.toHttpUrlOrNull()?.let {
+                    it.scheme == target.scheme && it.host == target.host && it.port == target.port
+                } == true
+            }
+            val source = sameSite.singleOrNull() ?: candidates.singleOrNull()
+                ?.takeIf { challenge.requestingExtension != null } ?: return@withContext unavailable
+            val network = helper.browserNetworkContext(
+                source.id,
+                source.client,
+                Headers.headersOf(),
+                target,
+                clientMode = SourceBrowserClientMode.IsolatedBrowse,
+            ) as? SourceBrowserContextResult.Ready ?: return@withContext unavailable
+            controller.open(
+                source.id,
+                source,
+                target,
+                network.context,
+                DesktopSourceBrowserPurpose.Verification,
+                isCurrentSource = { sourceManager.get(source.id) === source },
+            )
+        }
 
     override suspend fun open(
         context: DesktopSourceLoginContext,

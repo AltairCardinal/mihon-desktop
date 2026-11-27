@@ -58,7 +58,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-enum class DesktopSourceBrowserPurpose { Browse, LoginRecovery }
+enum class DesktopSourceBrowserPurpose { Browse, LoginRecovery, Verification }
 
 enum class DesktopSourceBrowserFailure {
     RuntimeMissing,
@@ -359,6 +359,17 @@ class DesktopSourceBrowserController(
         if (purpose == DesktopSourceBrowserPurpose.LoginRecovery && (ticket == null || networkContext.isolatedBrowse)) {
             return failure(DesktopSourceBrowserFailure.InvalidSource)
         }
+        if (purpose == DesktopSourceBrowserPurpose.Verification) {
+            check(networkContext.isolatedBrowse && ticket == null)
+            val displayed = current.get()
+            if (displayed != null && displayed.context.isolatedBrowse && displayed.source === source &&
+                displayed.target.scheme == url.scheme && displayed.target.host == url.host &&
+                displayed.target.port == url.port && sourceCurrent(displayed) && !displayed.cancelled.get() &&
+                displayed.session.requestForeground()
+            ) {
+                return Result.success(Unit)
+            }
+        }
         lateinit var owned: Active
         val hostFactory = if (Platform.isMac()) {
             MacSourceBrowserPlatformHost.factory(paths.configDir, networkContext)
@@ -377,6 +388,7 @@ class DesktopSourceBrowserController(
             prepareNavigation = { native -> prepare(owned, native) },
             navigationAllowed = { sourceCurrent(owned) && !owned.cancelled.get() && owned.clearAttempt == null },
             onReturn = { native -> returned(owned, native) },
+            verificationPage = purpose == DesktopSourceBrowserPurpose.Verification,
         )
         owned = Active(
             session,
@@ -436,6 +448,7 @@ class DesktopSourceBrowserController(
             if (state.phase == DesktopSourceBrowserSession.Phase.Ready && !owned.cancelled.get()) {
                 Result.success(Unit)
             } else {
+                if (purpose == DesktopSourceBrowserPurpose.Verification && cancelOwned(owned)) owned.cleanup?.join()
                 failure(
                     when (state.openReason) {
                         SourceBrowserOpenFailure.RuntimeMissing -> DesktopSourceBrowserFailure.RuntimeMissing

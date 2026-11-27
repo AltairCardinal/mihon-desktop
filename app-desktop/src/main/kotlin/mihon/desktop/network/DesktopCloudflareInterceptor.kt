@@ -25,6 +25,8 @@ class CloudflareInterceptor(
 
         if (!shouldIntercept(response)) return response
 
+        val verificationUrl = response.request.url
+        val requestingExtension = response.request.tag(DesktopRequestingExtension::class.java)?.packageName
         response.close()
         val challenge = challengeManager.publish(
             SourceLoginRequest(
@@ -32,9 +34,14 @@ class CloudflareInterceptor(
                 requiredCookieNames = setOf(mihon.desktop.network.CF_CLEARANCE_COOKIE_NAME),
                 timeoutMillis = TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS),
             ),
+            verificationUrl,
+            requestingExtension,
         )
-        if (challenge.awaitTerminal() != ChallengeRecoveryTerminal.Recovered) {
-            throw IOException("Cloudflare bypass failed or timed out")
+        when (challenge.awaitTerminal()) {
+            ChallengeRecoveryTerminal.Recovered -> Unit
+            ChallengeRecoveryTerminal.BrowserOpened ->
+                throw IOException("Continue Cloudflare verification in your browser")
+            else -> throw IOException("Cloudflare bypass failed or timed out")
         }
 
         return chain.proceed(requestWithCookieProvenance)
@@ -86,6 +93,8 @@ class DesktopCloudflareCredentialInterceptor(
         )
     }
 }
+
+internal class DesktopRequestingExtension(val packageName: String)
 
 private class ExplicitCookieProvenance(
     val headers: List<String>,

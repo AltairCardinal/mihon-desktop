@@ -1164,10 +1164,15 @@
     <string name="information_cloudflare_bypass_failure">Failed to bypass Cloudflare</string>
     <string name="information_cloudflare_help">Tap here for help with Cloudflare</string>
     <string name="desktop_challenge_title">Source verification</string>
-    <string name="desktop_challenge_description">Complete verification for this source, then return the clearance cookie.</string>
+    <string name="desktop_challenge_verification_open_external">Open system browser</string>
+    <string name="desktop_challenge_verification_open_failed">Could not open the verification page. Try again or choose another browser.</string>
+    <string name="desktop_challenge_verification_opened_internal">Verification page opened in the app. Continue on the website, or return to the source and try again.</string>
+    <string name="desktop_challenge_verification_opened_external">Verification page opened in your system browser. Continue on the website, or return to the source and try again.</string>
+    <string name="desktop_challenge_verification_return_to_source">Finish verification and continue browsing here. When you return to Mihon, retry the original action on the source page.</string>
+    <string name="desktop_challenge_description">Complete the site’s verification in your browser. You can keep browsing there, or return here and try your source action again.</string>
     <string name="desktop_challenge_domain">Domain</string>
     <string name="desktop_challenge_awaiting">Choose a recovery method.</string>
-    <string name="desktop_challenge_open_browser">Open browser</string>
+    <string name="desktop_challenge_open_browser">Open in app</string>
     <string name="desktop_challenge_manual_cookie">cf_clearance cookie value</string>
     <string name="desktop_challenge_manual_placeholder">Paste the cookie value</string>
     <string name="desktop_challenge_manual_submit">Import manually</string>
@@ -1179,7 +1184,7 @@
     <string name="desktop_challenge_cancel">Cancel</string>
     <string name="desktop_challenge_close">Close</string>
     <string name="desktop_challenge_retry">Retry</string>
-    <string name="desktop_challenge_browser_running">Waiting for browser verification…</string>
+    <string name="desktop_challenge_browser_running">Opening verification page…</string>
     <string name="desktop_challenge_manual_running">Importing cookies…</string>
     <string name="desktop_challenge_solver_running">Running FlareSolverr…</string>
     <string name="desktop_challenge_recovered">Verification succeeded.</string>

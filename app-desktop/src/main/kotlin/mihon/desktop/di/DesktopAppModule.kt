@@ -557,6 +557,17 @@ private fun registerDesktopNetwork(
     lateinit var authenticatedSessionCommitter: DesktopAuthenticatedSessionCommitter
     val challengeManager = mihon.desktop.network.CloudflareChallengeManager(
         browserAdapterProvider = browserBridge::adapterFor,
+        openVerificationPage = { challenge, external ->
+            if (external) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    challenge.verificationSite.isHttps &&
+                        mihon.desktop.platform.DesktopUrlOpener.open(challenge.verificationSite.toString()).isSuccess
+                }
+            } else {
+                Injekt.get<mihon.desktop.network.DesktopSourceBrowserEntryRuntime>()
+                    .openVerificationPage(challenge).isSuccess
+            }
+        },
         committerProvider = { authenticatedSessionCommitter },
         flareSolverrClientProvider = {
             appPreferences.flareSolverrRuntimeConfig()?.let { config ->

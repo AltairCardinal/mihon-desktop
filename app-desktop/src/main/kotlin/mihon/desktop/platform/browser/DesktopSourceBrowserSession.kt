@@ -60,6 +60,7 @@ class DesktopSourceBrowserSession private constructor(
     private val networkContext: SourceBrowserNetworkContext?,
     private val prepareNavigation: suspend (DesktopSourceBrowserCookies) -> Unit,
     private val navigationAllowed: () -> Boolean,
+    internal val verificationPage: Boolean = false,
 ) {
     enum class Phase { Opening, Ready, Returning, Failed, CleanupPending, Closed }
     enum class Failure { Open, Return, Cleanup }
@@ -76,6 +77,14 @@ class DesktopSourceBrowserSession private constructor(
     internal val isolatedBrowse: Boolean get() = networkContext?.isolatedBrowse == true
     private val mutableState = MutableStateFlow(State(Phase.Opening))
     val state = mutableState.asStateFlow()
+    private val foregroundRequests = MutableStateFlow(0L)
+    val foregroundRequest = foregroundRequests.asStateFlow()
+
+    internal fun requestForeground(): Boolean {
+        if (state.value.phase != Phase.Ready) return false
+        foregroundRequests.update { it + 1 }
+        return true
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
     private val returnGate = AtomicBoolean()
@@ -549,6 +558,7 @@ class DesktopSourceBrowserSession private constructor(
             prepareNavigation: suspend (DesktopSourceBrowserCookies) -> Unit,
             navigationAllowed: () -> Boolean,
             onReturn: suspend (DesktopSourceBrowserCookies) -> Unit,
+            verificationPage: Boolean = false,
         ) = DesktopSourceBrowserSession(
             hostFactory,
             target,
@@ -556,6 +566,7 @@ class DesktopSourceBrowserSession private constructor(
             networkContext,
             prepareNavigation,
             navigationAllowed,
+            verificationPage,
         )
 
         internal fun createWindowsFixture(

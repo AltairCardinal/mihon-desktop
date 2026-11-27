@@ -42,6 +42,7 @@ class CloudflareChallengeManager(
     private val browserAdapterProvider: ((CloudflareChallenge) -> BrowserLoginAdapter)? = null,
     private val committerProvider: (() -> AuthenticatedSessionCommitter)? = null,
     private val flareSolverrClientProvider: (() -> FlareSolverrClient?)? = null,
+    private val openVerificationPage: suspend (CloudflareChallenge, Boolean) -> Boolean = { _, _ -> false },
 ) : DesktopChallengeUiPort {
     private val _challenges = MutableSharedFlow<CloudflareChallenge>(
         extraBufferCapacity = 1,
@@ -190,8 +191,15 @@ class CloudflareChallengeManager(
         }
     }
 
-    internal fun publish(request: SourceLoginRequest): CloudflareChallenge =
-        CloudflareChallenge(request).also(::emit)
+    internal fun publish(
+        request: SourceLoginRequest,
+        verificationUrl: HttpUrl = request.url,
+        requestingExtension: String? = null,
+    ): CloudflareChallenge = CloudflareChallenge(
+        request,
+        verificationUrl = verificationUrl,
+        requestingExtension = requestingExtension,
+    ).also(::emit)
 
     fun emit(challenge: CloudflareChallenge) {
         recentChallenge.set(challenge)
@@ -215,7 +223,9 @@ class CloudflareChallengeManager(
             challenge.stateAfterTerminal()?.let { return@withLock it }
             val actionJob = currentCoroutineContext()[Job]
             val action = when (intent) {
-                ChallengeRecoveryIntent.OpenBrowser -> ChallengeRecoveryAction.Browser
+                ChallengeRecoveryIntent.OpenBrowser,
+                is ChallengeRecoveryIntent.OpenVerificationPage,
+                -> ChallengeRecoveryAction.Browser
                 is ChallengeRecoveryIntent.SubmitManualCookies -> ChallengeRecoveryAction.ManualCookies
                 ChallengeRecoveryIntent.UseFlareSolverr -> ChallengeRecoveryAction.FlareSolverr
                 ChallengeRecoveryIntent.Cancel,
@@ -228,6 +238,7 @@ class CloudflareChallengeManager(
                     ChallengeRecoveryIntent.Cancel,
                     ChallengeRecoveryIntent.Retry,
                     -> error("non-action intent reached action execution")
+                    is ChallengeRecoveryIntent.OpenVerificationPage -> openPage(challenge, intent.external)
                     ChallengeRecoveryIntent.OpenBrowser -> recoverWithSession(
                         challenge = challenge,
                         adapter = browserAdapterProvider?.invoke(challenge) ?: browserAdapter,
@@ -244,6 +255,25 @@ class CloudflareChallengeManager(
                 challenge.clearAction(actionJob)
             }
         }
+    }
+
+    private suspend fun openPage(challenge: CloudflareChallenge, external: Boolean): ChallengeRecoveryState {
+        val opened = try {
+            openVerificationPage(challenge, external)
+        } catch (timeout: TimeoutCancellationException) {
+            return challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
+        } catch (cancelled: CancellationException) {
+            challenge.cancelOrAwaitCommit()
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!opened) return challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
+        challenge.completeFromActiveAction(
+            ChallengeRecoveryTerminal.BrowserOpened,
+            ChallengeRecoveryState.BrowserOpened(external),
+        )
+        return challenge.state.value
     }
 
     private suspend fun recoverWithSolver(challenge: CloudflareChallenge): ChallengeRecoveryState {

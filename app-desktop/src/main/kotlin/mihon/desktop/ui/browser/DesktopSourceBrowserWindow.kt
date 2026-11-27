@@ -61,6 +61,7 @@ fun DesktopSourceBrowserWindow(
     onClosed: () -> Unit,
 ) {
     val state by session.state.collectAsState()
+    val foregroundRequest = if (session.isolatedBrowse) session.foregroundRequest.collectAsState().value else 0L
     val clearing = controller?.clearing?.collectAsState()?.value ?: false
     val failure = controller?.feedback?.collectAsState()?.value
     var clearAttempt by remember(session) { mutableStateOf(false) }
@@ -81,11 +82,19 @@ fun DesktopSourceBrowserWindow(
         onPreviewKeyEvent = { shortcuts.get()?.invoke(it) ?: false },
     ) {
         windowBinding(window)
+        LaunchedEffect(foregroundRequest) {
+            if (foregroundRequest > 0 && visible) {
+                window.extendedState = window.extendedState and java.awt.Frame.ICONIFIED.inv()
+                window.toFront()
+                window.requestFocus()
+            }
+        }
         SourceBrowserWindowBody(
             session,
             controller,
             onClearAttemptChanged = { clearAttempt = it },
             bindShortcuts = { shortcuts.set(it) },
+            showVerificationGuide = session.verificationPage || foregroundRequest > 0,
         )
     }
 }
@@ -97,6 +106,7 @@ internal fun SourceBrowserWindowBody(
     controller: DesktopSourceBrowserController?,
     onClearAttemptChanged: (Boolean) -> Unit = {},
     bindShortcuts: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean) -> Unit = {},
+    showVerificationGuide: Boolean = false,
     page: @Composable ColumnScope.(Boolean) -> Unit = { obscured ->
         SourceBrowserCanvas(session, Modifier.fillMaxWidth().weight(1f), obscured = obscured)
     },
@@ -200,7 +210,9 @@ internal fun SourceBrowserWindowBody(
                         ) { Text(MR.strings.action_cancel.localized()) }
                     }
                 }
-                if (session.isolatedBrowse) {
+                if (showVerificationGuide) {
+                    Text(MR.strings.desktop_challenge_verification_return_to_source.localized(), Modifier.padding(8.dp))
+                } else if (session.isolatedBrowse) {
                     Text(MR.strings.desktop_source_browser_isolated.localized(), Modifier.padding(8.dp))
                 }
                 if (state.phase == DesktopSourceBrowserSession.Phase.Opening || busy) {
