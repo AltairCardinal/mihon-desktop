@@ -10,6 +10,8 @@ import mihon.domain.error.AppError
 import mihon.domain.network.AppErrorException
 import okio.IOException
 
+class SourceVerificationChallengeException : IOException("Website still blocks source requests")
+
 /**
  * Converts every extension source failure to the shared application error taxonomy.
  *
@@ -46,6 +48,7 @@ fun AppError.sourceFailureIdentity(): SourceFailureIdentity? = if (this is AppEr
 private fun Throwable.knownSourceAppError(): AppError? {
     when (this) {
         is AppErrorException -> return error
+        is SourceVerificationChallengeException -> return AppError.Challenge(this)
         is CancellationException -> return AppError.Cancelled
         is HttpException -> return when (code) {
             401 -> AppError.Authentication(this)

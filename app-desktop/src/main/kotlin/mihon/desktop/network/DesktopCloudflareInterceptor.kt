@@ -4,6 +4,7 @@ import okhttp3.Interceptor
 import okhttp3.Response
 import org.jsoup.Jsoup
 import tachiyomi.domain.source.service.SourceLoginRequest
+import tachiyomi.domain.source.service.SourceVerificationChallengeException
 import tachiyomi.i18n.MR
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -13,7 +14,6 @@ class CloudflareInterceptor(
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        val startedAtNanos = System.nanoTime()
         val originalRequest = chain.request()
         val explicitCookieHeaders = originalRequest.headers("Cookie")
         val requestWithCookieProvenance = if (explicitCookieHeaders.isEmpty()) {
@@ -30,10 +30,7 @@ class CloudflareInterceptor(
         val verificationUrl = response.request.url
         val requestingExtension = response.request.tag(DesktopRequestingExtension::class.java)?.packageName
         response.close()
-        if (challengeManager.hasOpenedPageSince(verificationUrl, requestingExtension, startedAtNanos)) {
-            throw IOException(MR.strings.desktop_challenge_verification_opened_internal.localized())
-        }
-        val challenge = challengeManager.publish(
+        val challenge = challengeManager.publishUnlessVerificationOpened(
             SourceLoginRequest(
                 url = originalRequest.url,
                 requiredCookieNames = setOf(mihon.desktop.network.CF_CLEARANCE_COOKIE_NAME),
@@ -41,11 +38,14 @@ class CloudflareInterceptor(
             ),
             verificationUrl,
             requestingExtension,
-        )
+        ) ?: throw SourceVerificationChallengeException()
         when (challenge.awaitTerminal()) {
             ChallengeRecoveryTerminal.Recovered -> Unit
-            ChallengeRecoveryTerminal.BrowserOpened ->
+            ChallengeRecoveryTerminal.BrowserOpened -> {
+                val state = challenge.stateAfterTerminal() as ChallengeRecoveryState.BrowserOpened
+                if (!state.external) throw SourceVerificationChallengeException()
                 throw IOException(MR.strings.desktop_challenge_verification_opened_internal.localized())
+            }
             else -> throw IOException("Cloudflare bypass failed or timed out")
         }
 

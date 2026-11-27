@@ -1320,9 +1320,10 @@
     <string name="desktop_challenge_verification_open_failed">无法打开网站，请重试。</string>
     <string name="desktop_challenge_verification_opened_internal">已打开网站。验证仅在该浏览器窗口内有效。</string>
     <string name="desktop_challenge_verification_opened_external">验证页面已在系统浏览器中打开。你可以继续浏览网页，也可以返回图源后再试一次。</string>
-    <string name="desktop_challenge_verification_cookie_present">已获取验证 Cookie，仅在此浏览会话中有效。</string>
-    <string name="desktop_challenge_verification_return_to_source">你可以在这里完成验证并继续浏览。返回 Mihon 后，请在原图源页面手动重试。</string>
-    <string name="desktop_challenge_description">请完成网站验证以获取cookie</string>
+    <string name="desktop_challenge_verification_cookie_present">已检测到验证 Cookie。验证结果以网站页面为准。</string>
+    <string name="desktop_challenge_verification_return_to_source">请在此窗口完成网站验证，然后继续浏览。</string>
+    <string name="desktop_challenge_verification_source_blocked">网站仍在阻止图源请求。可点击图源页面顶部的网页图标访问网站。</string>
+    <string name="desktop_challenge_description">请在浏览器窗口中完成网站验证并继续浏览。验证仅在该窗口内生效。</string>
     <string name="desktop_challenge_domain">域名</string>
     <string name="desktop_challenge_invalid_cookie">Cookie 缺失或与此域名不匹配。</string>
     <string name="desktop_challenge_manual_placeholder">粘贴 Cookie 值</string>

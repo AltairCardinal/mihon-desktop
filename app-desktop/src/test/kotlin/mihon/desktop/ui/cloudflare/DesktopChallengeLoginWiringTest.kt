@@ -20,7 +20,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
@@ -38,6 +37,7 @@ import mihon.desktop.network.CloudflareInterceptor
 import mihon.desktop.network.DesktopAuthenticatedSessionCommitter
 import mihon.desktop.network.DesktopBrowserOpener
 import mihon.desktop.network.DesktopChallengeBrowserLoginBridge
+import mihon.desktop.network.DesktopRequestingExtension
 import mihon.desktop.network.FlareSolverrClient
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.ui.settings.FlareSolverrSettingsSectionContent
@@ -49,10 +49,13 @@ import mihon.desktop.ui.settings.flareSolverrSettingsSection
 import mihon.desktop.ui.settings.flareSolverrSettingsState
 import mihon.desktop.ui.settings.updateFlareSolverrEnabled
 import mihon.desktop.ui.settings.updateFlareSolverrUrl
+import mihon.desktop.ui.source.desktopSourceErrorMessage
+import mihon.domain.error.AppError
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -67,6 +70,7 @@ import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.domain.source.service.AuthenticatedCookie
 import tachiyomi.domain.source.service.AuthenticatedSession
 import tachiyomi.domain.source.service.SourceLoginRequest
+import tachiyomi.domain.source.service.toSourceAppError
 import tachiyomi.i18n.MR
 import java.io.IOException
 import java.util.Locale
@@ -110,7 +114,7 @@ class DesktopChallengeLoginWiringTest {
     }
 
     @Test
-    fun `requests already loading when the verification page opens do not reopen the prompt`() = runBlocking {
+    fun `only challenges for the opened verification site and extension stop reopening the prompt`() = runBlocking {
         MockWebServer().use { server ->
             val secondaryStarted = CountDownLatch(1)
             val releaseSecondary = CountDownLatch(1)
@@ -124,7 +128,7 @@ class DesktopChallengeLoginWiringTest {
                         secondaryStarted.countDown()
                         check(releaseSecondary.await(10, TimeUnit.SECONDS))
                     }
-                    return challengeResponse
+                    return if (request.target == "/ok") MockResponse.Builder().code(200).build() else challengeResponse
                 }
             }
             server.start()
@@ -132,15 +136,18 @@ class DesktopChallengeLoginWiringTest {
             val client = OkHttpClient.Builder().addInterceptor(CloudflareInterceptor(manager)).build()
             val challenges = Channel<CloudflareChallenge>(2)
             val collect = launch(start = CoroutineStart.UNDISPATCHED) {
-                manager.challenges.take(2).collect { challenges.send(it) }
+                manager.challenges.collect { challenges.send(it) }
             }
-            fun load(path: String) = async(Dispatchers.IO) {
-                runCatching { client.newCall(Request.Builder().url(server.url(path)).build()).execute().close() }
+            fun load(url: HttpUrl, extension: String? = "fixture.reader") = async(Dispatchers.IO) {
+                val request = Request.Builder().url(url)
+                    .tag(DesktopRequestingExtension::class.java, extension?.let(::DesktopRequestingExtension))
+                    .build()
+                runCatching { client.newCall(request).execute().use { it.code } }
             }
-            val secondary = load("/secondary")
+            val secondary = load(server.url("/secondary"))
             try {
                 assertTrue(secondaryStarted.await(5, TimeUnit.SECONDS))
-                val original = load("/catalog")
+                val original = load(server.url("/catalog"))
                 val challenge = withTimeout(5_000) { challenges.receive() }
                 val controller = DesktopChallengeLoginController(manager, Locale.ENGLISH)
                 assertTrue(controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp).dismiss)
@@ -157,12 +164,45 @@ class DesktopChallengeLoginWiringTest {
                     }
                 }
 
-                val fresh = load("/fresh")
-                val freshChallenge = withTimeout(5_000) { challenges.receive() }
-                assertEquals("/fresh", freshChallenge.request.url.encodedPath)
-                manager.recover(freshChallenge, ChallengeRecoveryIntent.Cancel)
-                assertInstanceOf(IOException::class.java, fresh.await().exceptionOrNull())
-                assertEquals(3, server.requestCount)
+                val fresh = load(server.url("/fresh"))
+                val failure = withTimeout(5_000) {
+                    select {
+                        challenges.onReceive {
+                            manager.recover(it, ChallengeRecoveryIntent.Cancel)
+                            throw AssertionError("A new request to the opened site showed another verification prompt")
+                        }
+                        fresh.onAwait { checkNotNull(it.exceptionOrNull()) }
+                    }
+                }
+                val error = assertInstanceOf(AppError.Challenge::class.java, failure.toSourceAppError())
+                assertEquals(
+                    "网站仍在阻止图源请求。可点击图源页面顶部的网页图标访问网站。",
+                    desktopSourceErrorMessage(error, Locale.SIMPLIFIED_CHINESE),
+                )
+
+                assertEquals(200, load(server.url("/ok")).await().getOrThrow())
+                val otherOwner = load(server.url("/other-owner"), extension = "fixture.other")
+                val otherOwnerChallenge = withTimeout(5_000) { challenges.receive() }
+                assertEquals("fixture.other", otherOwnerChallenge.requestingExtension)
+                manager.recover(otherOwnerChallenge, ChallengeRecoveryIntent.Cancel)
+                assertInstanceOf(IOException::class.java, otherOwner.await().exceptionOrNull())
+                val untagged = load(server.url("/untagged"), extension = null)
+                val untaggedChallenge = withTimeout(5_000) { challenges.receive() }
+                assertNull(untaggedChallenge.requestingExtension)
+                manager.recover(untaggedChallenge, ChallengeRecoveryIntent.Cancel)
+                assertInstanceOf(IOException::class.java, untagged.await().exceptionOrNull())
+                assertEquals(6, server.requestCount, "Each request must be sent exactly once")
+
+                MockWebServer().use { otherServer ->
+                    otherServer.start()
+                    otherServer.enqueue(challengeResponse)
+                    val otherOrigin = load(otherServer.url("/other-origin"))
+                    val otherOriginChallenge = withTimeout(5_000) { challenges.receive() }
+                    assertEquals(otherServer.url("/"), otherOriginChallenge.verificationSite)
+                    manager.recover(otherOriginChallenge, ChallengeRecoveryIntent.Cancel)
+                    assertInstanceOf(IOException::class.java, otherOrigin.await().exceptionOrNull())
+                    assertEquals(1, otherServer.requestCount)
+                }
             } finally {
                 releaseSecondary.countDown()
                 collect.cancel()
@@ -205,7 +245,9 @@ class DesktopChallengeLoginWiringTest {
             )
             assertEquals(server.url("/").toString(), opened.await())
             assertEquals(ChallengeRecoveryTerminal.BrowserOpened, challenge.terminal)
-            assertInstanceOf(IOException::class.java, response.await().exceptionOrNull())
+            val failure = checkNotNull(response.await().exceptionOrNull())
+            assertInstanceOf(IOException::class.java, failure)
+            assertInstanceOf(AppError.Challenge::class.java, failure.toSourceAppError())
             assertEquals(1, server.requestCount, "Opening a page must not replay the source request")
         }
     }
@@ -279,7 +321,10 @@ class DesktopChallengeLoginWiringTest {
     fun `challenge dialog shows the approved Chinese website prompt`() {
         val controller = DesktopChallengeLoginController(CloudflareChallengeManager(), Locale.ENGLISH)
         val state = controller.uiState(CloudflareChallenge(request()))
-        assertEquals("请完成网站验证以获取cookie", MR.strings.desktop_challenge_description.localized(Locale.SIMPLIFIED_CHINESE))
+        assertEquals(
+            "请在浏览器窗口中完成网站验证并继续浏览。验证仅在该窗口内生效。",
+            MR.strings.desktop_challenge_description.localized(Locale.SIMPLIFIED_CHINESE),
+        )
         assertEquals("打开网站", MR.strings.desktop_challenge_open_browser.localized(Locale.SIMPLIFIED_CHINESE))
         assertNull(state.feedback)
     }

@@ -17,6 +17,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import mihon.desktop.DesktopUiDependencies
@@ -54,6 +55,7 @@ import org.junit.jupiter.api.parallel.Isolated
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.awt.Frame
+import java.awt.event.WindowEvent
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -115,6 +117,15 @@ class WindowsIsolatedSourceBrowseTest {
             val cookieSent = CompletableDeferred<Unit>()
             val crossed = CompletableDeferred<Unit>()
             val documents = LinkedBlockingQueue<RecordedRequest>()
+            val pollVerificationStep = """
+                <script>
+                  setInterval(async () => {
+                    const reply = await fetch('/verification-step', {cache: 'no-store'});
+                    const next = await reply.text();
+                    if (next) location.href = next;
+                  }, 150);
+                </script>
+            """.trimIndent()
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                     "/catalog" -> MockResponse.Builder().code(403)
@@ -124,18 +135,7 @@ class WindowsIsolatedSourceBrowseTest {
                     "/" -> MockResponse.Builder().code(200)
                         .addHeader("Content-Type", "text/html")
                         .addHeader("Set-Cookie", "website=isolated; Path=/; Max-Age=3600")
-                        .body(
-                            """
-                            <!doctype html><title>Verification fixture</title>
-                            <script>
-                              setInterval(async () => {
-                                const reply = await fetch('/verification-step', {cache: 'no-store'});
-                                const next = await reply.text();
-                                if (next) location.href = next;
-                              }, 150);
-                            </script>
-                            """.trimIndent(),
-                        )
+                        .body("<!doctype html><title>Verification fixture</title>$pollVerificationStep")
                         .build().also { documents.add(request) }
                     "/verification-step" -> MockResponse.Builder().code(200).apply {
                         if (request.headers["Cookie"]?.contains("cf_clearance=fixture") == true) {
@@ -143,12 +143,16 @@ class WindowsIsolatedSourceBrowseTest {
                         }
                         when (step.get()) {
                             1 -> addHeader("Set-Cookie", "cf_clearance=fixture; Path=/; HttpOnly; Max-Age=60")
-                            2 -> body(server.url("/other-site").newBuilder().host("localhost").build().toString())
+                            2 -> if (request.url.host == "127.0.0.1") {
+                                body(server.url("/other-site").newBuilder().host("localhost").build().toString())
+                            }
+                            3 -> if (request.url.host == "localhost") body(server.url("/").toString())
                         }
                     }.build()
                     "/other-site" -> MockResponse.Builder().code(200)
                         .addHeader("Content-Type", "text/html")
-                        .body("<!doctype html><title>Other site</title>").build().also { crossed.complete(Unit) }
+                        .body("<!doctype html><title>Other site</title>$pollVerificationStep")
+                        .build().also { crossed.complete(Unit) }
                     else -> MockResponse(code = 404)
                 }
             }
@@ -223,11 +227,41 @@ class WindowsIsolatedSourceBrowseTest {
                     native.state.first { !it.verificationCookiesPresent }
                 }
 
-                controller.returnToApp()
+                step.set(3)
+                withTimeout(8_000) { native.state.first { it.verificationCookiesPresent } }
+                SwingUtilities.invokeAndWait {
+                    window.dispatchEvent(WindowEvent(window, WindowEvent.WINDOW_CLOSING))
+                }
                 withTimeout(20_000) { controller.activeSession.first { it == null } }
                 assertEquals(before.cookies, helper.cookieJar.snapshot(cookieScope).cookies)
                 assertEquals(before.revision, helper.cookieJar.snapshot(cookieScope).revision)
                 assertEquals(1, sourceRequests.size)
+
+                val repeatedPrompt = async(start = CoroutineStart.UNDISPATCHED) { manager.challenges.first() }
+                val repeat = async(Dispatchers.IO) {
+                    runCatching {
+                        client.newCall(Request.Builder().url(server.url("/catalog?afterClose=1")).build())
+                            .execute().close()
+                    }
+                }
+                try {
+                    withTimeout(8_000) {
+                        select<Unit> {
+                            repeat.onAwait { assertInstanceOf(IOException::class.java, it.exceptionOrNull()) }
+                            repeatedPrompt.onAwait {
+                                manager.recover(it, ChallengeRecoveryIntent.Cancel)
+                                throw AssertionError(
+                                    "The source opened another verification prompt after the browser closed",
+                                )
+                            }
+                        }
+                    }
+                } finally {
+                    repeatedPrompt.cancel()
+                }
+                assertEquals(2, sourceRequests.size)
+                assertEquals("/catalog?afterClose=1", sourceRequests.last().target)
+                assertEquals("managed=app", sourceRequests.last().headers["Cookie"])
             }
         }
     }

@@ -1,6 +1,7 @@
 package mihon.desktop.ui.source
 
 import mihon.domain.error.AppError
+import tachiyomi.domain.source.service.SourceVerificationChallengeException
 import tachiyomi.i18n.MR
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -25,6 +26,11 @@ internal fun desktopSourceErrorMessage(
         else -> MR.strings.desktop_source_network_error.localized(locale)
     }
     is AppError.Authentication -> MR.strings.source_error_authentication.localized(locale)
+    is AppError.Challenge -> if (error.cause is SourceVerificationChallengeException) {
+        MR.strings.desktop_challenge_verification_source_blocked.localized(locale)
+    } else {
+        MR.strings.unknown_error.localized(locale)
+    }
     is AppError.Forbidden -> MR.strings.source_error_forbidden.localized(locale)
     is AppError.ExtensionIncompatible -> MR.strings.source_error_extension_incompatible.localized(locale)
     is AppError.RateLimited -> error.retryAfterSeconds?.let {

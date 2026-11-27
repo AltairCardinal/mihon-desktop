@@ -51,7 +51,8 @@ class CloudflareChallengeManager(
     override val challenges: SharedFlow<CloudflareChallenge> = _challenges
 
     private val recentChallenge = AtomicReference<CloudflareChallenge?>()
-    private val recentInternalPage = AtomicReference<OpenedVerificationPage?>()
+    private val verificationPromptLock = Any()
+    private var recentInternalPage: OpenedVerificationPage? = null
     private val solverUserAgents = ConcurrentHashMap<String, SolverUserAgentBinding>()
     private val hostCommitLocks = List(COMMIT_LOCK_STRIPES) { Mutex() }
     internal val commitLockCount: Int
@@ -207,11 +208,22 @@ class CloudflareChallengeManager(
         _challenges.tryEmit(challenge)
     }
 
-    internal fun hasOpenedPageSince(url: HttpUrl, requestingExtension: String?, startedAtNanos: Long): Boolean {
-        val opened = recentInternalPage.get() ?: return false
-        return opened.openedAtNanos - startedAtNanos >= 0 &&
+    internal fun publishUnlessVerificationOpened(
+        request: SourceLoginRequest,
+        verificationUrl: HttpUrl,
+        requestingExtension: String?,
+    ): CloudflareChallenge? = synchronized(verificationPromptLock) {
+        val opened = recentInternalPage
+        if (opened != null &&
             opened.requestingExtension == requestingExtension &&
-            opened.site.scheme == url.scheme && opened.site.host == url.host && opened.site.port == url.port
+            opened.site.scheme == verificationUrl.scheme &&
+            opened.site.host == verificationUrl.host &&
+            opened.site.port == verificationUrl.port
+        ) {
+            null
+        } else {
+            publish(request, verificationUrl, requestingExtension)
+        }
     }
 
     override suspend fun recover(
@@ -277,14 +289,15 @@ class CloudflareChallengeManager(
             false
         }
         if (!opened) return challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
-        val completed = challenge.completeFromActiveAction(
-            ChallengeRecoveryTerminal.BrowserOpened,
-            ChallengeRecoveryState.BrowserOpened(external),
-        )
-        if (completed && !external) {
-            recentInternalPage.set(
-                OpenedVerificationPage(challenge.verificationSite, challenge.requestingExtension, System.nanoTime()),
+        // Serialize new prompts with publishing the successful opening to waiting requests.
+        synchronized(verificationPromptLock) {
+            val completed = challenge.completeFromActiveAction(
+                ChallengeRecoveryTerminal.BrowserOpened,
+                ChallengeRecoveryState.BrowserOpened(external),
             )
+            if (completed && !external) {
+                recentInternalPage = OpenedVerificationPage(challenge.verificationSite, challenge.requestingExtension)
+            }
         }
         return challenge.state.value
     }
@@ -292,7 +305,6 @@ class CloudflareChallengeManager(
     private data class OpenedVerificationPage(
         val site: HttpUrl,
         val requestingExtension: String?,
-        val openedAtNanos: Long,
     )
 
     private suspend fun recoverWithSolver(challenge: CloudflareChallenge): ChallengeRecoveryState {
