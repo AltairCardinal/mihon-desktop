@@ -28,6 +28,8 @@ roadmap 实施任务全部完成、单个 Task/批次/阶段完成，以及会�
 
 日常体验使用 `preview`：复用 production 打包链，但不运行产品测试、不修改 AppVersion，也不覆盖正式或既有体验产物。Windows 和 macOS 分别写入 `app-desktop/artifacts/preview/<platform>/<id>/`，附带 `preview-manifest.json` 记录源码指纹、实际产物和分层状态。Windows 的 production runtime PASS 仅代表既有扩展运行时检查；Windows 原生交互仍为 `NOT_RUN`。macOS 仅确认应用包构建，production runtime 与原生交互均为 `NOT_RUN`，需单独用 LaunchServices 和外部原生工具验收。体验包生成不等于发布矩阵或发布就绪。
 
+Windows 打包通过随包 JVM 生成启动用的 CDS 归档。dump 和校验都通过临时 Java 参数文件传入启动器的完整 classpath，避免超过 Windows 进程命令行长度限制。生成失败时继续打包，由 JVM 按默认方式启动。定向回归使用本机 Desktop JDK，执行 `python scripts/tests/windows-cds-test.py`。
+
 ## 主干候选包的源码边界
 
 声称“主干包包含本次功能”时使用 `main-preview`，提供已经核对的本地 main 完整 SHA 和至少一个本次必须包含的功能提交；多个功能重复 `--require-commit`。工具在构建前拒绝已移动的 main、模糊 SHA 或缺少的功能提交，再创建本次独占的 detached worktree，调用同一个 production `preview` 链。原工作区里的未提交改动、stash、其他会话的编辑或分支推进不会成为它的构建输入；不会操作原工作区的暂存区、stash 或已有 worktree。

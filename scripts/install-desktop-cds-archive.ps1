@@ -59,37 +59,56 @@ $runtimeLauncher = Join-Path $runtime "bin\java.exe"
 $launcherWasCopied = -not (Test-Path $runtimeLauncher)
 if ($launcherWasCopied) { Copy-Item $sourceLauncher $runtimeLauncher -Force }
 
+function Quote-JavaArgument([string]$Argument) {
+    return '"' + $Argument.Replace('\', '\\').Replace('"', '\"') + '"'
+}
+
+# Java expands @files after Windows starts the process, so the classpath can exceed
+# the Windows command-line limit without changing the launcher configuration.
+$argumentFile = Join-Path ([IO.Path]::GetTempPath()) "mihon-cds-$([Guid]::NewGuid().ToString('N')).args"
+# Match the Windows launcher code page used for native file names, without a BOM.
+if ($PSVersionTable.PSEdition -eq "Core") {
+    [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance)
+}
+$argumentEncoding = [Text.Encoding]::GetEncoding(0, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
+$archiveArgument = Quote-JavaArgument "-XX:SharedArchiveFile=$archive"
+$classpathArguments = @("-cp", (Quote-JavaArgument ($classpath -join ';')))
+$archiveReady = $false
+
 try {
     Write-Host "Creating the class-data-sharing archive of the application..."
-    try {
-        & $runtimeLauncher `
-            "-XX:SharedArchiveFile=$archive" `
-            -Xshare:dump `
-            "-XX:SharedClassListFile=$ClassList" `
-            -cp ($classpath -join ';') 2>&1 |
-            Where-Object { $_ -notmatch 'openjdk version|OpenJDK 64-Bit|Preload Warning|ClassNotFoundException' } |
-            Select-Object -First 10 | ForEach-Object { Write-Host "  $_" }
-    } catch {
-        Write-Host "The archive could not be created: $($_.Exception.Message)"
-    }
+    $dumpArguments = @($archiveArgument, "-Xshare:dump", (Quote-JavaArgument "-XX:SharedClassListFile=$ClassList")) + $classpathArguments
+    [IO.File]::WriteAllBytes($argumentFile, $argumentEncoding.GetBytes(($dumpArguments -join "`n") + "`n"))
+    $dumpOutput = & $runtimeLauncher "@$argumentFile" 2>&1
+    $dumpExitCode = $LASTEXITCODE
+    $dumpOutput |
+        Where-Object { $_ -notmatch 'openjdk version|OpenJDK 64-Bit|Preload Warning|ClassNotFoundException' } |
+        Select-Object -First 10 | ForEach-Object { Write-Host "  $_" }
 
-    if (-not (Test-Path $archive)) {
+    if ($dumpExitCode -ne 0 -or -not (Test-Path $archive)) {
         Write-Host "The archive was not produced; the application starts without it."
         exit 1
     }
 
     if ($Verify) {
-        # An archive that the runtime rejects would only slow the start up down, so the
-        # result is checked with the runtime itself before it is kept.
-        $check = & $runtimeLauncher -Xshare:on -Xlog:cds -version 2>&1 | Out-String
-        if ($check -notmatch "Opened archive") {
+        # HotSpot checks the application classpath when it opens the archive.
+        $verifyArguments = @($archiveArgument, "-Xshare:on", "-Xlog:cds") + $classpathArguments + "-version"
+        [IO.File]::WriteAllBytes($argumentFile, $argumentEncoding.GetBytes(($verifyArguments -join "`n") + "`n"))
+        $check = & $runtimeLauncher "@$argumentFile" 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0 -or $check -notmatch "Opened archive") {
             Write-Host "The runtime does not accept the archive; it is removed again."
-            [System.IO.File]::Delete($archive)
+            Write-Host $check
             exit 1
         }
     }
 
+    $archiveReady = $true
     Write-Host ("Class-data-sharing archive: {0} ({1} MB)" -f $archive, [math]::Round((Get-Item $archive).Length / 1MB, 2))
+} catch {
+    Write-Host "The archive could not be created: $($_.Exception.Message)"
+    exit 1
 } finally {
-    if ($launcherWasCopied -and (Test-Path $runtimeLauncher)) { [System.IO.File]::Delete($runtimeLauncher) }
+    if (-not $archiveReady) { [IO.File]::Delete($archive) }
+    [IO.File]::Delete($argumentFile)
+    if ($launcherWasCopied) { [IO.File]::Delete($runtimeLauncher) }
 }
