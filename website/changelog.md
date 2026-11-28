@@ -5,6 +5,10 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## 2026-11-28 — Windows online page retry accepted
+
+The project owner accepted Windows preview `0.11.24.10.9ff9353` in a private review on November 28, 2026. The preview included the fix recorded in `a57b52fd4b`. In the Jinman Tiantang source, **Retry** requested and displayed an online page after a controlled timeout. Acceptance covers the Windows preview and sources that provide direct image URLs.
+
 ## 2026-11-21 — Windows and Android sync improvements accepted
 
 The project owner accepted the sync improvements in a private review on November 21, 2026. Candidates were Windows `0.11.24.10.25e0f0f` (source `25e0f0f0d7`) and Android `0.19.4-aex.167 / vc185` (source `c8ca48ba1c`). Sync now shows progress throughout the full run, responds immediately to start, pause, and resume, and shows the last successful sync time. Temporary failures recover automatically and verified authorization failures offer reconnection. Existing saved favorite dates sync automatically, with the earliest known date winning conflicts. This records candidate acceptance for Windows and Android.
