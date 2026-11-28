@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Note
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -744,6 +745,7 @@ internal fun MangaDetailActionRow(
     onTracking: () -> Unit,
     trackingCount: Int = 0,
     onOpenInBrowser: () -> Unit,
+    onOpenInWebView: (() -> Unit)? = null,
 ) {
     val linkActions = mangaUrl?.let { mangaLinkActions(it) }
     val store = remember { Injekt.get<PreferenceStore>() }
@@ -788,11 +790,27 @@ internal fun MangaDetailActionRow(
             add(
                 DetailActionItem(
                     MangaDetailAction.WEB,
-                    MR.strings.action_open_in_browser.localized(),
-                    icon = { Icon(Icons.Default.OpenInBrowser, null) },
-                    onClick = onOpenInBrowser,
+                    if (onOpenInWebView != null) {
+                        MR.strings.action_open_in_web_view.localized()
+                    } else {
+                        MR.strings.action_open_in_browser.localized()
+                    },
+                    icon = {
+                        Icon(if (onOpenInWebView != null) Icons.Default.Language else Icons.Default.OpenInBrowser, null)
+                    },
+                    onClick = onOpenInWebView ?: onOpenInBrowser,
                 ),
             )
+            if (onOpenInWebView != null) {
+                add(
+                    DetailActionItem(
+                        MangaDetailAction.OPEN_BROWSER,
+                        MR.strings.action_open_in_browser.localized(),
+                        icon = { Icon(Icons.Default.OpenInBrowser, null) },
+                        onClick = onOpenInBrowser,
+                    ),
+                )
+            }
             add(
                 DetailActionItem(
                     MangaDetailAction.COPY_LINK,

@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import okhttp3.Cache
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import tachiyomi.core.common.feedback.DiagnosticNetworkInterceptor
 import java.io.File
@@ -13,13 +14,20 @@ import java.util.concurrent.TimeUnit
 class NetworkHelper(
     private val context: Context,
     private val preferences: NetworkPreferences,
+    sourceAccountObserver: Interceptor?,
 ) {
+    constructor(context: Context, preferences: NetworkPreferences) : this(context, preferences, null)
 
     val cookieJar = AndroidCookieJar()
+    val sessions get() = AndroidCookieSessions
+    private val cookieGuard = AndroidCookieHttpGuard(cookieJar)
 
     private val clientBuilder: OkHttpClient.Builder = run {
         val builder = OkHttpClient.Builder()
             .cookieJar(cookieJar)
+            .addInterceptor(cookieGuard.bindingInterceptor)
+            .addNetworkInterceptor(cookieGuard.networkInterceptor)
+            .eventListenerFactory(cookieGuard.eventListenerFactory)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(2, TimeUnit.MINUTES)
@@ -32,6 +40,7 @@ class NetworkHelper(
             .addInterceptor(DiagnosticNetworkInterceptor())
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
+        sourceAccountObserver?.let(builder::addNetworkInterceptor)
 
         when (preferences.dohProvider().get()) {
             PREF_DOH_CLOUDFLARE -> builder.dohCloudflare()
@@ -57,6 +66,10 @@ class NetworkHelper(
             CloudflareInterceptor(context, cookieJar, ::defaultUserAgentProvider),
         )
         .build()
+
+    init {
+        cookieGuard.pinClients(nonCloudflareClient, client)
+    }
 
     fun clientForSource(sourceId: Long): OkHttpClient = client
 

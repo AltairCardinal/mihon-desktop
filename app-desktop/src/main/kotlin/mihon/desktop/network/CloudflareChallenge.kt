@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import okhttp3.HttpUrl
 import tachiyomi.domain.source.service.AuthenticatedSession
 import tachiyomi.domain.source.service.SourceLoginRequest
 import java.util.concurrent.CountDownLatch
@@ -12,6 +13,7 @@ import java.util.concurrent.TimeUnit
 
 sealed interface ChallengeRecoveryIntent {
     data object OpenBrowser : ChallengeRecoveryIntent
+    data class OpenVerificationPage(val external: Boolean = false) : ChallengeRecoveryIntent
     data class SubmitManualCookies(
         val session: AuthenticatedSession,
     ) : ChallengeRecoveryIntent
@@ -38,12 +40,14 @@ sealed interface ChallengeRecoveryState {
     data object AwaitingUserAction : ChallengeRecoveryState
     data class Running(val action: ChallengeRecoveryAction) : ChallengeRecoveryState
     data class RecoverableFailure(val reason: ChallengeRecoveryFailure) : ChallengeRecoveryState
+    data class BrowserOpened(val external: Boolean) : ChallengeRecoveryState
     data class Recovered(val cookieNames: Set<String>, val cookieCount: Int) : ChallengeRecoveryState
     data object Cancelled : ChallengeRecoveryState
     data object TimedOut : ChallengeRecoveryState
 }
 
 enum class ChallengeRecoveryTerminal {
+    BrowserOpened,
     Recovered,
     Failed,
     Cancelled,
@@ -60,8 +64,17 @@ class CloudflareChallenge internal constructor(
     private val nanoTime: () -> Long = System::nanoTime,
     private val afterAttemptCompletionObserved: () -> Unit = {},
     private val afterCancelDecisionObserved: () -> Unit = {},
+    verificationUrl: HttpUrl = request.url,
+    internal val requestingExtension: String? = null,
 ) {
     val url: String = request.url.toString()
+    val verificationSite: HttpUrl = verificationUrl.newBuilder()
+        .username("")
+        .password("")
+        .encodedPath("/")
+        .query(null)
+        .fragment(null)
+        .build()
 
     // Kept until Task 5C moves the existing dialog to recovery intents.
     val latch: CountDownLatch
@@ -152,6 +165,10 @@ class CloudflareChallenge internal constructor(
     ): Boolean = synchronized(lifecycleLock) {
         val attempt = currentAttempt
         if (attempt.terminal != null) return@synchronized false
+        if (terminal == ChallengeRecoveryTerminal.BrowserOpened && remainingMillis(attempt) <= 0) {
+            finishLocked(attempt, ChallengeRecoveryTerminal.TimedOut, ChallengeRecoveryState.TimedOut)
+            return@synchronized false
+        }
         finishLocked(attempt, terminal, state)
         true
     }
@@ -192,6 +209,7 @@ class CloudflareChallenge internal constructor(
                     mutableState.value = ChallengeRecoveryState.AwaitingUserAction
                 }
             }
+            ChallengeRecoveryTerminal.BrowserOpened,
             ChallengeRecoveryTerminal.Recovered,
             ChallengeRecoveryTerminal.Cancelled,
             ChallengeRecoveryTerminal.TimedOut,

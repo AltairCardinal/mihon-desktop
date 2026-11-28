@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -105,6 +106,64 @@ class AndroidSourcePreferencesAdapterTest {
             fixture.getValue("authorityRef").jsonPrimitive.content,
         )
         assertEquals(12, fixture.getValue("schemaPreferenceCount").jsonPrimitive.content.toInt())
+    }
+
+    @Test
+    fun `native email pattern matches the shared source account contract`() {
+        val fixture = checkNotNull(
+            javaClass.classLoader?.getResourceAsStream("source/sb07-email-pattern-contract.json"),
+        ).bufferedReader(Charsets.UTF_8).use { Json.parseToJsonElement(it.readText()).jsonObject }
+        fixture.getValue("cases").jsonArray.forEachIndexed { index, element ->
+            val case = element.jsonObject
+            assertEquals(
+                "Shared email case $index",
+                case.getValue("matches").jsonPrimitive.content.toBooleanStrict(),
+                android.util.Patterns.EMAIL_ADDRESS.matcher(case.getValue("input").jsonPrimitive.content).matches(),
+            )
+        }
+    }
+
+    @Test
+    fun `Fragment keeps keyless false change callbacks enabled and transient`() {
+        val application = RuntimeEnvironment.getApplication() as Application
+        var callbackCalls = 0
+        val source = configurableSource { screen ->
+            screen.addPreference(
+                SwitchPreferenceCompat(screen.context).apply {
+                    title = "Transient source action"
+                    setOnPreferenceChangeListener { _, value ->
+                        assertEquals(true, value)
+                        callbackCalls += 1
+                        false
+                    }
+                },
+            )
+        }
+        Injekt.addSingleton<Application>(application)
+        Injekt.addSingleton<SourceManager>(
+            mockk { every { getOrStub(source.id) } returns source },
+        )
+        val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
+        try {
+            val container = FrameLayout(activity).apply { id = View.generateViewId() }
+            activity.setContentView(container)
+            val fragment = HeadlessSourcePreferencesFragment().apply {
+                arguments = SourcePreferencesFragment.getInstance(source.id).arguments
+            }
+            activity.supportFragmentManager.beginTransaction().add(container.id, fragment).commitNow()
+
+            val action = fragment.preferenceScreen.getPreference(0) as SwitchPreferenceCompat
+            assertEquals(null, action.key)
+            assertTrue(action.isEnabled)
+            action.performClick()
+            assertEquals(1, callbackCalls)
+            assertFalse(action.isChecked)
+            action.performClick()
+            assertEquals(2, callbackCalls)
+            assertFalse(action.isChecked)
+        } finally {
+            activity.finish()
+        }
     }
 
     @Test

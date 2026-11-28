@@ -24,6 +24,7 @@ object DatabaseMigration {
             if (newVersion > familyBoundary) {
                 repairPublishedSchema40Families(driver, maxOf(oldVersion, familyBoundary))
                 if (oldVersion in 48L..49L && newVersion >= 50L &&
+                    !hasObject(driver, "table", "sync_auth_scopes") &&
                     !hasObject(driver, "table", "sync_favorite_date_imports")
                 ) {
                     queueRunBlockedBeforeFavoriteDateBaseline(driver)
@@ -82,10 +83,49 @@ object DatabaseMigration {
         }
         if (newVersion > pairingBoundary) {
             if (!pairingPresent) Database.Schema.migrate(driver, pairingBoundary, pairingBoundary + 1)
-            if (newVersion > pairingBoundary + 1) {
-                Database.Schema.migrate(driver, maxOf(recordedVersion, pairingBoundary + 1), newVersion)
-            }
+            val mainVersion = minOf(newVersion, 50L)
+            val from = maxOf(recordedVersion, pairingBoundary + 1)
+            if (from < mainVersion) Database.Schema.migrate(driver, from, mainVersion)
             require(requireCompletePairingIntentOrAbsent(driver))
+        }
+        if (newVersion >= 51L) migrateSourceSessionFamily(driver, recordedVersion, newVersion)
+    }
+
+    /** Preview versions 48 and 49 already used the main migration numbers for auth storage. */
+    private fun migrateSourceSessionFamily(driver: SqlDriver, oldVersion: Long, newVersion: Long) {
+        val authPresent = requireCompleteOrAbsentFamily(
+            driver,
+            "source session",
+            listOf(
+                "table" to "sync_auth_scopes",
+                "table" to "sync_auth_outbox",
+                "table" to "sync_auth_inbox",
+                "index" to "sync_auth_outbox_pending",
+                "index" to "sync_auth_inbox_pending",
+            ),
+        )
+        require(authPresent || oldVersion < 51L) {
+            "Missing source session records in schema $oldVersion"
+        }
+        if (authPresent && oldVersion == 49L) {
+            // The preview's 48.sqm added its inbox guard instead of main's upload groups.
+            // The authoritative main DDL is idempotent when this is already a main database.
+            Database.Schema.migrate(driver, 48, 49)
+        }
+        if (!authPresent) Database.Schema.migrate(driver, 50, 51)
+        if (newVersion >= 52L) {
+            if ("local_guard_hmac" !in tableColumns(driver, "sync_auth_inbox")) {
+                require(oldVersion != 49L || !authPresent) { "Missing source session inbox guard in preview schema 49" }
+                require(oldVersion < 52L) { "Missing source session inbox guard in schema $oldVersion" }
+                Database.Schema.migrate(driver, 51, 52)
+            }
+            require(
+                queryCount(
+                    driver,
+                    "SELECT COUNT(*) FROM pragma_table_info('sync_auth_inbox') " +
+                        "WHERE name='local_guard_hmac' AND type='TEXT' AND \"notnull\"=0",
+                ) == 1L,
+            ) { "Incompatible source session inbox guard" }
         }
     }
 
@@ -626,6 +666,50 @@ object DatabaseMigration {
             "chapter_pairings" to setOf("chapter_id", "format_version", "page_count", "revision"),
             "chapter_pairing_boundaries" to setOf("chapter_id", "page_ordinal"),
             "chapter_pairing_revisions" to setOf("chapter_id", "revision"),
+            "sync_auth_scopes" to setOf(
+                "space_id",
+                "generation",
+                "opaque_scope_id",
+                "status",
+                "scope_revocation_watermark",
+                "causal_state_json",
+                "applied_head_id",
+                "applied_receipt_json",
+                "updated_at",
+            ),
+            "sync_auth_outbox" to setOf(
+                "space_id",
+                "generation",
+                "opaque_scope_id",
+                "record_id",
+                "record_kind",
+                "actor_id",
+                "seq",
+                "login_epoch",
+                "ciphertext_blob",
+                "plaintext_sha256",
+                "status",
+                "ephemeral",
+                "sender_process_session_id",
+                "receive_by_millis",
+                "created_at",
+            ),
+            "sync_auth_inbox" to setOf(
+                "space_id",
+                "generation",
+                "opaque_scope_id",
+                "record_id",
+                "record_kind",
+                "actor_id",
+                "seq",
+                "login_epoch",
+                "ciphertext_blob",
+                "plaintext_sha256",
+                "status",
+                "ephemeral",
+                "receive_by_millis",
+                "received_at",
+            ),
         ).forEach { (table, columns) ->
             if (hasObject(driver, "table", table)) {
                 if (table == "sync_runtime_runs") {

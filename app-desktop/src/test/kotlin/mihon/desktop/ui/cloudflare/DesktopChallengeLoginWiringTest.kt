@@ -1,237 +1,377 @@
 package mihon.desktop.ui.cloudflare
 
-import eu.kanade.tachiyomi.network.DesktopCookieJar
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composition
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import eu.kanade.tachiyomi.network.DesktopCookieJar
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import mihon.desktop.network.ChallengeRecoveryIntent
+import kotlinx.coroutines.withTimeout
 import mihon.desktop.network.ChallengeRecoveryAction
+import mihon.desktop.network.ChallengeRecoveryIntent
 import mihon.desktop.network.ChallengeRecoveryState
+import mihon.desktop.network.ChallengeRecoveryTerminal
 import mihon.desktop.network.CloudflareChallenge
 import mihon.desktop.network.CloudflareChallengeManager
+import mihon.desktop.network.CloudflareInterceptor
 import mihon.desktop.network.DesktopAuthenticatedSessionCommitter
 import mihon.desktop.network.DesktopBrowserOpener
 import mihon.desktop.network.DesktopChallengeBrowserLoginBridge
+import mihon.desktop.network.DesktopRequestingExtension
 import mihon.desktop.network.FlareSolverrClient
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.ui.settings.FlareSolverrSettingsSectionContent
 import mihon.desktop.ui.settings.FlareSolverrSwitchItem
-import mihon.desktop.ui.settings.FlareSolverrUrlItem
 import mihon.desktop.ui.settings.FlareSolverrUrlError
+import mihon.desktop.ui.settings.FlareSolverrUrlItem
 import mihon.desktop.ui.settings.cloudflareCookieImportedFeedback
 import mihon.desktop.ui.settings.flareSolverrSettingsSection
 import mihon.desktop.ui.settings.flareSolverrSettingsState
 import mihon.desktop.ui.settings.updateFlareSolverrEnabled
 import mihon.desktop.ui.settings.updateFlareSolverrUrl
+import mihon.desktop.ui.source.desktopSourceErrorMessage
+import mihon.domain.error.AppError
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import tachiyomi.i18n.MR
 import tachiyomi.core.common.preference.DesktopPreferenceStore
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.domain.source.service.AuthenticatedCookie
 import tachiyomi.domain.source.service.AuthenticatedSession
 import tachiyomi.domain.source.service.SourceLoginRequest
-import java.util.UUID
+import tachiyomi.domain.source.service.toSourceAppError
+import tachiyomi.i18n.MR
+import tachiyomi.i18n.session.SourceSessionMR
+import java.io.IOException
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.prefs.Preferences
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DesktopChallengeLoginWiringTest {
     @Test
-    fun `controller opens a bound browser ticket and completes it without direct jar access`() = runTest {
-        val jar = DesktopCookieJar()
-        val bridge = DesktopChallengeBrowserLoginBridge(
-            browserOpener = DesktopBrowserOpener { _, _ -> true },
-        )
-        val manager = CloudflareChallengeManager(
-            browserAdapterProvider = bridge::adapterFor,
-            committer = DesktopAuthenticatedSessionCommitter(jar),
-        )
-        val controller = DesktopChallengeLoginController(manager, bridge, DesktopAppPreferences(InMemoryPreferenceStore()))
-        val challenge = manager.publish(request())
-
-        val recovery = async { controller.dispatch(challenge, ChallengeRecoveryIntent.OpenBrowser) }
-        runCurrent()
-        val running = controller.uiState(challenge)
-        assertEquals(ChallengeRecoveryAction.Browser, running.runningAction)
-        assertFalse(running.allowConflictingActions)
-        controller.submitClearance(challenge, "browser-secret")
-
-        assertTrue(recovery.await() is ChallengeRecoveryState.Recovered)
-        val cookie = jar.get(request().url).single()
-        assertEquals(listOf("reader.example.com", true, "/", true, true), listOf(cookie.domain, cookie.hostOnly, cookie.path, cookie.secure, cookie.httpOnly))
-        assertEquals("browser-secret", cookie.value)
-    }
-
-    @Test
-    fun `manual clearance recovered at chapter is sent by real OkHttp jar to browse`() = runTest {
+    fun `verification prompt is published from headers without waiting for the body`() = runBlocking<Unit> {
         MockWebServer().use { server ->
             server.start()
-            server.enqueue(MockResponse())
-            val jar = DesktopCookieJar()
-            val manager = CloudflareChallengeManager(committer = DesktopAuthenticatedSessionCommitter(jar))
-            val controller = DesktopChallengeLoginController(manager, DesktopChallengeBrowserLoginBridge(), DesktopAppPreferences(InMemoryPreferenceStore()))
-            val loginRequest = SourceLoginRequest(server.url("/chapter"), setOf("cf_clearance"), 30_000)
-
-            controller.submitClearance(manager.publish(loginRequest), "root-secret")
-            OkHttpClient.Builder().cookieJar(jar).build().newCall(Request.Builder().url(server.url("/browse")).build()).execute().close()
-
-            assertEquals("cf_clearance=root-secret", server.takeRequest().headers["Cookie"])
+            server.enqueue(
+                MockResponse.Builder().code(403)
+                    .addHeader("Server", "cloudflare")
+                    .addHeader("Cf-Mitigated", "challenge")
+                    .body("""<h1 id="challenge-error-title">Verify</h1>""")
+                    .bodyDelay(4, TimeUnit.SECONDS)
+                    .build(),
+            )
+            val manager = CloudflareChallengeManager()
+            val client = OkHttpClient.Builder().addInterceptor(CloudflareInterceptor(manager)).build()
+            val emitted = async(start = CoroutineStart.UNDISPATCHED) { manager.challenges.first() }
+            val call = client.newCall(Request.Builder().url(server.url("/catalog")).build())
+            val response = async(Dispatchers.IO) { runCatching { call.execute().close() } }
+            try {
+                val challenge = withTimeout(2_000) { emitted.await() }
+                assertEquals(
+                    ChallengeRecoveryState.Cancelled,
+                    manager.recover(challenge, ChallengeRecoveryIntent.Cancel),
+                )
+                assertInstanceOf(IOException::class.java, response.await().exceptionOrNull())
+            } finally {
+                emitted.cancel()
+                call.cancel()
+            }
         }
     }
 
     @Test
-    fun `Home action adapter drives bound browser commit feedback dismiss and stale identity`() = runTest {
-        val jar = DesktopCookieJar()
-        val bridge = DesktopChallengeBrowserLoginBridge(browserOpener = DesktopBrowserOpener { _, _ -> true })
-        val manager = CloudflareChallengeManager(
-            browserAdapterProvider = bridge::adapterFor,
-            committer = DesktopAuthenticatedSessionCommitter(jar),
-        )
-        val adapter = DesktopChallengeHomeActionAdapter(
-            DesktopChallengeLoginController(manager, bridge, DesktopAppPreferences(InMemoryPreferenceStore()), Locale.ENGLISH),
-        )
-        val challenge = manager.publish(request())
-        var active: CloudflareChallenge? = challenge
-        val browser = async { adapter.execute({ active }, challenge, DesktopChallengeHomeAction.Recover(ChallengeRecoveryIntent.OpenBrowser)) }
-        runCurrent()
-        adapter.execute({ active }, challenge, DesktopChallengeHomeAction.SubmitClearance("adapter-secret"))
+    fun `only challenges for the opened verification site and extension stop reopening the prompt`() = runBlocking {
+        MockWebServer().use { server ->
+            val secondaryStarted = CountDownLatch(1)
+            val releaseSecondary = CountDownLatch(1)
+            val challengeResponse = MockResponse.Builder().code(403)
+                .addHeader("Server", "cloudflare")
+                .body("""<h1 id="challenge-error-title">Verify</h1>""")
+                .build()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.target == "/secondary") {
+                        secondaryStarted.countDown()
+                        check(releaseSecondary.await(10, TimeUnit.SECONDS))
+                    }
+                    return if (request.target == "/ok") MockResponse.Builder().code(200).build() else challengeResponse
+                }
+            }
+            server.start()
+            val manager = CloudflareChallengeManager(openVerificationPage = { _, _ -> true })
+            val client = OkHttpClient.Builder().addInterceptor(CloudflareInterceptor(manager)).build()
+            val challenges = Channel<CloudflareChallenge>(2)
+            val collect = launch(start = CoroutineStart.UNDISPATCHED) {
+                manager.challenges.collect { challenges.send(it) }
+            }
+            fun load(url: HttpUrl, extension: String? = "fixture.reader") = async(Dispatchers.IO) {
+                val request = Request.Builder().url(url)
+                    .tag(DesktopRequestingExtension::class.java, extension?.let(::DesktopRequestingExtension))
+                    .build()
+                runCatching { client.newCall(request).execute().use { it.code } }
+            }
+            val secondary = load(server.url("/secondary"))
+            try {
+                assertTrue(secondaryStarted.await(5, TimeUnit.SECONDS))
+                val original = load(server.url("/catalog"))
+                val challenge = withTimeout(5_000) { challenges.receive() }
+                val controller = DesktopChallengeLoginController(manager, Locale.ENGLISH)
+                assertTrue(controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp).dismiss)
+                assertInstanceOf(IOException::class.java, original.await().exceptionOrNull())
 
-        val recovered = browser.await()
-        assertTrue(recovered.dismiss)
-        assertTrue(recovered.feedback.orEmpty().isNotBlank())
-        assertFalse(recovered.toString().contains("adapter-secret"))
-        assertEquals("adapter-secret", jar.get(request().url).single().value)
-        active = manager.publish(request())
-        assertFalse(adapter.observe({ active }, challenge).dismiss)
-        assertNull(adapter.observe({ active }, challenge).feedback)
+                releaseSecondary.countDown()
+                withTimeout(5_000) {
+                    select<Unit> {
+                        challenges.onReceive {
+                            manager.recover(it, ChallengeRecoveryIntent.Cancel)
+                            throw AssertionError("A request already loading showed another verification prompt")
+                        }
+                        secondary.onAwait { assertInstanceOf(IOException::class.java, it.exceptionOrNull()) }
+                    }
+                }
+
+                val fresh = load(server.url("/fresh"))
+                val failure = withTimeout(5_000) {
+                    select {
+                        challenges.onReceive {
+                            manager.recover(it, ChallengeRecoveryIntent.Cancel)
+                            throw AssertionError("A new request to the opened site showed another verification prompt")
+                        }
+                        fresh.onAwait { checkNotNull(it.exceptionOrNull()) }
+                    }
+                }
+                val error = assertInstanceOf(AppError.Challenge::class.java, failure.toSourceAppError())
+                assertEquals(
+                    "网站仍在阻止图源请求。可点击图源页面顶部的网页图标访问网站。",
+                    desktopSourceErrorMessage(error, Locale.SIMPLIFIED_CHINESE),
+                )
+
+                assertEquals(200, load(server.url("/ok")).await().getOrThrow())
+                val otherOwner = load(server.url("/other-owner"), extension = "fixture.other")
+                val otherOwnerChallenge = withTimeout(5_000) { challenges.receive() }
+                assertEquals("fixture.other", otherOwnerChallenge.requestingExtension)
+                manager.recover(otherOwnerChallenge, ChallengeRecoveryIntent.Cancel)
+                assertInstanceOf(IOException::class.java, otherOwner.await().exceptionOrNull())
+                val untagged = load(server.url("/untagged"), extension = null)
+                val untaggedChallenge = withTimeout(5_000) { challenges.receive() }
+                assertNull(untaggedChallenge.requestingExtension)
+                manager.recover(untaggedChallenge, ChallengeRecoveryIntent.Cancel)
+                assertInstanceOf(IOException::class.java, untagged.await().exceptionOrNull())
+                assertEquals(6, server.requestCount, "Each request must be sent exactly once")
+
+                MockWebServer().use { otherServer ->
+                    otherServer.start()
+                    otherServer.enqueue(challengeResponse)
+                    val otherOrigin = load(otherServer.url("/other-origin"))
+                    val otherOriginChallenge = withTimeout(5_000) { challenges.receive() }
+                    assertEquals(otherServer.url("/"), otherOriginChallenge.verificationSite)
+                    manager.recover(otherOriginChallenge, ChallengeRecoveryIntent.Cancel)
+                    assertInstanceOf(IOException::class.java, otherOrigin.await().exceptionOrNull())
+                    assertEquals(1, otherServer.requestCount)
+                }
+            } finally {
+                releaseSecondary.countDown()
+                collect.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `a challenged HTTP request releases without retry after the verification page opens`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(
+                MockResponse.Builder().code(403)
+                    .addHeader("Server", "cloudflare")
+                    .body("""<h1 id="challenge-error-title">Verify</h1>""")
+                    .build(),
+            )
+            val requested = server.url("/catalog?private=query")
+            val opened = CompletableDeferred<String>()
+            val manager = CloudflareChallengeManager(openVerificationPage = { challenge, external ->
+                assertFalse(external)
+                opened.complete(challenge.verificationSite.toString())
+                true
+            })
+            val client = OkHttpClient.Builder().addInterceptor(CloudflareInterceptor(manager)).build()
+            val emitted = async(start = CoroutineStart.UNDISPATCHED) { manager.challenges.first() }
+            val response = async(Dispatchers.IO) {
+                runCatching { client.newCall(Request.Builder().url(requested).build()).execute().use { it.code } }
+            }
+            val challenge = emitted.await()
+            val controller = DesktopChallengeLoginController(manager, Locale.ENGLISH)
+            assertEquals(requested.host, controller.uiState(challenge).targetHost)
+
+            val result = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp)
+
+            assertTrue(result.dismiss)
+            assertEquals(
+                SourceSessionMR.strings.desktop_challenge_verification_opened_internal.localized(Locale.ENGLISH),
+                result.feedback,
+            )
+            assertEquals(server.url("/").toString(), opened.await())
+            assertEquals(ChallengeRecoveryTerminal.BrowserOpened, challenge.terminal)
+            val failure = checkNotNull(response.await().exceptionOrNull())
+            assertInstanceOf(IOException::class.java, failure)
+            assertInstanceOf(AppError.Challenge::class.java, failure.toSourceAppError())
+            assertEquals(1, server.requestCount, "Opening a page must not replay the source request")
+        }
+    }
+
+    @Test
+    fun `failed opening can be retried in the app`() = runTest {
+        val attempts = mutableListOf<Boolean>()
+        val manager = CloudflareChallengeManager(openVerificationPage = { _, external ->
+            attempts += external
+            attempts.size == 2
+        })
+        val controller = DesktopChallengeLoginController(manager, Locale.ENGLISH)
+        val challenge = manager.publish(request())
+
+        val failed = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp)
+        assertFalse(failed.dismiss)
+        assertFalse(controller.uiState(challenge).opening)
+        assertEquals(
+            SourceSessionMR.strings.desktop_challenge_verification_open_failed.localized(Locale.ENGLISH),
+            controller.uiState(challenge).feedback,
+        )
+        assertEquals(listOf(false), attempts)
+
+        val retry = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp)
+        assertTrue(retry.dismiss)
+        assertEquals(
+            SourceSessionMR.strings.desktop_challenge_verification_opened_internal.localized(Locale.ENGLISH),
+            retry.feedback,
+        )
+        assertEquals(listOf(false, false), attempts)
+    }
+
+    @Test
+    fun `dismiss cancels an opening and stale actions do not open another browser`() = runTest {
+        val blocked = CompletableDeferred<Boolean>()
+        val manager = CloudflareChallengeManager(openVerificationPage = { _, _ -> blocked.await() })
+        val challenge = manager.publish(request())
+        val controller = DesktopChallengeLoginController(manager)
+        val opening = async { controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp) }
+        runCurrent()
+        assertTrue(controller.uiState(challenge).opening)
+        assertTrue(controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.Dismiss).dismiss)
+        assertEquals(ChallengeRecoveryState.Cancelled, challenge.state.value)
+        assertTrue(opening.isCancelled)
+
+        val fresh = manager.publish(request())
+        val stale = controller.execute({ fresh }, challenge, DesktopChallengeHomeAction.OpenInApp)
+        assertFalse(stale.dismiss)
+        assertNull(stale.feedback)
+        assertEquals(ChallengeRecoveryState.AwaitingUserAction, fresh.state.value)
     }
 
     @Test
     fun `timed out Home action offers pure close without dispatching another recovery`() = runTest {
         val manager = CloudflareChallengeManager()
-        val adapter = DesktopChallengeHomeActionAdapter(
-            DesktopChallengeLoginController(manager, DesktopChallengeBrowserLoginBridge(), DesktopAppPreferences(InMemoryPreferenceStore())),
-        )
+        val controller = DesktopChallengeLoginController(manager)
         val challenge = manager.publish(request(timeoutMillis = 1))
         Thread.sleep(5)
-        var active: CloudflareChallenge? = challenge
-        val timedOut = adapter.execute({ active }, challenge, DesktopChallengeHomeAction.Recover(ChallengeRecoveryIntent.OpenBrowser))
+        val timedOut = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.OpenInApp)
         assertEquals(ChallengeRecoveryState.TimedOut, challenge.state.value)
         assertFalse(timedOut.dismiss)
+        assertTrue(controller.uiState(challenge).timedOut)
 
-        val close = adapter.execute({ active }, challenge, DesktopChallengeHomeAction.Close)
+        val close = controller.execute({ challenge }, challenge, DesktopChallengeHomeAction.Dismiss)
         assertTrue(close.dismiss)
         assertNull(close.feedback)
         assertEquals(ChallengeRecoveryState.TimedOut, challenge.state.value)
     }
 
     @Test
-    fun `controller manual solver cancel and retry actions obey state and current resolver`() = runTest {
-        MockWebServer().use { solverServer ->
-            solverServer.start()
-            val preferences = DesktopAppPreferences(InMemoryPreferenceStore())
-            val bridge = DesktopChallengeBrowserLoginBridge(
-                browserOpener = DesktopBrowserOpener { _, _ -> true },
-            )
-            val jar = DesktopCookieJar()
-            val solverCalls = AtomicInteger()
-            val manager = CloudflareChallengeManager(
-                browserAdapterProvider = bridge::adapterFor,
-                committer = DesktopAuthenticatedSessionCommitter(jar),
-                flareSolverrClientProvider = {
-                    solverCalls.incrementAndGet()
-                    preferences.flareSolverrRuntimeConfig()?.let { FlareSolverrClient(it.baseUrl.toString(), OkHttpClient()) }
-                },
-            )
-            val controller = DesktopChallengeLoginController(manager, bridge, preferences)
-            val manual = manager.publish(request())
-            assertTrue(controller.submitClearance(manual, "manual-secret") is ChallengeRecoveryState.Recovered)
-            assertEquals("manual-secret", jar.get(request().url).single().value)
+    fun `challenge dialog shows the approved Chinese website prompt`() {
+        val controller = DesktopChallengeLoginController(CloudflareChallengeManager(), Locale.ENGLISH)
+        val state = controller.uiState(CloudflareChallenge(request()))
+        assertEquals(
+            "请在浏览器窗口中完成网站验证并继续浏览。验证仅在该窗口内生效。",
+            MR.strings.desktop_challenge_description.localized(Locale.SIMPLIFIED_CHINESE),
+        )
+        assertEquals("打开网站", MR.strings.desktop_challenge_open_browser.localized(Locale.SIMPLIFIED_CHINESE))
+        assertNull(state.feedback)
+    }
 
-            val disabled = manager.publish(request())
-            assertFalse(controller.uiState(disabled).showSolver)
-            assertEquals(ChallengeRecoveryState.AwaitingUserAction, controller.dispatch(disabled, ChallengeRecoveryIntent.UseFlareSolverr))
-            assertEquals(0, solverServer.requestCount)
-            assertEquals(0, solverCalls.get())
-            preferences.flareSolverrEnabled.set(true)
-            preferences.flareSolverrUrl.set("not a URL")
-            assertFalse(controller.uiState(disabled).showSolver)
-            assertEquals(ChallengeRecoveryState.AwaitingUserAction, controller.dispatch(disabled, ChallengeRecoveryIntent.UseFlareSolverr))
-            assertEquals(0, solverServer.requestCount)
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `mounted verification dialog routes primary and cancel and disables opening twice`() = runBlocking {
+        val controller = DesktopChallengeLoginController(CloudflareChallengeManager())
+        val challenge = CloudflareChallenge(request())
+        val state = mutableStateOf(controller.uiState(challenge))
+        val actions = mutableListOf<DesktopChallengeHomeAction>()
+        val scene = ImageComposeScene(640, 480, coroutineContext = coroutineContext) {}
+        try {
+            scene.setContent {
+                MaterialTheme {
+                    CloudflareBypassDialog(state.value) { action -> actions.add(action) }
+                }
+            }
+            fun nodes() = scene.semanticsOwners.flatMap { it.rootSemanticsNode.flatten() }
+            fun primary() = nodes().single {
+                it.config.getOrElse(SemanticsProperties.TestTag) { "" } == "challenge-open-in-app"
+            }
+            scene.render()
+            assertEquals(2, nodes().count { it.config.contains(SemanticsActions.OnClick) })
+            val open = primary()
+            assertFalse(open.config.contains(SemanticsProperties.Disabled))
+            assertTrue(checkNotNull(open.config[SemanticsActions.OnClick].action).invoke())
+            assertEquals(listOf(DesktopChallengeHomeAction.OpenInApp), actions)
 
-            preferences.flareSolverrUrl.set(solverServer.url("/").toString())
-            val running = manager.publish(request())
-            val browserRecovery = async { controller.dispatch(running, ChallengeRecoveryIntent.OpenBrowser) }
-            runCurrent()
-            assertTrue(controller.uiState(running).showSolver)
-            assertEquals(ChallengeRecoveryState.Running(ChallengeRecoveryAction.Browser), controller.dispatch(running, ChallengeRecoveryIntent.UseFlareSolverr))
-            assertEquals(0, solverServer.requestCount)
-            assertEquals(ChallengeRecoveryState.Cancelled, controller.dispatch(running, ChallengeRecoveryIntent.Cancel))
-            assertTrue(browserRecovery.isCancelled || browserRecovery.await() == ChallengeRecoveryState.Cancelled)
-
-            val failed = manager.publish(request())
-            solverServer.enqueue(MockResponse(body = "{}"))
-            assertTrue(controller.dispatch(failed, ChallengeRecoveryIntent.UseFlareSolverr) is ChallengeRecoveryState.RecoverableFailure)
-            assertEquals(ChallengeRecoveryState.AwaitingUserAction, controller.dispatch(failed, ChallengeRecoveryIntent.Retry))
+            state.value = controller.uiState(challenge, ChallengeRecoveryState.Running(ChallengeRecoveryAction.Browser))
+            scene.render()
+            assertTrue(primary().config.contains(SemanticsProperties.Disabled))
+            val cancel = nodes().single { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.config.getOrElse(SemanticsProperties.Text) { emptyList() }
+                        .any { it.text == MR.strings.desktop_challenge_cancel.localized() }
+            }
+            assertFalse(cancel.config.contains(SemanticsProperties.Disabled))
+            assertTrue(checkNotNull(cancel.config[SemanticsActions.OnClick].action).invoke())
+            assertEquals(listOf(DesktopChallengeHomeAction.OpenInApp, DesktopChallengeHomeAction.Dismiss), actions)
+        } finally {
+            scene.close()
         }
     }
 
-    @Test
-    fun `controller feedback is domain only redacted and stale completion cannot dismiss a new challenge`() = runTest {
-        val preferences = DesktopAppPreferences(InMemoryPreferenceStore())
-        val manager = CloudflareChallengeManager(
-            committer = DesktopAuthenticatedSessionCommitter(DesktopCookieJar()),
-        )
-        val controller = DesktopChallengeLoginController(manager, DesktopChallengeBrowserLoginBridge(), preferences, Locale.ENGLISH)
-        val old = manager.publish(request())
-        controller.submitClearance(old, "never-display-this-secret")
-        val fresh = manager.publish(request())
-
-        val state = controller.uiState(old)
-        assertEquals("reader.example.com", state.targetHost)
-        assertTrue(state.dismiss)
-        assertTrue(state.feedback.isNotBlank())
-        assertFalse(state.toString().contains("/chapter"))
-        assertFalse(state.toString().contains("never-display-this-secret"))
-        assertFalse(controller.shouldDismiss(fresh, old, old.state.value))
-        assertTrue(controller.shouldDismiss(old, old, old.state.value))
-    }
-
-    @Test
-    fun `challenge dialog state explains extension and manual cookie acquisition`() {
-        val controller = DesktopChallengeLoginController(
-            CloudflareChallengeManager(),
-            DesktopChallengeBrowserLoginBridge(),
-            DesktopAppPreferences(InMemoryPreferenceStore()),
-            Locale.ENGLISH,
-        )
-
-        val guidance = controller.uiState(CloudflareChallenge(request())).cookieGuidance
-
-        assertEquals(3, guidance.size)
-        assertTrue(guidance[0].contains("Mihon Cookie Helper"))
-        assertTrue(guidance[1].contains("F12"))
-        assertTrue(guidance[2].contains("cf_clearance="))
-    }
+    private fun SemanticsNode.flatten(): List<SemanticsNode> = listOf(this) + children.flatMap { it.flatten() }
 
     @Test
     fun `base challenge resources resolve through MR`() {
@@ -335,13 +475,10 @@ class DesktopChallengeLoginWiringTest {
         render(3L)
         assertNull(renderedUrl.error)
         assertTrue(preferences.flareSolverrRuntimeConfig() != null)
-        val controller = DesktopChallengeLoginController(CloudflareChallengeManager(), DesktopChallengeBrowserLoginBridge(), preferences)
-        assertTrue(controller.uiState(CloudflareChallenge(request())).showSolver)
         renderedSwitch.onCheckedChange(false)
         render(4L)
         assertEquals("https://solver.example/base/", preferences.flareSolverrUrl.get())
         assertNull(preferences.flareSolverrRuntimeConfig())
-        assertFalse(controller.uiState(CloudflareChallenge(request())).showSolver)
         composition.dispose()
         recomposer.close()
         recomposerJob.cancelAndJoin()
@@ -384,19 +521,11 @@ class DesktopChallengeLoginWiringTest {
             assertNull(valid.urlError)
             assertTrue(valid.solverAvailable)
             assertEquals(valid.solverAvailable, preferences.flareSolverrRuntimeConfig() != null)
-            val controller = DesktopChallengeLoginController(
-                CloudflareChallengeManager(),
-                DesktopChallengeBrowserLoginBridge(),
-                preferences,
-            )
-            assertTrue(controller.uiState(CloudflareChallenge(request())).showSolver)
-
             val disabled = updateFlareSolverrEnabled(preferences, false)
             assertEquals("HTTPS://solver.example/base/", disabled.url)
             assertFalse(disabled.solverAvailable)
             assertNull(disabled.urlError)
             assertNull(preferences.flareSolverrRuntimeConfig())
-            assertFalse(controller.uiState(CloudflareChallenge(request())).showSolver)
 
             val reconstructed = DesktopAppPreferences(DesktopPreferenceStore(node), node)
             assertFalse(reconstructed.flareSolverrEnabled.get())

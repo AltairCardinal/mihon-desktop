@@ -2116,8 +2116,10 @@ class DesktopChallengeRecoveryPolicyTest {
             )
             solverServer.enqueue(MockResponse(code = 500, body = "solver failed"))
             val persistenceAttempts = AtomicInteger()
+            val failNextPersistence = AtomicBoolean()
             val jar = DesktopCookieJar(tempDir.resolve("cookies.json").toFile()) { source, target ->
-                if (persistenceAttempts.incrementAndGet() == 2) {
+                persistenceAttempts.incrementAndGet()
+                if (failNextPersistence.getAndSet(false)) {
                     throw IOException("replacement rolled back")
                 }
                 Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
@@ -2151,6 +2153,8 @@ class DesktopChallengeRecoveryPolicyTest {
                 manager.recover(manager.publish(loginRequest()), ChallengeRecoveryIntent.UseFlareSolverr),
             )
             assertEquals(ChallengeRecoveryState.Cancelled, manager.recover(manager.publish(loginRequest()), ChallengeRecoveryIntent.OpenBrowser))
+            val successfulAttempts = persistenceAttempts.get()
+            failNextPersistence.set(true)
             assertEquals(
                 ChallengeRecoveryState.RecoverableFailure(ChallengeRecoveryFailure.CommitFailed),
                 manager.recover(
@@ -2166,7 +2170,7 @@ class DesktopChallengeRecoveryPolicyTest {
                 "stable-clearance",
                 jar.loadForRequest(url).single { it.name == CF_CLEARANCE_COOKIE_NAME }.value,
             )
-            assertEquals(2, persistenceAttempts.get())
+            assertEquals(successfulAttempts + 1, persistenceAttempts.get())
         } finally {
             solverServer.close()
         }

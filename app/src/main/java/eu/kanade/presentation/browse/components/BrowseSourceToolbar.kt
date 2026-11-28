@@ -41,7 +41,7 @@ fun BrowseSourceToolbar(
 ) {
     // Avoid capturing unstable source in actions lambda
     val isLocalSource = source is LocalSource
-    val isConfigurableSource = source is ConfigurableSource
+    val isConfigurableSource = source is ConfigurableSource || source is eu.kanade.tachiyomi.source.online.HttpSource
 
     var selectingDisplayMode by remember { mutableStateOf(false) }
 

@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.source
 
 import android.content.Context
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.data.sync.AndroidPluginAccountSessions
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import mihon.domain.sync.session.ZaimanhuaAccessTokenContract
+import mihon.domain.sync.session.ZerobywSourceSession
 import tachiyomi.domain.source.model.StubSource
 import tachiyomi.domain.source.repository.StubSourceRepository
 import tachiyomi.domain.source.service.SourceManager
@@ -47,6 +50,16 @@ class AndroidSourceManager(
 
     override val querySources: Flow<List<Source>> = sourcesMapFlow.map { it.values.toList() }
 
+    private fun useSecureZeroDefault(source: HttpSource) {
+        try {
+            val endpoint = ZerobywSourceSession.secureDefault(source.baseUrl) ?: return
+            val prefs = context.getSharedPreferences("source_${source.id}", Context.MODE_PRIVATE)
+            prefs.edit().putString(ZerobywSourceSession.URL_PREFERENCE, endpoint).commit()
+        } catch (_: ClassCastException) {
+            // Keep unreadable custom settings for the plugin's settings screen.
+        }
+    }
+
     init {
         scope.launch {
             extensionManager.isInitialized.first { it }
@@ -62,10 +75,47 @@ class AndroidSourceManager(
                         ),
                     )
                     extensions.forEach { extension ->
+                        val zero = ZerobywSourceSession.cookieContract
+                        if (extension.pkgName == zero.ownerPackage &&
+                            extension.authenticatedSignerSha256 == zero.signerSha256 &&
+                            extension.versionCode in zero.ownerVersionCodes
+                        ) {
+                            val source = extension.sources.singleOrNull() as? HttpSource
+                            if (source != null && source.id in zero.sourceIds) useSecureZeroDefault(source)
+                        }
                         extension.sources.forEach {
                             mutableMap[it.id] = it
                             registerStubSource(StubSource.from(it))
                         }
+                    }
+                    val accountSource = extensions.singleOrNull {
+                        it.pkgName == AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE &&
+                            ZaimanhuaAccessTokenContract.supportsVersion(it.versionCode) &&
+                            it.authenticatedSignerSha256 == AndroidPluginAccountSessions.ZAIMANHUA_SIGNER_SHA256
+                    }?.sources?.singleOrNull {
+                        it.id == AndroidPluginAccountSessions.ZAIMANHUA_SOURCE_ID && mutableMap[it.id] === it
+                    } as? ConfigurableSource
+                    AndroidPluginAccountSessions.bindInstalledZaimanhua(accountSource) { source ->
+                        val trust = extensionManager.sourceSessionTrust(source)
+                        sourcesMapFlow.value[source.id] === source && trust.trusted &&
+                            trust.identity.ownerPackage == AndroidPluginAccountSessions.ZAIMANHUA_PACKAGE &&
+                            trust.identity.signerSha256 == AndroidPluginAccountSessions.ZAIMANHUA_SIGNER_SHA256
+                    }
+                    try {
+                        mutableMap[AndroidPluginAccountSessions.ZAIMANHUA_SOURCE_ID]?.let { registered ->
+                            eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.registration(
+                                registered,
+                            )?.let {
+                                mihon.data.sync.session.ZaimanhuaTokenSessionPort.restoreLocal(
+                                    it,
+                                    Injekt.get<mihon.domain.sync.security.SyncSecureStore>(),
+                                )
+                            }
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Unreadable local recovery keeps this source's marker gate closed, not the whole catalog.
                     }
                     sourcesMapFlow.value = mutableMap
                     _isInitialized.value = true

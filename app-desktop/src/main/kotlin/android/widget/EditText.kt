@@ -14,6 +14,7 @@ open class TextView(context: Context) : View(context) {
     private var text: CharSequence = ""
 
     var error: CharSequence? = null
+    var inputType: Int = 0
 
     open fun addTextChangedListener(watcher: TextWatcher?) {
         watcher?.let(textWatchers::add)

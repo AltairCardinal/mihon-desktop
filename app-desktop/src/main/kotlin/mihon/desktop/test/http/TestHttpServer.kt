@@ -310,10 +310,12 @@ internal fun Application.testHttpServer(
     syncPanel: mihon.data.sync.runtime.SyncPanel? = null,
     syncSecureStore: mihon.domain.sync.security.SyncSecureStore? = null,
     onShutdownRequested: () -> Unit = {},
+    sourceBrowserFixture: () -> SourceBrowserTestFixture? = { null },
 ) {
     routing {
         syncTestRoutes(syncPanel, syncSecureStore)
         historyCatalogTestRoutes()
+        sourceBrowserTestRoutes(sourceBrowserFixture)
         // Health check
         get("/test/health") {
             call.respondText(
@@ -1284,7 +1286,10 @@ internal fun Application.testHttpServer(
                         put("startupObservation", Json.encodeToJsonElement(it))
                     }
                     put("productionEvents", Json.encodeToJsonElement(events))
-                    put("detailChapterClicks", Json.encodeToJsonElement(fixtureController?.detailChapterClicks().orEmpty()))
+                    put(
+                        "detailChapterClicks",
+                        Json.encodeToJsonElement(fixtureController?.detailChapterClicks().orEmpty()),
+                    )
                     put("firstPagePresented", JsonPrimitive(events.any { it.type == "FIRST_PAGE_PRESENTED" }))
                     put("readerFixture", fixtureController?.fixtureDescriptor()?.toJson() ?: JsonNull)
                     put("sourcePageListCalls", JsonPrimitive(fixtureController?.sourcePageListCallCount() ?: 0))

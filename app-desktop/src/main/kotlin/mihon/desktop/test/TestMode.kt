@@ -70,6 +70,7 @@ object TestMode {
     private var trackingController: TrackingTestModeController? = null
     private var authorController: AuthorArchiveTestModeController? = null
     private var readerController: ReaderTestModeController? = null
+    private var sourceBrowserFixture: mihon.desktop.test.http.SourceBrowserTestFixture? = null
 
     /**
      * Start test mode with the given configuration.
@@ -288,9 +289,17 @@ object TestMode {
             ),
         )
 
+        val browserFixture = args.testProfile?.let {
+            mihon.desktop.test.http.SourceBrowserTestFixture(
+                java.io.File(it),
+                Injekt.get(),
+                "http://$TEST_MODE_HOST:${args.httpPort}",
+            )
+        }
+        synchronized(lifecycleLock) { sourceBrowserFixture = browserFixture }
         syncUiRegistry.start()
         // Start HTTP server
-        startHttpServer(args, run, updates, history, authors)
+        startHttpServer(args, run, updates, history, authors, browserFixture)
 
         isStarted = true
         logger.info("Test mode started successfully on port ${args.httpPort}")
@@ -305,6 +314,7 @@ object TestMode {
         updates: UpdatesTestModeController,
         history: HistoryTestModeController,
         authors: AuthorArchiveTestModeController,
+        browserFixture: mihon.desktop.test.http.SourceBrowserTestFixture?,
     ) {
         val platformAcceptance = createPlatformAcceptanceController(
             args = args,
@@ -320,6 +330,7 @@ object TestMode {
                         syncPanel = Injekt.get<mihon.data.sync.runtime.SyncRuntime>().panel,
                         syncSecureStore = Injekt.get<mihon.domain.sync.security.SyncSecureStore>(),
                         onShutdownRequested = run::terminate,
+                        sourceBrowserFixture = { browserFixture },
                     )
                 }.start(wait = false)
 
@@ -402,8 +413,12 @@ object TestMode {
         val activeReader = synchronized(lifecycleLock) {
             readerController.also { readerController = null }
         }
+        val activeBrowserFixture = synchronized(lifecycleLock) {
+            sourceBrowserFixture.also { sourceBrowserFixture = null }
+        }
         completeTestModeStop(
             run,
+            { activeBrowserFixture?.close() },
             { activeBrowse?.close() },
             { activeBackup?.close() },
             { activeDownloads?.close() },

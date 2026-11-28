@@ -149,6 +149,54 @@ class DomainModule : InjektModule {
 
     override fun InjektRegistrar.registerInjectables() {
         addSingletonFactory<SyncSecureStore> { AndroidSyncSecureStore(get<Application>()) }
+        addSingletonFactory { mihon.data.sync.session.AuthSessionStore(get()) }
+        addSingletonFactory { mihon.domain.sync.session.SourceSessionCookieContracts.production() }
+        addSingletonFactory { mihon.domain.sync.session.SourceSessionLogoutContracts.production() }
+        addSingletonFactory<mihon.data.sync.session.SourceSessionPlatformAdapter> {
+            val sources = get<SourceManager>()
+            val extensions = get<ExtensionManager>()
+            eu.kanade.tachiyomi.data.sync.AndroidSourceSessionPlatformAdapter(
+                cookieJar = get<NetworkHelper>().cookieJar,
+                sourceProvider = { sources.getOnlineSources() },
+                trustResolver = extensions::sourceSessionTrust,
+                registrationRevision = extensions::sourceSessionCatalogRevision,
+                contracts = get(),
+                logoutContracts = get(),
+                copyMangaWebsite = mihon.data.sync.session.CopyMangaWebsiteSessionHttp {
+                    get<NetworkHelper>().nonCloudflareClient
+                },
+                tokenSecureStore = get(),
+                tokenClientProvider = {
+                    get<NetworkHelper>().clientForSource(
+                        mihon.domain.sync.session.ZaimanhuaAccessTokenContract.SOURCE_ID,
+                    )
+                },
+                creativeComic = mihon.data.sync.session.CreativeComicAccessSessionPort(
+                    registration = {
+                        (sources.get(mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID)
+                            as? eu.kanade.tachiyomi.source.online.HttpSource)?.let { source ->
+                            eu.kanade.tachiyomi.data.sync.AndroidCreativeComicAccessAuthority.registration(
+                                get<Application>(), source, extensions, get(),
+                            )
+                        }
+                    },
+                    client = {
+                        (sources.get(mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID)
+                            as? eu.kanade.tachiyomi.source.online.HttpSource)?.client
+                            ?: get<NetworkHelper>().clientForSource(mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID)
+                    },
+                    changes = eu.kanade.tachiyomi.data.sync.AndroidCreativeComicAccessAuthority.localChanges,
+                    clock = System::currentTimeMillis,
+                    processEpoch = java.util.UUID.randomUUID().toString(),
+                ),
+            )
+        }
+        addSingletonFactory {
+            mihon.data.sync.session.AuthSourceSessionExchangePort(
+                store = get(),
+                platformAdapter = get(),
+            )
+        }
         addSingletonFactory {
             val sources = get<SourceManager>()
             val diagnosticEnvironment = mihon.data.sync.runtime.SyncDiagnosticEnvironment(
@@ -181,6 +229,7 @@ class DomainModule : InjektModule {
                     get<Application>().filesDir.resolve("sync-diagnostics-journal").toOkioPath(),
                     diagnosticEnvironment,
                 ),
+                sourceSessionExchange = get<mihon.data.sync.session.AuthSourceSessionExchangePort>(),
             ).also { runtime ->
                 eu.kanade.tachiyomi.data.sync.AndroidRecoveryProfile.origin(get<Application>())
                     ?.let(runtime::markExternalUnverifiedRecoveryOrigin)

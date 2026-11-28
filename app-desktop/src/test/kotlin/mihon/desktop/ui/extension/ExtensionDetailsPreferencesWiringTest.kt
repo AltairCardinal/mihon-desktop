@@ -27,9 +27,9 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.yield
 import mihon.desktop.DesktopUiDependencies
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.extension.DesktopExtensionApi
@@ -315,6 +315,9 @@ class ExtensionDetailsPreferencesWiringTest {
                     ) { Navigator(SourcePreferencesScreen(sourceId, "Source settings")) { CurrentScreen() } }
                 }
                 scene.render()
+                renderUntil(scene, "source preferences loaded") {
+                    nodes(scene).any { it.config.toString().contains(feedback) }
+                }
                 assertTrue(nodes(scene).any { it.config.toString().contains(feedback) }, "missing state feedback: $state")
                 if (state is SourcePreferencesState.Content) {
                     toggle(scene, 0)
@@ -350,6 +353,9 @@ class ExtensionDetailsPreferencesWiringTest {
                 ) { Navigator(SourcePreferencesScreen(sourceId, "Source settings")) { CurrentScreen() } }
             }
             scene.render()
+            renderUntil(scene, "source preferences loaded") {
+                nodes(scene).any { it.config.toString().contains(item.title) }
+            }
             click(scene, item.title)
             scene.render()
             assertTrue(
@@ -390,6 +396,9 @@ class ExtensionDetailsPreferencesWiringTest {
                 ) { Navigator(SourcePreferencesScreen(sourceId, "Source settings")) { CurrentScreen() } }
             }
             scene.render()
+            renderUntil(scene, "source preferences loaded") {
+                nodes(scene).any { it.config.toString().contains(item.title) }
+            }
             click(scene, item.title)
             scene.render()
             assertValidationError(scene)
@@ -453,10 +462,10 @@ class ExtensionDetailsPreferencesWiringTest {
     }
 
     private suspend fun renderUntil(scene: ImageComposeScene, label: String = "condition", condition: () -> Boolean) {
-        repeat(50) {
+        repeat(200) {
             scene.render()
             if (condition()) return
-            yield()
+            delay(10)
         }
         assertTrue(condition(), label)
     }

@@ -3,6 +3,7 @@ package mihon.desktop.di
 import android.app.Application
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.sun.jna.Platform
 import dev.mihon.injekt.patchInjekt
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -17,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import mihon.data.repository.ExtensionRepoRepositoryImpl
 import mihon.desktop.BuildInfo
@@ -39,6 +42,10 @@ import mihon.desktop.domain.SaveSourceMangaForDetails
 import mihon.desktop.domain.SetExcludedScanlators
 import mihon.desktop.download.DesktopDownloadDirectoryController
 import mihon.desktop.download.DesktopDownloadPreferences
+import mihon.desktop.extension.CreativeComicBrowserStorage
+import mihon.desktop.extension.CreativeComicMaterialSettlement
+import mihon.desktop.extension.CreativeComicRequestGate
+import mihon.desktop.extension.CreativeComicSessionRuntime
 import mihon.desktop.extension.DefaultDesktopArtifactAuthenticator
 import mihon.desktop.extension.DesktopArtifactAuthenticator
 import mihon.desktop.extension.DesktopExtensionApi
@@ -359,6 +366,10 @@ internal suspend fun initDesktopDIForTest(
     taskStoreFactory: ((java.nio.file.Path) -> FileTaskCheckpointStore)? = null,
     deviceConditionsOverride: mihon.desktop.platform.DesktopDeviceConditions? = null,
     syncRepositoryScope: mihon.data.sync.auth.SyncRepositoryScope = mihon.data.sync.auth.SyncRepositoryScope.Default,
+    sourceSessionCookieContracts: mihon.domain.sync.session.SourceSessionCookieContracts =
+        mihon.domain.sync.session.SourceSessionCookieContracts.production(),
+    sourceSessionLogoutContracts: mihon.desktop.sync.DesktopSourceLogoutContracts =
+        mihon.desktop.sync.DesktopSourceLogoutContracts.production(),
 ): DesktopTestDIContext {
     activeDesktopTestDIContext?.closeAndJoin()
     patchInjekt()
@@ -371,7 +382,7 @@ internal suspend fun initDesktopDIForTest(
     initExtensionLayer(paths, networkHelper, handler, artifactAuthenticator, trackerServiceRegistry, builtInSources)
     // Tests need a deterministic set of sources, so the background load is awaited.
     Injekt.get<DesktopExtensionManager>().awaitInitialized()
-    initDomainLayer(handler)
+    initDomainLayer(handler, sourceSessionCookieContracts, sourceSessionLogoutContracts)
     try {
         initUILayer(
             paths,
@@ -546,6 +557,17 @@ private fun registerDesktopNetwork(
     lateinit var authenticatedSessionCommitter: DesktopAuthenticatedSessionCommitter
     val challengeManager = mihon.desktop.network.CloudflareChallengeManager(
         browserAdapterProvider = browserBridge::adapterFor,
+        openVerificationPage = { challenge, external ->
+            if (external) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    challenge.verificationSite.isHttps &&
+                        mihon.desktop.platform.DesktopUrlOpener.open(challenge.verificationSite.toString()).isSuccess
+                }
+            } else {
+                Injekt.get<mihon.desktop.network.DesktopSourceBrowserEntryRuntime>()
+                    .openVerificationPage(challenge).isSuccess
+            }
+        },
         committerProvider = { authenticatedSessionCommitter },
         flareSolverrClientProvider = {
             appPreferences.flareSolverrRuntimeConfig()?.let { config ->
@@ -576,6 +598,7 @@ private fun registerDesktopNetwork(
         appPreferences = appPreferences,
         challengeManager = challengeManager,
     )
+    networkHelper.bindCookieManagerAbi()
     authenticatedSessionCommitter = DesktopAuthenticatedSessionCommitter(networkHelper.cookieJar)
     Injekt.addSingleton(browserBridge)
     Injekt.addSingleton(challengeManager)
@@ -583,9 +606,19 @@ private fun registerDesktopNetwork(
     Injekt.addSingleton<tachiyomi.domain.source.service.AuthenticatedSessionCommitter>(authenticatedSessionCommitter)
     Injekt.addSingleton(
         browserOpener?.let { DesktopSourceLoginSessionFactory(authenticatedSessionCommitter, it) }
-            ?: DesktopSourceLoginSessionFactory(authenticatedSessionCommitter),
+            ?: DesktopSourceLoginSessionFactory(
+                authenticatedSessionCommitter,
+                nativeBrowserOpener = mihon.desktop.network.DesktopNativeBrowserLoginOpener {
+                        context,
+                        request,
+                        ticket,
+                    ->
+                    Injekt.get<mihon.desktop.network.DesktopSourceBrowserEntryRuntime>().open(context, request, ticket)
+                },
+            ),
     )
     Injekt.addSingleton(networkHelper)
+    Injekt.addSingleton(networkHelper.sourceSessionApplier)
     Injekt.addSingleton<DesktopNetworkMaintenancePort>(networkHelper)
     Injekt.addSingleton(networkHelper.client)
     Injekt.addSingleton(
@@ -735,13 +768,23 @@ private fun registerDesktopExtension(
         json = Injekt.get<Json>(),
         extensionRepoRepository = extensionRepoRepository,
     )
+    val profileInjekt = Injekt
+    val creativeComicGate = CreativeComicRequestGate {
+        val applier = networkHelper.sourceSessionApplier
+        applier.isMaterialRecoveryPending(CreativeComicMaterialSettlement.PARTICIPANT_ID) ||
+            applier.isMaterialRecoveryPending(CreativeComicSessionRuntime.CLEAR_PARTICIPANT_ID) ||
+            runCatching { profileInjekt.get<CreativeComicSessionRuntime>().publicationPending }.getOrDefault(true)
+    }
     val extensionManager = DesktopExtensionManager(
-        loader = DesktopExtensionLoader(paths.extensionsDir, networkHelper.extensionNetworkContext),
+        loader = DesktopExtensionLoader(paths.extensionsDir, networkHelper.extensionNetworkContext, creativeComicGate) {
+            profileInjekt.get<mihon.domain.sync.security.SyncSecureStore>().read(CreativeComicBrowserStorage.RECORD_KEY)
+        },
         artifactProvider = extensionApi::downloadArtifact,
         artifactAuthenticator = artifactAuthenticator,
     )
     extensionManager.loadAllAsync()
     networkHelper.bindSourceOwner(extensionManager::getExtensionPackage)
+    Injekt.addSingleton(creativeComicGate)
     Injekt.addSingleton(extensionManager)
     Injekt.addSingleton(extensionApi)
     val appPreferences = Injekt.get<DesktopAppPreferences>()
@@ -751,7 +794,8 @@ private fun registerDesktopExtension(
             preferences = appPreferences,
             additionalSourceRegistrations = {
                 mihon.desktop.test.http.ReaderTestModeSourceBridge.registrations() +
-                    mihon.desktop.test.http.HistoryCatalogTestSourceBridge.registrations()
+                    mihon.desktop.test.http.HistoryCatalogTestSourceBridge.registrations() +
+                    mihon.desktop.test.http.SourceBrowserTestFixtureBridge.registrations()
             },
         )
     } else {
@@ -761,7 +805,8 @@ private fun registerDesktopExtension(
             builtinSources = builtInSources,
             additionalSourceRegistrations = {
                 mihon.desktop.test.http.ReaderTestModeSourceBridge.registrations() +
-                    mihon.desktop.test.http.HistoryCatalogTestSourceBridge.registrations()
+                    mihon.desktop.test.http.HistoryCatalogTestSourceBridge.registrations() +
+                    mihon.desktop.test.http.SourceBrowserTestFixtureBridge.registrations()
             },
         )
     }
@@ -861,7 +906,23 @@ private fun registerDesktopTracking(
 // All use cases. Only depends on repositories (data layer).
 // Can be initialised in unit tests without network/extension/UI layers.
 
-internal fun initDomainLayer(handler: DatabaseHandler) {
+internal fun initDomainLayer(
+    handler: DatabaseHandler,
+    sourceSessionCookieContracts: mihon.domain.sync.session.SourceSessionCookieContracts =
+        if (Platform.isWindows()) {
+            mihon.domain.sync.session.SourceSessionCookieContracts.production()
+        } else {
+            mihon.domain.sync.session.SourceSessionCookieContracts()
+        },
+    sourceSessionLogoutContracts: mihon.desktop.sync.DesktopSourceLogoutContracts =
+        if (Platform.isWindows()) {
+            mihon.desktop.sync.DesktopSourceLogoutContracts.production()
+        } else {
+            mihon.desktop.sync.DesktopSourceLogoutContracts()
+        },
+) {
+    Injekt.addSingleton(sourceSessionCookieContracts)
+    Injekt.addSingleton(sourceSessionLogoutContracts)
     val mangaRepository = Injekt.get<MangaRepository>()
     val chapterRepository = Injekt.get<ChapterRepository>()
     val categoryRepository = Injekt.get<CategoryRepository>()
@@ -1134,11 +1195,31 @@ internal suspend fun initUILayer(
         deviceConditionsOverride ?: mihon.desktop.platform.createDesktopDeviceConditions(),
     )
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val extensionRuntime = Injekt.get<DesktopExtensionManager>()
+    val profileInjekt = Injekt
+    val sourceBrowserController = mihon.desktop.platform.browser.DesktopSourceBrowserController(
+        paths,
+        networkHelper,
+        registeredSources = { Injekt.get<SourceManager>().getOnlineSources() },
+        registeredSourceId = { Injekt.get<SourceManager>().getRegisteredSourceId(it) },
+        creativeComicRegistration = extensionRuntime::creativeComicSessionRevision,
+        creativeComicSecureStore = { profileInjekt.get<mihon.domain.sync.security.SyncSecureStore>() },
+        creativeComicClearRuntime = { profileInjekt.get<CreativeComicSessionRuntime>() },
+    )
     val feedbackRuntime = mihon.desktop.feedback.DesktopFeedbackRuntime(
         mihon.desktop.feedback.createDesktopDiagnosticStore(paths, preferenceStore, applicationScope),
     )
     var initializedDownloadManager: mihon.desktop.download.DesktopDownloadManager? = null
     try {
+        Injekt.addSingleton(sourceBrowserController)
+        val sourceBrowserEntry = mihon.desktop.network.DesktopSourceBrowserEntryRuntime(
+            sourceBrowserController,
+            Injekt.get<SourceManager>(),
+            networkHelper,
+            creativeComicRegistration = extensionRuntime::creativeComicSessionRevision,
+        )
+        Injekt.addSingleton(sourceBrowserEntry)
+        Injekt.addSingleton<mihon.desktop.ui.browse.SourceBrowserEntryPort>(sourceBrowserEntry)
         Injekt.addSingleton(feedbackRuntime)
         DiagnosticEvents.install(feedbackRuntime.store)
         val passphraseVerifier = DesktopPassphraseVerifier(
@@ -1510,6 +1591,21 @@ internal suspend fun initUILayer(
             credentialBackendFactory(CredentialNamespace.SYNC_V1),
         )
         Injekt.addSingleton<mihon.domain.sync.security.SyncSecureStore>(syncSecureStore)
+        val creativeComicGate = Injekt.get<CreativeComicRequestGate>()
+        val extensionManager = Injekt.get<DesktopExtensionManager>()
+        val creativeComicRuntime = CreativeComicSessionRuntime(
+            syncSecureStore,
+            creativeComicGate,
+            extensionManager,
+            cookiesReady = {
+                networkHelper.cookieJar.status.value == eu.kanade.tachiyomi.network.CookieApplyStatus.Ready
+            },
+        )
+        Injekt.addSingleton(creativeComicRuntime)
+        networkHelper.sourceSessionApplier.bindMaterialParticipant(
+            CreativeComicMaterialSettlement.PARTICIPANT_ID,
+            creativeComicRuntime::finishReturn,
+        )
         val syncDiagnosticEnvironment = mihon.data.sync.runtime.SyncDiagnosticEnvironment(
             platform = "DESKTOP",
             appVersion = mihon.desktop.APP_VERSION,
@@ -1518,6 +1614,50 @@ internal suspend fun initUILayer(
             build = mihon.desktop.AppVersion.BUILD.toString(),
             releaseBuild = !BuildInfo.IS_NON_RELEASE_BUILD,
         )
+        val authSessionStore = mihon.data.sync.session.AuthSessionStore(handler)
+        Injekt.addSingleton(authSessionStore)
+        val creativeComicAccess = if (com.sun.jna.Platform.isWindows()) {
+            mihon.data.sync.session.CreativeComicAccessSessionPort(
+                registration = {
+                    extensionManager.getSource(CreativeComicBrowserStorage.SOURCE_ID)
+                        ?.let(creativeComicRuntime::accessAuthority)
+                },
+                client = { networkHelper.clientForSource(CreativeComicBrowserStorage.SOURCE_ID) },
+                changes = creativeComicRuntime.localChanges,
+                clock = System::currentTimeMillis,
+                processEpoch = java.util.UUID.randomUUID().toString(),
+            )
+        } else {
+            null
+        }
+        val desktopSourceSessionAdapter = mihon.desktop.sync.DesktopSourceSessionPlatformAdapter(
+            cookieJar = networkHelper.cookieJar,
+            sourceProvider = { Injekt.get<SourceManager>().getOnlineSources() },
+            trustResolver = Injekt.get<DesktopExtensionManager>()::sourceSessionTrust,
+            contracts = Injekt.get(),
+            registrationRevision = Injekt.get<DesktopExtensionManager>()::sourceSessionCatalogRevision,
+            logoutContracts = Injekt.get(),
+            tokenSecureStore = syncSecureStore.takeIf { com.sun.jna.Platform.isWindows() },
+            tokenClientProvider = {
+                networkHelper.clientForSource(mihon.domain.sync.session.ZaimanhuaAccessTokenContract.SOURCE_ID)
+            },
+            creativeComic = creativeComicAccess,
+            copyMangaWebsite = mihon.data.sync.session.CopyMangaWebsiteSessionHttp {
+                networkHelper.clientForSource(mihon.domain.sync.session.CopyMangaWebsiteSession.source.sourceId)
+            }.takeIf { com.sun.jna.Platform.isWindows() },
+        )
+        Injekt.addSingleton<mihon.data.sync.session.SourceSessionPlatformAdapter>(desktopSourceSessionAdapter)
+        applicationScope.launch {
+            extensionRuntime.installedExtensions.collect {
+                desktopSourceSessionAdapter.recoverLocalTokenJournal()
+                creativeComicRuntime.recoverAccessPublication()
+            }
+        }
+        val authSessionExchangePort = mihon.data.sync.session.AuthSourceSessionExchangePort(
+            store = authSessionStore,
+            platformAdapter = desktopSourceSessionAdapter,
+        )
+        Injekt.addSingleton(authSessionExchangePort)
         val syncRuntime = mihon.data.sync.runtime.SyncRuntime(
             handler = handler,
             bootstrap = Injekt.get(),
@@ -1537,6 +1677,7 @@ internal suspend fun initUILayer(
                 paths.logsDir.resolve("sync-diagnostics-journal").toOkioPath(),
                 syncDiagnosticEnvironment,
             ),
+            sourceSessionExchange = authSessionExchangePort,
         )
         paths.recoveryProfileRoot?.let(mihon.desktop.platform.DesktopRecoveryProfile::originalLabel)?.let {
             syncRuntime.markExternalUnverifiedRecoveryOrigin(it)
@@ -1548,8 +1689,7 @@ internal suspend fun initUILayer(
             applicationScope,
             onStopped = syncRuntime::stopPanel,
             resumeIfNeeded = syncRuntime::resumeIfNeeded,
-            recoveryDelayMillis = syncRuntime::recoveryDelayMillis,
-            hasResumableRun = syncRuntime::hasResumableRun,
+            scheduledRecoveryDelayMillis = syncRuntime::scheduledRecoveryDelayMillis,
             onRecoveryFailure = { failure ->
                 syncRuntime.diagnosticJournal?.record(
                     mihon.data.sync.runtime.SyncJournalEventKind.EXCEPTION,
@@ -1557,6 +1697,8 @@ internal suspend fun initUILayer(
                     failure = failure,
                 )
             },
+            observeLocalSourceChanges = syncRuntime::observeLocalSourceChanges,
+            sourceSessionWake = syncRuntime.sourceSessionWake,
         )
         Injekt.addSingleton(syncScheduler)
         val autoBackupScheduler = registerDesktopBackup(
@@ -1601,6 +1743,9 @@ internal suspend fun initUILayer(
                 }
             },
         )
+        runtime.attachCloseable(
+            AutoCloseable { kotlinx.coroutines.runBlocking { sourceBrowserController.closeAndJoin() } },
+        )
         runtime.attachCloseable(networkHelper)
         runtime.attachCloseable(
             AutoCloseable {
@@ -1612,6 +1757,11 @@ internal suspend fun initUILayer(
     } catch (failure: Throwable) {
         DiagnosticEvents.uninstall(feedbackRuntime.store)
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            try {
+                sourceBrowserController.closeAndJoin()
+            } catch (cleanup: Throwable) {
+                if (cleanup !== failure) failure.addSuppressed(cleanup)
+            }
             applicationScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
             applicationScope.coroutineContext[kotlinx.coroutines.Job]?.join()
             try {

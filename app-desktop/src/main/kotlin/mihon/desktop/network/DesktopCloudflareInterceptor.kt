@@ -4,6 +4,8 @@ import okhttp3.Interceptor
 import okhttp3.Response
 import org.jsoup.Jsoup
 import tachiyomi.domain.source.service.SourceLoginRequest
+import tachiyomi.domain.source.service.SourceVerificationChallengeException
+import tachiyomi.i18n.session.SourceSessionMR
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -25,16 +27,26 @@ class CloudflareInterceptor(
 
         if (!shouldIntercept(response)) return response
 
+        val verificationUrl = response.request.url
+        val requestingExtension = response.request.tag(DesktopRequestingExtension::class.java)?.packageName
         response.close()
-        val challenge = challengeManager.publish(
+        val challenge = challengeManager.publishUnlessVerificationOpened(
             SourceLoginRequest(
                 url = originalRequest.url,
                 requiredCookieNames = setOf(mihon.desktop.network.CF_CLEARANCE_COOKIE_NAME),
                 timeoutMillis = TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS),
             ),
-        )
-        if (challenge.awaitTerminal() != ChallengeRecoveryTerminal.Recovered) {
-            throw IOException("Cloudflare bypass failed or timed out")
+            verificationUrl,
+            requestingExtension,
+        ) ?: throw SourceVerificationChallengeException()
+        when (challenge.awaitTerminal()) {
+            ChallengeRecoveryTerminal.Recovered -> Unit
+            ChallengeRecoveryTerminal.BrowserOpened -> {
+                val state = challenge.stateAfterTerminal() as ChallengeRecoveryState.BrowserOpened
+                if (!state.external) throw SourceVerificationChallengeException()
+                throw IOException(SourceSessionMR.strings.desktop_challenge_verification_opened_internal.localized())
+            }
+            else -> throw IOException("Cloudflare bypass failed or timed out")
         }
 
         return chain.proceed(requestWithCookieProvenance)
@@ -42,6 +54,7 @@ class CloudflareInterceptor(
 
     internal fun shouldIntercept(response: Response): Boolean {
         if (response.code !in ERROR_CODES) return false
+        if (response.header("Cf-Mitigated") == "challenge") return true
         if (response.header("Server") !in SERVER_CHECK) return false
 
         val body = response.peekBody(Long.MAX_VALUE).string()
@@ -86,6 +99,8 @@ class DesktopCloudflareCredentialInterceptor(
         )
     }
 }
+
+internal class DesktopRequestingExtension(val packageName: String)
 
 private class ExplicitCookieProvenance(
     val headers: List<String>,

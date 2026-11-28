@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.core.net.toUri
+import androidx.lifecycle.lifecycleScope
 import eu.kanade.presentation.webview.WebViewScreenContent
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -18,11 +19,14 @@ import eu.kanade.tachiyomi.util.system.openInBrowser
 import eu.kanade.tachiyomi.util.system.toShareIntent
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.view.setComposeContent
+import kotlinx.coroutines.launch
 import logcat.LogPriority
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.session.SourceSessionMR
 import uy.kohesive.injekt.injectLazy
 
 class WebViewActivity : BaseActivity() {
@@ -61,6 +65,11 @@ class WebViewActivity : BaseActivity() {
         }
 
         val url = intent.extras?.getString(URL_KEY) ?: return
+        if (!network.sessions.canOpenBrowser(url.toHttpUrlOrNull()?.host)) {
+            toast(SourceSessionMR.strings.source_session_recovery_pending, Toast.LENGTH_LONG)
+            finish()
+            return
+        }
         assistUrl = url
 
         var headers = emptyMap<String, String>()
@@ -77,6 +86,7 @@ class WebViewActivity : BaseActivity() {
                 onNavigateUp = { finish() },
                 initialTitle = intent.extras?.getString(TITLE_KEY),
                 url = url,
+                sourceId = intent.extras?.getLong(SOURCE_KEY),
                 headers = headers,
                 onUrlChange = { assistUrl = it },
                 onShare = this::shareWebpage,
@@ -118,8 +128,14 @@ class WebViewActivity : BaseActivity() {
     }
 
     private fun clearCookies(url: String) {
-        val cleared = network.cookieJar.remove(url.toHttpUrl())
-        logcat { "Cleared $cleared cookies for: $url" }
+        lifecycleScope.launch {
+            try {
+                val cleared = clearSourceBrowserCookies(network, url.toHttpUrl())
+                logcat { "Cleared $cleared website cookies" }
+            } catch (_: Exception) {
+                toast(MR.strings.cache_delete_error, Toast.LENGTH_LONG)
+            }
+        }
     }
 
     companion object {
@@ -137,3 +153,8 @@ class WebViewActivity : BaseActivity() {
         }
     }
 }
+
+internal suspend fun clearSourceBrowserCookies(
+    network: NetworkHelper,
+    url: okhttp3.HttpUrl,
+): Int = network.cookieJar.clearObserved(url)

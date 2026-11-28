@@ -1392,6 +1392,28 @@ data class MangaDetailScreen(val mangaId: Long) : Screen {
                                     scope.launch { categorySnackbar.showSnackbar(message) }
                                 }
                             },
+                            onOpenInWebView = {
+                                val selected = source
+                                val current = manga
+                                val url = mangaUrl
+                                if (selected != null && current != null && url != null) {
+                                    scope.launch {
+                                        val result = mihon.desktop.ui.browse.openSourceBrowserEntry(
+                                            dependencies.sourceBrowserEntry,
+                                            current.source,
+                                            selected,
+                                        ) { url }
+                                        if (result.isFailure) {
+                                            categorySnackbar.currentSnackbarData?.dismiss()
+                                            categorySnackbar.showSnackbar(
+                                                mihon.desktop.ui.browse.sourceBrowserEntryFailureMessage(
+                                                    result.exceptionOrNull(),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            },
                         )
                     }
                 }

@@ -158,7 +158,7 @@ class DatabaseMigrationCompatibilityTest {
 
     @Test
     fun `current schema is newer than the published schema with a missing favorite date table`() {
-        Database.Schema.version shouldBe 50L
+        Database.Schema.version shouldBe 52L
     }
 
     @Test

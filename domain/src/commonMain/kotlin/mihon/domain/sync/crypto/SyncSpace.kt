@@ -1,6 +1,5 @@
 package mihon.domain.sync.crypto
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -11,6 +10,7 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
+import tachiyomi.core.common.util.serialization.parseUniqueJsonObject
 
 // JSON-string escaping can double the maximum batch bytes; the envelope needs a separate bounded allowance.
 const val SYNC_MAX_SPACE_PAYLOAD_BYTES = SYNC_MAX_CIPHERTEXT_BYTES + 16 * 1024
@@ -76,7 +76,7 @@ object SyncSpaceDescriptorCodec {
     }
 
     fun decode(bytes: ByteArray): Result<SyncSpaceDescriptor> = try {
-        val root = strictSyncObject(bytes, 16 * 1024)
+        val root = parseUniqueJsonObject(bytes, byteLimit = 16 * 1024, depthLimit = 8)
         require(
             root.keys == setOf(
                 "application",
@@ -202,7 +202,11 @@ object SyncSpacePayloadCodec {
         try {
             require(payload is SyncSpacePayload)
             requireBinding(material.descriptor, binding)
-            val root = strictSyncObject(payload.bytes, SYNC_MAX_SPACE_PAYLOAD_BYTES)
+            val root = parseUniqueJsonObject(
+                payload.bytes,
+                byteLimit = SYNC_MAX_SPACE_PAYLOAD_BYTES,
+                depthLimit = 8,
+            )
             val version = root.getValue("spaceFormatVersion").jsonPrimitive
             require(!version.isString && version.int == 2)
             require(root.string("mode") == material.descriptor.mode)
@@ -240,64 +244,4 @@ object SyncSpacePayloadCodec {
 private fun JsonObject.string(key: String): String = getValue(key).jsonPrimitive.let {
     require(it.isString)
     it.content
-}
-
-/** Json parsing validates grammar; this bounded second walk rejects duplicate object keys at every depth. */
-private fun strictSyncObject(bytes: ByteArray, limit: Int): JsonObject {
-    require(bytes.size <= limit)
-    val text = bytes.decodeToString(throwOnInvalidSequence = true)
-    var position = 0
-    fun whitespace() {
-        while (position < text.length && text[position].isWhitespace()) position++
-    }
-    fun string(): String {
-        val start = position++
-        while (text[position] != '"') {
-            if (text[position] == '\\') position++
-            position++
-        }
-        position++
-        return Json.decodeFromString<String>(text.substring(start, position))
-    }
-    fun value(depth: Int) {
-        require(depth <= 8)
-        whitespace()
-        when (text[position]) {
-            '{' -> {
-                position++
-                whitespace()
-                val keys = mutableSetOf<String>()
-                if (text[position] != '}') {
-                    while (true) {
-                        whitespace()
-                        require(keys.add(string()))
-                        whitespace()
-                        position++
-                        value(depth + 1)
-                        whitespace()
-                        if (text[position] != ',') break
-                        position++
-                    }
-                }
-                position++
-            }
-            '[' -> {
-                position++
-                whitespace()
-                if (text[position] != ']') {
-                    while (true) {
-                        value(depth + 1)
-                        whitespace()
-                        if (text[position] != ',') break
-                        position++
-                    }
-                }
-                position++
-            }
-            '"' -> string()
-            else -> while (position < text.length && text[position] !in ",]} \t\r\n") position++
-        }
-    }
-    value(0)
-    return Json.parseToJsonElement(text).jsonObject
 }

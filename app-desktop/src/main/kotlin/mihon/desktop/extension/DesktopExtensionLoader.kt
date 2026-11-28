@@ -8,12 +8,16 @@ import eu.kanade.tachiyomi.network.rethrowSourceControlFailure
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import mihon.domain.error.AppError
+import mihon.domain.sync.session.ZaimanhuaAccessTokenContract
 import tachiyomi.domain.source.service.SourceRegistration
 import tachiyomi.domain.source.service.toSourceAppError
 import java.io.File
 import java.lang.reflect.Modifier
 import java.net.URL
 import java.net.URLClassLoader
+import java.security.CodeSource
+import java.security.MessageDigest
+import java.security.cert.Certificate
 import java.util.ServiceLoader
 import java.util.jar.JarFile
 
@@ -33,7 +37,11 @@ fun DesktopExtensionLoader.readMetaVersionCode(jarFile: java.io.File): Long =
 open class DesktopExtensionLoader(
     val extensionsDirectory: File = File(System.getProperty("user.home"), ".mihon/extensions"),
     private val networkContext: DesktopExtensionNetworkContext = DesktopExtensionNetworkContext(),
+    private val creativeComicRequestGate: CreativeComicRequestGate = CreativeComicRequestGate(),
+    private val creativeComicToken: suspend () -> String? = { null },
 ) {
+    internal var zaimanhuaSessionTrust: ((Source) -> mihon.domain.sync.session.SourceSessionSourceTrust)? = null
+
     private val mutableDiagnostics = mutableListOf<ExtensionLoadDiagnostic>()
     val diagnostics: List<ExtensionLoadDiagnostic> get() = mutableDiagnostics.toList()
 
@@ -76,9 +84,60 @@ open class DesktopExtensionLoader(
         mutableDiagnostics.removeAll { it.jarName == jarFile.name }
         val metadata = readExtensionMeta(jarFile)
         return try {
+            val authenticatedSigner = metadata?.authenticatedSignerSha256?.takeIf { signer ->
+                signer.matches(Regex("[0-9a-f]{64}")) && metadata.pkgName == jarFile.nameWithoutExtension &&
+                    metadata.artifactSha256.matches(Regex("[0-9a-f]{64}")) &&
+                    jarFile.inputStream().use { input ->
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val buffer = ByteArray(8192)
+                        var count = input.read(buffer)
+                        while (count >= 0) {
+                            digest.update(buffer, 0, count)
+                            count = input.read(buffer)
+                        }
+                        digest.digest().joinToString("") { "%02x".format(it) }
+                    } == metadata.artifactSha256
+            }
+            DesktopZaimanhuaSessionAuthority.assertLoadAllowed(
+                if (jarFile.nameWithoutExtension == DesktopZaimanhuaSessionAuthority.PACKAGE) {
+                    DesktopZaimanhuaSessionAuthority.PACKAGE
+                } else {
+                    metadata?.pkgName
+                },
+                metadata?.versionCode,
+                authenticatedSigner,
+                metadata?.strictProvider == true &&
+                    ZaimanhuaAccessTokenContract.matchesVersion(metadata.versionCode, metadata.versionName) &&
+                    metadata.extensionClass == "keiyoushi.source.Generated",
+            )
+            val creativeComicClass = if (
+                authenticatedSigner == CreativeComicBrowserStorage.SIGNER &&
+                metadata?.pkgName == CreativeComicBrowserStorage.PACKAGE &&
+                metadata.versionCode == 106004L && metadata.versionName == "1.6.4" &&
+                metadata.strictProvider && metadata.extensionClass == CreativeComicBrowserStorage.PROVIDER_CLASS
+            ) {
+                CreativeComicJvmCompatibility.resolve(jarFile)
+            } else {
+                null
+            }
             classLoader = ExtensionClassLoader(
                 jarFile.toURI().toURL(),
                 this::class.java.classLoader,
+                creativeComicClass,
+                creativeComicClass?.let {
+                    CreativeComicBrowserStorage.Registration(creativeComicRequestGate, creativeComicToken)
+                },
+                hasZerobywBrowserCompatibility = ZerobywBrowserCompatibility.matchesArtifact(
+                    jarFile,
+                    metadata,
+                    authenticatedSigner,
+                ),
+                installedSourceBrowserCompatibility = InstalledSourceBrowserCompatibility.readArtifact(
+                    jarFile,
+                    metadata,
+                    authenticatedSigner,
+                ),
+                copyMangaAuthorization = CopyMangaBrowserAuthorization.resolve(jarFile, metadata, authenticatedSigner),
             )
             networkContext.register(classLoader, jarFile.nameWithoutExtension)
 
@@ -132,7 +191,13 @@ open class DesktopExtensionLoader(
                     classLoader = classLoader,
                     metadata = metadata,
                     registeredSourceId = registration.sourceId,
-                )
+                    authenticatedSignerSha256 = authenticatedSigner,
+                ).also { loaded ->
+                    zaimanhuaSessionTrust?.let {
+                        DesktopZaimanhuaSessionAuthority.bind(loaded, it)
+                        DesktopZaimanhuaSessionAuthority.ensureBoundWhenPending(metadata?.pkgName, loaded.source)
+                    }
+                }
             }
         } catch (e: Throwable) {
             closeFailedExtensionLoader(classLoader, e)
@@ -304,6 +369,7 @@ data class LoadedExtension(
     val classLoader: ClassLoader,
     val metadata: ExtensionMeta? = null,
     val registeredSourceId: Long? = null,
+    val authenticatedSignerSha256: String? = null,
 )
 
 data class ExtensionLoadDiagnostic(
@@ -370,9 +436,50 @@ internal fun closeFailedExtensionLoader(loader: AutoCloseable?, error: Throwable
  *   - Standard JVM libraries
  */
 internal class ExtensionClassLoader(
-    jarUrl: URL,
+    private val jarUrl: URL,
     parent: ClassLoader,
+    private val creativeComicClass: ByteArray? = null,
+    private val creativeComicStorage: CreativeComicBrowserStorage.Registration? = null,
+    internal val hasZerobywBrowserCompatibility: Boolean = false,
+    internal val installedSourceBrowserCompatibility: InstalledSourceBrowserCompatibility? = null,
+    copyMangaAuthorization: CopyMangaBrowserAuthorization? = null,
 ) : URLClassLoader(arrayOf(jarUrl), parent) {
+    @Volatile
+    internal var copyMangaBrowserAuthorization = copyMangaAuthorization
+        private set
+
+    internal val hasCreativeComicCompatibility: Boolean
+        get() = creativeComicClass != null && creativeComicStorage != null &&
+            findLoadedClass(CreativeComicJvmCompatibility.CLASS_NAME) != null
+
+    override fun findClass(name: String): Class<*> {
+        val adapted = creativeComicClass
+        if (adapted != null && name == CreativeComicJvmCompatibility.CLASS_NAME) {
+            return defineClass(name, adapted, 0, adapted.size, CodeSource(jarUrl, null as Array<Certificate>?))
+        }
+        val copyMangaBytes = copyMangaBrowserAuthorization?.bytes
+        if (copyMangaBytes != null && name == CopyMangaBrowserAuthorization.CLASS_NAME) {
+            return defineClass(
+                name,
+                copyMangaBytes,
+                0,
+                copyMangaBytes.size,
+                CodeSource(jarUrl, null as Array<Certificate>?),
+            )
+        }
+        return super.findClass(name)
+    }
+
+    internal fun creativeComicRegistration(permit: Any): CreativeComicBrowserStorage.Registration {
+        check(CreativeComicBrowserStorage.permitsAccess(permit)) { "CCC source identity unavailable" }
+        return checkNotNull(creativeComicStorage) { "CCC source registration is unavailable" }
+    }
+
+    override fun close() {
+        copyMangaBrowserAuthorization = null
+        creativeComicStorage?.close()
+        super.close()
+    }
 
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
         synchronized(getClassLoadingLock(name)) {

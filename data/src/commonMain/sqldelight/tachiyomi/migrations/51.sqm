@@ -1,0 +1,1 @@
+ALTER TABLE sync_auth_inbox ADD COLUMN local_guard_hmac TEXT;

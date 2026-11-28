@@ -531,11 +531,25 @@ class MangaDetailActionCustomizationTest {
         }
     }
 
+    @Test
+    fun `detail action rail can open the in app view and system browser independently`() = runBlocking {
+        withRow(httpSource = true, webView = true, width = 600) { scene ->
+            scene.clickTag("manga-action-WEB")
+            assertTrue(scene.webViewClicked)
+            assertFalse(scene.browserClicked)
+
+            scene.clickTag("manga-action-page-next")
+            scene.clickTag("manga-action-OPEN_BROWSER")
+            assertTrue(scene.browserClicked)
+        }
+    }
+
     private suspend fun withRow(
         store: DesktopPreferenceStore = DesktopPreferenceStore(DetailActionTestPreferences()),
         httpSource: Boolean = false,
         width: Int = 360,
         fontScale: Float = 1f,
+        webView: Boolean = false,
         block: suspend (Scene) -> Unit,
     ) {
         val previous = Injekt
@@ -560,7 +574,12 @@ class MangaDetailActionCustomizationTest {
                                     onToggleLibrary = { fixture.libraryClicked = true },
                                     onEditFetchInterval = {},
                                     onTracking = {},
-                                    onOpenInBrowser = {},
+                                    onOpenInBrowser = { fixture.browserClicked = true },
+                                    onOpenInWebView = if (webView) {
+                                        { fixture.webViewClicked = true }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                         }
@@ -581,6 +600,8 @@ class MangaDetailActionCustomizationTest {
     private class Scene(context: kotlin.coroutines.CoroutineContext, private val width: Int) {
         private val owners = mutableSetOf<SemanticsOwner>()
         var libraryClicked = false
+        var webViewClicked = false
+        var browserClicked = false
         private val bitmap = ImageBitmap(width, 680)
         private val canvas = Canvas(bitmap)
         val scene = CanvasLayersComposeScene(

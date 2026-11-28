@@ -970,7 +970,7 @@
     <string name="desktop_backup_saved">備份已儲存：%1$s</string>
     <string name="desktop_backup_unsupported_version">備份版本未知或不受支援。</string>
     <string name="desktop_challenge_awaiting">請選擇恢復方式。</string>
-    <string name="desktop_challenge_browser_running">正在等待瀏覽器驗證……</string>
+    <string name="desktop_challenge_browser_running">正在開啟驗證頁面……</string>
     <string name="desktop_challenge_browser_unavailable">無法開啟瀏覽器。請手動匯入 Cookie。</string>
     <string name="desktop_challenge_cancel">取消</string>
     <string name="desktop_challenge_cancelled">驗證已取消。</string>
@@ -978,7 +978,7 @@
     <string name="desktop_challenge_commit_failed">無法儲存已驗證的會話。請重試。</string>
     <string name="desktop_challenge_cookie_count">已儲存的 Cookie 數量</string>
     <string name="desktop_challenge_cookie_names">已儲存的 Cookie 名稱</string>
-    <string name="desktop_challenge_description">請完成此來源的驗證，然後返回通行 Cookie。</string>
+    <string name="desktop_challenge_description">請在瀏覽器視窗中完成網站驗證並繼續瀏覽。驗證僅在該視窗內生效。</string>
     <string name="desktop_challenge_domain">域名</string>
     <string name="desktop_challenge_invalid_cookie">Cookie 缺失或與此域名不匹配。</string>
     <string name="desktop_challenge_manual_cookie">cf_clearance Cookie 值</string>
@@ -989,7 +989,7 @@
     <string name="desktop_challenge_cookie_help_extension">1. 建議：完成驗證後，在目前頁面點擊「Mihon 通行 Cookie 助手」擴充功能並複製 cf_clearance。</string>
     <string name="desktop_challenge_cookie_help_devtools">2. 未安裝擴充功能：按 F12，開啟「應用程式/儲存空間 → Cookie → 目前網域」，複製 cf_clearance 的「值」。</string>
     <string name="desktop_challenge_cookie_help_value_only">3. 此處只貼上「值」；不要包含 cf_clearance=，也不要貼上完整 Cookie 請求標頭。</string>
-    <string name="desktop_challenge_open_browser">開啟瀏覽器</string>
+    <string name="desktop_challenge_open_browser">開啟網站</string>
     <string name="desktop_challenge_recovered">驗證成功。</string>
     <string name="desktop_challenge_retry">重試</string>
     <string name="desktop_challenge_solver_disabled">請在高階設定中啟用 FlareSolverr 以使用此備用方式。</string>

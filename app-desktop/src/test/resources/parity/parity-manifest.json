@@ -28709,7 +28709,7 @@
                 "change": "UNCHANGED"
               },
               "entry": "Desktop DIALOG `source-preferences` production entry -> `app-desktop/src/main/kotlin/mihon/desktop/ui/extension/SourcePreferencesScreen.kt:258` (`private fun EditTextRow(item: EditTextPreference, prefStore: DesktopPreferenceStore) {` / `private fun EditTextRow(item: EditTextPreference, prefStore: DesktopPreferenceStore) {`).",
-              "feedback": "The action-specific Desktop production consumer is committed; confirmation policy is `NONE`. EX-01 owns only the remaining upstream-parity delta."
+              "feedback": "Desktop preserves original preference click/change callbacks and the actual source preferenceKey store through IO execution, lifecycle admission, rejected or self-written values, and masked inputs. SourcePreferenceCallbackWiringTest and SourcePreferenceNamespaceIntegrationTest cover real UI and extension-loader integration. Broader source-setting parity remains PARTIAL under EX-01; callback completion is not an authentication-success claim."
             }
           ],
           "sourceEntryIds": {
@@ -29856,7 +29856,7 @@
           "solver failure empty cookies and malformed response preserve old credentials"
         ],
         "app-desktop/src/test/kotlin/mihon/desktop/ui/cloudflare/DesktopChallengeLoginWiringTest.kt": [
-          "controller manual solver cancel and retry actions obey state and current resolver"
+          "a challenged HTTP request releases without retry after the verification page opens"
         ]
       }
     },
@@ -29907,14 +29907,14 @@
           "kind": "PLATFORM_ADAPTER",
           "path": "app-desktop/src/main/kotlin/mihon/desktop/network/DesktopCloudflareInterceptor.kt",
           "symbol": "typealias DesktopCloudflareInterceptor",
-          "line": 61
+          "line": 68
         }
       ],
       "DESKTOP_CONSUMER": [
         {
           "path": "app-desktop/src/main/kotlin/mihon/desktop/platform/DesktopNetworkHelper.kt",
           "symbol": "class DesktopNetworkHelper(",
-          "line": "66"
+          "line": "69"
         }
       ],
       "FIXTURE": [
@@ -57282,7 +57282,7 @@
         "cookie header commits through the real jar before exact source retry"
       ],
       "app-desktop/src/test/kotlin/mihon/desktop/ui/cloudflare/DesktopChallengeLoginWiringTest.kt": [
-        "controller manual solver cancel and retry actions obey state and current resolver"
+        "a challenged HTTP request releases without retry after the verification page opens"
       ],
       "app-desktop/src/test/kotlin/mihon/desktop/ui/extension/ExtensionDetailsPreferencesWiringTest.kt": [
         "details waits for authoritative removal and keeps desktop capabilities"
@@ -57357,7 +57357,7 @@
             "cookie header commits through the real jar before exact source retry"
           ],
           "app-desktop/src/test/kotlin/mihon/desktop/ui/cloudflare/DesktopChallengeLoginWiringTest.kt": [
-            "controller manual solver cancel and retry actions obey state and current resolver"
+            "a challenged HTTP request releases without retry after the verification page opens"
           ],
           "app-desktop/src/test/kotlin/mihon/desktop/ui/extension/ExtensionDetailsPreferencesWiringTest.kt": [
             "details waits for authoritative removal and keeps desktop capabilities"
@@ -57406,7 +57406,7 @@
           "cookie header commits through the real jar before exact source retry"
         ],
         "app-desktop/src/test/kotlin/mihon/desktop/ui/cloudflare/DesktopChallengeLoginWiringTest.kt": [
-          "controller manual solver cancel and retry actions obey state and current resolver"
+          "a challenged HTTP request releases without retry after the verification page opens"
         ],
         "app-desktop/src/test/kotlin/mihon/desktop/ui/extension/ExtensionDetailsPreferencesWiringTest.kt": [
           "details waits for authoritative removal and keeps desktop capabilities"

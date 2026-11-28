@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -37,6 +38,8 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -286,6 +289,7 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
                 ?.requiresApkReconversion(sourceId) == true
         }
         val scope = rememberCoroutineScope()
+        val browserSnackbar = remember { SnackbarHostState() }
         val lastUsedRecorder = sourceExtensionLookup?.let { extensionLookup ->
             val preferences = dependencies.appPreferences
             remember(preferences, extensionLookup) { DesktopSourceLastUsedRecorder(preferences, extensionLookup) }
@@ -354,7 +358,11 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
         LaunchedEffect(resultFilter) { catalogGridState.scrollToItem(0) }
         var openingMangaUrl by remember { mutableStateOf<String?>(null) }
         val loginController = remember(queryCoordinator, dependencies.sourceLoginSessionFactory) {
-            DesktopSourceLoginController(dependencies.sourceLoginSessionFactory, queryCoordinator)
+            DesktopSourceLoginController(
+                dependencies.sourceLoginSessionFactory,
+                queryCoordinator,
+                isCurrentSource = { id, original -> sourceManager.get(id) === original },
+            )
         }
         val recoveryController = remember(queryCoordinator, loginController) {
             SourceBrowseRecoveryController(queryCoordinator, loginController)
@@ -365,7 +373,7 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
         val loginCopy = remember { desktopSourceLoginCopy { it.localized() } }
         val initialLoginState = LocalSourceLoginDialogInitialState.current
         var sourceLoginUiState by remember { mutableStateOf(initialLoginState) }
-        val testModePort = remember(queryCoordinator, scope, loginUiActions) {
+        val testModePort = remember(queryCoordinator, scope, loginUiActions, source) {
             SourceBrowseTestModeObservationPort(
                 sourceId,
                 queryCoordinator,
@@ -373,6 +381,7 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
                 currentLogin = { sourceLoginUiState },
                 setLogin = { sourceLoginUiState = it },
                 loginActions = loginUiActions,
+                pageSource = source,
             )
         }
         DisposableEffect(testModePort) {
@@ -485,6 +494,7 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
         }
 
         Scaffold(
+            snackbarHost = { SnackbarHost(browserSnackbar) },
             topBar = {
                 TopAppBar(
                     title = { Text(source?.name ?: MR.strings.browse.localized()) },
@@ -494,6 +504,25 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
                         }
                     },
                     actions = {
+                        if (source is eu.kanade.tachiyomi.source.online.HttpSource) {
+                            IconButton(onClick = {
+                                val selected = source
+                                scope.launch {
+                                    val result =
+                                        openSourceBrowserEntry(dependencies.sourceBrowserEntry, sourceId, selected) {
+                                            selected.getHomeUrl()
+                                        }
+                                    if (result.isFailure) {
+                                        browserSnackbar.currentSnackbarData?.dismiss()
+                                        browserSnackbar.showSnackbar(
+                                            sourceBrowserEntryFailureMessage(result.exceptionOrNull()),
+                                        )
+                                    }
+                                }
+                            }) {
+                                Icon(Icons.Default.Language, MR.strings.action_open_in_web_view.localized())
+                            }
+                        }
                         IconButton(onClick = { searchActive = true }) {
                             Icon(Icons.Default.Search, MR.strings.action_search.localized())
                         }

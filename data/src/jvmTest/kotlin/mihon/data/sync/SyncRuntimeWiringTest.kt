@@ -1744,6 +1744,10 @@ class SyncRuntimeWiringTest {
                 val runtime = setup.runtime
                 val driver = f.storage.driver
                 val runs = runtime.runStore
+                runtime.stopPanel()
+                listOf("sync_auth_scopes", "sync_auth_outbox", "sync_auth_inbox").forEach { table ->
+                    driver.execute(null, "DROP TABLE $table", 0)
+                }
                 driver.execute(null, "DROP TABLE sync_favorite_date_imports", 0)
                 driver.execute(null, "PRAGMA user_version = 49", 0)
                 val broken = runtime.coordinator.synchronize(SyncTrigger.PERIODIC)

@@ -214,7 +214,7 @@
     <string name="desktop_extension_remove_confirmation">移除“%s”及其所有来源？此操作无法撤销。</string>
     <string name="desktop_source_preferences_missing">该图源已不可用。</string>
     <string name="desktop_source_preferences_non_configurable">该图源未提供设置。</string>
-    <string name="desktop_source_preferences_setup_failed">无法加载图源设置：%s</string>
+    <string name="desktop_source_preferences_setup_failed">无法加载图源设置，请重新打开后重试。</string>
     <string name="desktop_source_preferences_empty">该图源没有设置项。</string>
     <string name="untrusted_extension">插件未受信任</string>
     <string name="untrusted_extension_message">恶意插件可能会读取所有登录的账号或执行任意代码。
@@ -1301,7 +1301,7 @@
     <string name="desktop_extension_repo_delete_consequence">此仓库中的插件将不再可用。</string>
     <string name="desktop_language_follow_system">跟随系统语言</string>
     <string name="desktop_challenge_awaiting">请选择恢复方式。</string>
-    <string name="desktop_challenge_browser_running">正在等待浏览器验证……</string>
+    <string name="desktop_challenge_browser_running">正在打开验证页面……</string>
     <string name="desktop_challenge_browser_unavailable">无法打开浏览器。请手动导入 Cookie。</string>
     <string name="desktop_challenge_cancel">取消</string>
     <string name="desktop_challenge_cancelled">验证已取消。</string>
@@ -1309,12 +1309,12 @@
     <string name="desktop_challenge_commit_failed">无法保存已验证的会话。请重试。</string>
     <string name="desktop_challenge_cookie_count">已保存的 Cookie 数量</string>
     <string name="desktop_challenge_cookie_names">已保存的 Cookie 名称</string>
-    <string name="desktop_challenge_description">请完成此来源的验证，然后返回通行 Cookie。</string>
+    <string name="desktop_challenge_description">请在浏览器窗口中完成网站验证并继续浏览。验证仅在该窗口内生效。</string>
     <string name="desktop_challenge_domain">域名</string>
     <string name="desktop_challenge_invalid_cookie">Cookie 缺失或与此域名不匹配。</string>
     <string name="desktop_challenge_manual_placeholder">粘贴 Cookie 值</string>
     <string name="desktop_challenge_manual_running">正在导入 Cookie……</string>
-    <string name="desktop_challenge_open_browser">打开浏览器</string>
+    <string name="desktop_challenge_open_browser">打开网站</string>
     <string name="desktop_challenge_recovered">验证成功。</string>
     <string name="desktop_challenge_retry">重试</string>
     <string name="desktop_challenge_solver_disabled">请在高级设置中启用 FlareSolverr 以使用此备用方式。</string>

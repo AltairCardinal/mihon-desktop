@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.paging.Pager
@@ -23,6 +24,7 @@ import eu.kanade.domain.track.interactor.AddTracks
 import eu.kanade.presentation.util.ioCoroutineScope
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.network.SourceCompatibilityException
 import eu.kanade.tachiyomi.network.SourceFailureIdentity
 import eu.kanade.tachiyomi.network.SourceOperationPhase
@@ -35,6 +37,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
@@ -108,7 +111,8 @@ class BrowseSourceScreenModel(
 
     var displayMode by sourcePreferences.sourceDisplayMode().asState(screenModelScope)
 
-    val source = sourceManager.getOrStub(sourceId)
+    var source by mutableStateOf(sourceManager.getOrStub(sourceId))
+        private set
     private var queryGeneration = 0L
     private val pagingScope = pagerCoroutineScope ?: ioCoroutineScope
 
@@ -173,20 +177,35 @@ class BrowseSourceScreenModel(
         if (!getIncognitoState.await(sourceId)) {
             sourcePreferences.lastUsedSource().set(sourceId)
         }
+        if (sourceId == CreativeComicAndroidClient.SOURCE_ID) {
+            screenModelScope.launch {
+                sourceManager.querySources.collect { entries ->
+                    val replacement = entries.firstOrNull {
+                        extensionManager.pinCreativeComicPublication(it) != null
+                    }
+                    if (replacement != null && replacement !== source) {
+                        source = replacement
+                        resetFilters()
+                    }
+                }
+            }
+        }
     }
 
     /**
      * Flow of Pager flow tied to [State.listing]
      */
     val hideInLibraryItems = sourcePreferences.hideInLibraryItems().get()
-    val mangaPagerFlowFlow = state.map { Triple(it.listing, it.filterError, it.failureIdentity) }
+    val mangaPagerFlowFlow = state.map { Triple(it.listing, it.filterError, it.sourceMetadata to it.failureIdentity) }
         .distinctUntilChanged()
-        .map { (listing, filterError, identity) ->
+        .map { (listing, filterError, presentation) ->
+            val (metadata, identity) = presentation
+            val pagerSource = metadata?.source ?: source
             val generation = ++queryGeneration
             // One access at the raw page boundary requests at most one nonempty source page.
             Pager(PagingConfig(pageSize = 25, prefetchDistance = 1)) {
                 SharedSourcePagingSource(
-                    source = source,
+                    source = pagerSource,
                     sourceId = sourceId,
                     failureIdentity = identity ?: SourceFailureIdentity(sourceId = sourceId),
                     listing = listing,

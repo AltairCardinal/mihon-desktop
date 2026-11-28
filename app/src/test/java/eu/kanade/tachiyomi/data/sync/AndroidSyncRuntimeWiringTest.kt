@@ -20,6 +20,9 @@ import eu.kanade.tachiyomi.data.library.CreatorDiscoveryJob
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.di.AppModule
 import eu.kanade.tachiyomi.di.PreferenceModule
+import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
+import eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases
 import eu.kanade.tachiyomi.network.NetworkHelper
 import io.mockk.coEvery
 import io.mockk.every
@@ -38,6 +41,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,6 +54,7 @@ import mihon.domain.sync.runtime.SyncRunResult
 import mihon.domain.sync.runtime.SyncRunStatus
 import mihon.domain.sync.runtime.SyncTrigger
 import mihon.domain.sync.security.SyncSecureStore
+import okhttp3.OkHttp
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -85,7 +90,9 @@ import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.registry.default.DefaultRegistrar
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE, application = Application::class)
@@ -125,6 +132,7 @@ class AndroidSyncRuntimeWiringTest {
     fun `real application onCreate invokes the asynchronous sync entry`() {
         mockkConstructor(AppModule::class, PreferenceModule::class, DomainModule::class)
         mockkObject(GlobalExceptionHandler.Companion, Notifications, CreatorDiscoveryJob.Companion)
+        mockkObject(AndroidCookieSessions, AndroidCookieWebViewReleases)
         mockkStatic(Application::class)
         val diagnosticStore = mockk<DiagnosticStore>()
         try {
@@ -132,6 +140,7 @@ class AndroidSyncRuntimeWiringTest {
                 with(anyConstructed<AppModule>()) { any<InjektRegistrar>().registerInjectables() }
             } answers {
                 Injekt.addSingleton(diagnosticStore)
+                Injekt.addSingleton<SyncSecureStore>(mockk())
             }
             every {
                 with(anyConstructed<PreferenceModule>()) { any<InjektRegistrar>().registerInjectables() }
@@ -141,6 +150,9 @@ class AndroidSyncRuntimeWiringTest {
             } returns Unit
             every { GlobalExceptionHandler.initialize(any(), any()) } returns Unit
             every { Notifications.createChannels(any()) } returns Unit
+            every { AndroidCookieSessions.beginInitialization() } returns Unit
+            every { AndroidCookieSessions.initialize(any(), any(), any()) } returns Unit
+            every { AndroidCookieWebViewReleases.install(any()) } returns Unit
             every { Application.getProcessName() } returns context.packageName
             val sentinel = IllegalStateException("End of isolated startup fixture")
             every { CreatorDiscoveryJob.schedule(any()) } throws sentinel
@@ -158,6 +170,7 @@ class AndroidSyncRuntimeWiringTest {
         } finally {
             DiagnosticEvents.uninstall(diagnosticStore)
             unmockkStatic(Application::class)
+            unmockkObject(AndroidCookieSessions, AndroidCookieWebViewReleases)
             unmockkObject(GlobalExceptionHandler.Companion, Notifications, CreatorDiscoveryJob.Companion)
             unmockkConstructor(AppModule::class, PreferenceModule::class, DomainModule::class)
         }
@@ -165,6 +178,7 @@ class AndroidSyncRuntimeWiringTest {
 
     @Test
     fun `DomainModule and production worker share the same unconfigured runtime`() = runBlocking {
+        OkHttp.initialize(context)
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             Database.Schema.create(driver)
             val database = Database(
@@ -177,7 +191,10 @@ class AndroidSyncRuntimeWiringTest {
                 networkCalls.incrementAndGet()
                 error("Unconfigured synchronization must not use the network")
             }.build()
-            val network = mockk<NetworkHelper> { every { this@mockk.client } returns client }
+            val network = mockk<NetworkHelper> {
+                every { this@mockk.client } returns client
+                every { cookieJar } returns mockk()
+            }
             Injekt.addSingleton(context)
             Injekt.addSingleton<DatabaseHandler>(AndroidDatabaseHandler(database, driver))
             Injekt.importModule(PreferenceModule(context))
@@ -186,6 +203,7 @@ class AndroidSyncRuntimeWiringTest {
             val sources = mockk<SourceManager>()
             every { sources.get(any()) } returns null
             Injekt.addSingleton(sources)
+            Injekt.addSingleton<ExtensionManager>(mockk())
             Injekt.importModule(DomainModule())
             val runtime = Injekt.get<SyncRuntime>()
             val configuredRepository = eu.kanade.tachiyomi.BuildConfig.SYNC_ACCEPTANCE_REPOSITORY
@@ -392,8 +410,7 @@ class AndroidSyncRuntimeWiringTest {
             calls++
             SyncRunResult(SyncRunStatus.SKIPPED)
         }
-        coEvery { runtime.hasResumableRun() } returnsMany listOf(true, false)
-        coEvery { runtime.isRecoveryDue() } returns true
+        coEvery { runtime.scheduledRecoveryDelayMillis(any()) } returns 0L
         coEvery { runtime.resumeIfNeeded() } returns true
         val worker = TestListenableWorkerBuilder<SyncWorker>(context)
             .setInputData(workDataOf(SyncWorker.RECOVERY_KEY to true))
@@ -407,7 +424,7 @@ class AndroidSyncRuntimeWiringTest {
     fun `recovery worker retains its durable wake while authorization or local recovery remains`() = runBlocking {
         val runtime = runtime { SyncRunResult(SyncRunStatus.SKIPPED) }
         coEvery { runtime.hasResumableRun() } returns true
-        coEvery { runtime.isRecoveryDue() } returns true
+        coEvery { runtime.scheduledRecoveryDelayMillis(any()) } returns 0L
         coEvery { runtime.resumeIfNeeded() } returns true
         val worker = TestListenableWorkerBuilder<SyncWorker>(context)
             .setInputData(workDataOf(SyncWorker.RECOVERY_KEY to true))
@@ -420,8 +437,7 @@ class AndroidSyncRuntimeWiringTest {
     @Test
     fun `foreground local recovery schedules a durable wake without a coordinator completion`() = runBlocking {
         val runtime = runtime { SyncRunResult(SyncRunStatus.SKIPPED) }
-        coEvery { runtime.hasResumableRun() } returns true
-        coEvery { runtime.recoveryDelayMillis() } returns 15_000L
+        coEvery { runtime.scheduledRecoveryDelayMillis(any()) } returns 15_000L
         coEvery { runtime.resumeIfNeeded() } returns true
 
         AndroidSyncScheduler(context, runtime).resumeIfNeeded(scope).join()
@@ -450,8 +466,7 @@ class AndroidSyncRuntimeWiringTest {
             calls++
             SyncRunResult(SyncRunStatus.SKIPPED)
         }
-        coEvery { runtime.hasResumableRun() } returns true
-        coEvery { runtime.isRecoveryDue() } returns false
+        coEvery { runtime.scheduledRecoveryDelayMillis(any()) } returns 15_000L
         val worker = TestListenableWorkerBuilder<SyncWorker>(context)
             .setInputData(workDataOf(SyncWorker.RECOVERY_KEY to true))
             .build()
@@ -463,7 +478,7 @@ class AndroidSyncRuntimeWiringTest {
     @Test
     fun `manual network failure schedules a durable recovery wake`() = runBlocking {
         val runtime = runtime { SyncRunResult(SyncRunStatus.FAILED, problem = SyncRunProblem.NETWORK) }
-        coEvery { runtime.recoveryDelayMillis() } returns 15_000L
+        coEvery { runtime.scheduledRecoveryDelayMillis(any()) } returns 15_000L
         runtime.preferences.startup.set(false)
         AndroidSyncScheduler(context, runtime).start(scope)
 
@@ -506,14 +521,13 @@ class AndroidSyncRuntimeWiringTest {
             awaitCancellation()
         }
         val checks = AtomicInteger()
-        coEvery { runtime.hasResumableRun() } answers {
+        coEvery { runtime.scheduledRecoveryDelayMillis(any()) } answers {
             if (checks.incrementAndGet() == 1) {
                 failedCheck.complete(Unit)
                 throw IllegalStateException("Temporary secure storage failure")
             }
-            true
+            15_000L
         }
-        coEvery { runtime.recoveryDelayMillis() } returns 15_000L
         AndroidSyncScheduler(context, runtime).start(scope)
         withTimeout(5_000) { startupEntered.await() }
 
@@ -532,6 +546,61 @@ class AndroidSyncRuntimeWiringTest {
         }
         assertTrue(checks.get() >= 2)
         assertEquals(15_000L, property(spec(info), "initialDelay"))
+    }
+
+    @Test
+    fun `a running recovery worker can schedule its network retry before returning`() = runBlocking {
+        val startup = CompletableDeferred<Unit>()
+        val startupDeadlineChecked = CompletableDeferred<Unit>()
+        val returnedFromExchange = CompletableDeferred<Unit>()
+        val releaseWorker = CompletableDeferred<Unit>()
+        val armed = AtomicBoolean()
+        val deadline = AtomicLong()
+        val runtime = runtime {
+            deadline.set(15_000L)
+            SyncRunResult(SyncRunStatus.FAILED, problem = SyncRunProblem.NETWORK)
+        }
+        runtime.preferences.startup.set(false)
+        coEvery { runtime.scheduledRecoveryDelayMillis(any()) } answers {
+            if (armed.get()) {
+                deadline.get()
+            } else {
+                startupDeadlineChecked.complete(Unit)
+                null
+            }
+        }
+        coEvery { runtime.resumeIfNeeded() } coAnswers {
+            if (!armed.get()) {
+                startup.complete(Unit)
+                false
+            } else {
+                runtime.coordinator.synchronize(SyncTrigger.RECOVERY)
+                returnedFromExchange.complete(Unit)
+                releaseWorker.await()
+                true
+            }
+        }
+        AndroidSyncScheduler(context, runtime).start(scope)
+        withTimeout(5_000) { startup.await() }
+        withTimeout(5_000) { startupDeadlineChecked.await() }
+        armed.set(true)
+        val request = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setInputData(workDataOf(SyncWorker.RECOVERY_KEY to true)).build()
+        manager.enqueueUniqueWork(AndroidSyncScheduler.RECOVERY_WORK_NAME, ExistingWorkPolicy.KEEP, request)
+            .result.get(5, TimeUnit.SECONDS)
+        try {
+            withTimeout(5_000) { returnedFromExchange.await() }
+            assertEquals(WorkInfo.State.RUNNING, manager.getWorkInfoById(request.id).get()?.state)
+            withTimeout(5_000) {
+                while (manager.getWorkInfosForUniqueWork(AndroidSyncScheduler.RECOVERY_WORK_NAME).get()
+                        .none { it.id != request.id && it.state == WorkInfo.State.BLOCKED }
+                ) {
+                    delay(25)
+                }
+            }
+        } finally {
+            releaseWorker.complete(Unit)
+        }
     }
 
     @Test
@@ -565,10 +634,11 @@ class AndroidSyncRuntimeWiringTest {
         return mockk<SyncRuntime> {
             every { this@mockk.coordinator } returns coordinator
             every { this@mockk.preferences } returns prefs
-            coEvery { this@mockk.hasResumableRun() } returns false
-            coEvery { this@mockk.isRecoveryDue() } returns false
-            coEvery { this@mockk.recoveryDelayMillis() } returns 0
+            every { this@mockk.sourceSessionWake } returns MutableStateFlow(0L)
+            coEvery { this@mockk.observeLocalSourceChanges() } returns Unit
+            coEvery { this@mockk.scheduledRecoveryDelayMillis(any()) } returns null
             coEvery { this@mockk.resumeIfNeeded() } returns false
+            coEvery { this@mockk.hasResumableRun() } returns false
         }.also { Injekt.addSingleton(it) }
     }
 

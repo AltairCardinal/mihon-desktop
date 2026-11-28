@@ -432,7 +432,9 @@ private fun SourceSwitchPreference(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (source.source is ConfigurableSource) {
+                if (source.source is ConfigurableSource ||
+                    source.source is eu.kanade.tachiyomi.source.online.HttpSource
+                ) {
                     IconButton(onClick = { onClickSourcePreferences(source.presentation.id) }) {
                         Icon(
                             imageVector = Icons.Outlined.Settings,

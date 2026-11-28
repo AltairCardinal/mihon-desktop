@@ -371,8 +371,18 @@ internal object ExtensionLoader {
             )
         }
 
+        val sessionArtifact = java.io.File(appInfo.sourceDir)
+        val sessionArtifactLength = sessionArtifact.length()
+        val sessionArtifactModifiedAt = sessionArtifact.lastModified()
         val classLoader = try {
             guardSourceOperation(SourceOperationPhase.CONSTRUCTION) {
+                eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.assertLoadAllowed(
+                    context,
+                    pkgName,
+                    versionCode,
+                    getCurrentSigner(pkgInfo),
+                    sessionArtifact,
+                )
                 classLoaderFactory(appInfo.sourceDir, context.classLoader)
             }
         } catch (e: Throwable) {
@@ -428,6 +438,42 @@ internal object ExtensionLoader {
             else -> "all"
         }
 
+        val currentSigner = getCurrentSigner(pkgInfo)
+        try {
+            AndroidCopyMangaBrowserAuthorization.bindIfPinned(
+                pkgName,
+                versionCode,
+                currentSigner,
+                sessionArtifact,
+                classLoader,
+                sources,
+            )
+            CreativeComicAndroidClient.bindIfPinned(
+                pkgName,
+                versionCode,
+                currentSigner,
+                sessionArtifact,
+                classLoader,
+                sources,
+            )
+            eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.bindIfPinned(
+                pkgName,
+                versionCode,
+                currentSigner,
+                sessionArtifact,
+                classLoader,
+                sources,
+            )
+            eu.kanade.tachiyomi.data.sync.AndroidZaimanhuaSessionAuthority.ensureBoundWhenPending(
+                context,
+                pkgName,
+                sources,
+            )
+        } catch (error: Throwable) {
+            error.rethrowSourceControlFailure()
+            return failure(SourceCompatibilityException(error, SourceOperationPhase.CONSTRUCTION))
+        }
+
         val extension = Extension.Installed(
             name = extName,
             pkgName = pkgName,
@@ -440,6 +486,10 @@ internal object ExtensionLoader {
             pkgFactory = appInfo.metaData.getString(METADATA_SOURCE_FACTORY),
             icon = appInfo.loadIcon(pkgManager),
             isShared = extensionInfo.isShared,
+            authenticatedSignerSha256 = currentSigner,
+            sourceSessionArtifactPath = sessionArtifact.absolutePath,
+            sourceSessionArtifactLength = sessionArtifactLength,
+            sourceSessionArtifactModifiedAt = sessionArtifactModifiedAt,
         )
         return LoadResult.Success(extension)
     }
@@ -481,7 +531,7 @@ internal object ExtensionLoader {
      * @param pkgInfo The package info of the application.
      * @return List SHA256 digest of the signatures
      */
-    private fun getSignatures(pkgInfo: PackageInfo): List<String>? {
+    internal fun getSignatures(pkgInfo: PackageInfo): List<String>? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val signingInfo = pkgInfo.signingInfo ?: return null
             if (signingInfo.hasMultipleSigners()) {
@@ -495,6 +545,17 @@ internal object ExtensionLoader {
         }
             ?.map { Hash.sha256(it.toByteArray()) }
             ?.toList()
+    }
+
+    /** History is valid trust input, but a session identity must name the actual loaded APK signer. */
+    internal fun getCurrentSigner(pkgInfo: PackageInfo): String? {
+        val signers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures
+        }
+        return signers?.singleOrNull()?.let { Hash.sha256(it.toByteArray()) }
     }
 
     /**

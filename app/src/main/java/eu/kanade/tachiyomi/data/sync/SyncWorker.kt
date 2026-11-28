@@ -22,12 +22,12 @@ class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val runtime = Injekt.get<SyncRuntime>()
         val recovery = inputData.getBoolean(RECOVERY_KEY, false)
-        val resumable = recovery && runtime.hasResumableRun()
-        if (recovery && (!resumable || !runtime.isRecoveryDue())) {
+        if (recovery) {
+            val delayMillis = runtime.scheduledRecoveryDelayMillis() ?: return Result.success()
             // WorkManager may wake this request before its persisted deadline (for
             // example after a constraint change). Keep the durable wake alive so a
             // premature wake cannot silently discard recovery.
-            return if (resumable) Result.retry() else Result.success()
+            if (delayMillis > 0L) return Result.retry()
         }
         try {
             setForeground(getForegroundInfo())

@@ -1,7 +1,10 @@
 package mihon.desktop.ui.extension
 
-import mihon.domain.extension.service.ExtensionInstallArbiter
-import java.io.File
+import eu.kanade.tachiyomi.source.online.HttpSource
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
@@ -13,29 +16,56 @@ import mihon.desktop.extension.DesktopExtensionInstallStart
 import mihon.desktop.extension.DesktopExtensionManager
 import mihon.desktop.extension.ExtensionOrigin
 import mihon.desktop.extension.InstalledExtension
-import eu.kanade.tachiyomi.source.online.HttpSource
 import mihon.domain.error.AppError
 import mihon.domain.extension.model.ExtensionArtifact
-import mihon.domain.extension.model.ExtensionCatalogResult
 import mihon.domain.extension.model.ExtensionCatalogEntry
+import mihon.domain.extension.model.ExtensionCatalogResult
 import mihon.domain.extension.model.ExtensionCompatibility
 import mihon.domain.extension.model.RepositoryCatalogFailure
 import mihon.domain.extension.model.RepositoryIdentity
 import mihon.domain.extension.presentation.ExtensionPresentationInstallStep
 import mihon.domain.extension.presentation.ExtensionPresentationOptions
+import mihon.domain.extension.service.ExtensionInstallArbiter
 import mihon.domain.extension.service.ExtensionInstallState
 import mihon.domain.extension.service.ExtensionUpdatePolicy
-import io.mockk.coEvery
-import io.mockk.every
-import io.mockk.mockk
-import io.mockk.verify
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.File
 
 class DesktopExtensionPresentationProjectionTest {
+    @Test
+    fun `same version can restore a legacy installs missing signer through its original repository`() {
+        val fingerprint = "ab".repeat(32)
+        val pkg = "fixture.legacy"
+        val repo = "https://ok.example"
+        val item = installed(pkg, repo).copy(repoFingerprint = fingerprint)
+        val metadata = mihon.desktop.extension.ExtensionMeta(
+            pkg,
+            item.versionCode,
+            item.versionName,
+            repoUrl = repo,
+            repoFingerprint = fingerprint,
+        )
+        val candidate = available(
+            pkg,
+            code = item.versionCode,
+        ).copy(versionName = item.versionName, repoFingerprint = fingerprint)
+        fun offered(meta: mihon.desktop.extension.ExtensionMeta, available: DesktopAvailableExtension): Boolean {
+            val source = item.copy(metadataSnapshot = meta)
+            val port = port(listOf(source), mihon.domain.extension.service.SharedExtensionUpdatePolicy)
+            val catalog =
+                DesktopExtensionCatalogState(ExtensionCatalogResult(emptyList(), emptyList()), listOf(available))
+            return port.project(catalog).installed.single().presentation.hasUpdate
+        }
+        assertTrue(offered(metadata, candidate))
+        assertFalse(offered(metadata.copy(authenticatedSignerSha256 = fingerprint), candidate))
+        assertFalse(offered(metadata, candidate.copy(repoFingerprint = "de".repeat(32))))
+        assertFalse(offered(metadata, candidate.copy(versionCode = 0)))
+    }
+
     @Test
     fun `equivalent owner fingerprints preserve update candidates and successful empty decisions`() {
         val repository = RepositoryIdentity("https://ok.example", "Owner", "aabb")
@@ -97,7 +127,11 @@ class DesktopExtensionPresentationProjectionTest {
         )
         val obsolete = installed("pkg.obsolete", repo = "https://incompatible.example")
         val httpSource = mockk<HttpSource> {
-            every { id } returns 42; every { lang } returns "en"; every { name } returns "Installed"; every { baseUrl } returns "https://installed.example"
+            every { id } returns 42
+            every { lang } returns "en"
+            every { name } returns "Installed"
+            every { baseUrl } returns
+                "https://installed.example"
         }
         val custom = installed("pkg.custom", repo = "", sources = listOf(httpSource))
         val failed = installed("pkg.failed", repo = "https://failed.example")

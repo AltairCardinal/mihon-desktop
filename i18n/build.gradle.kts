@@ -19,6 +19,7 @@ kotlin {
         commonMain {
             dependencies {
                 api(libs.moko.core)
+                api(projects.i18nSourceSession)
             }
         }
     }

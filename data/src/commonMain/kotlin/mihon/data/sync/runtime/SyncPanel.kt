@@ -5,6 +5,9 @@ import mihon.data.sync.auth.DiscoveredSyncSpace
 import mihon.data.sync.auth.SyncAppInstallation
 import mihon.data.sync.auth.SyncDiscoveryProblem
 import mihon.data.sync.inbox.SyncPendingItem
+import mihon.data.sync.session.AuthConflictChoice
+import mihon.data.sync.session.AuthScopeConflictOption
+import mihon.data.sync.session.AuthScopeDeliveryState
 import mihon.domain.sync.SyncCancellationDecision
 import mihon.domain.sync.auth.GitHubAuthFailureReason
 import mihon.domain.sync.auth.GitHubDeviceCode
@@ -143,6 +146,14 @@ sealed interface SyncFailureLogStatus {
     data class SaveFailed(override val runId: String, override val failedEntries: Long) : SyncFailureLogStatus
 }
 
+data class SyncSourceSessionSummary(
+    val sourceId: Long,
+    val deliveryState: AuthScopeDeliveryState,
+    val supportsHotApply: Boolean,
+    val conflictOptions: List<AuthScopeConflictOption> = emptyList(),
+    val lastError: String? = null,
+)
+
 data class SyncPanelState(
     val visible: Boolean = false,
     val page: SyncPanelPage = SyncPanelPage.MAIN,
@@ -252,6 +263,10 @@ data class SyncPanelState(
     val diagnosticSnapshot: SyncDiagnosticSnapshot? = null,
     val diagnosticPath: String? = null,
     val diagnosticFeedback: SyncDiagnosticFeedback? = null,
+    val sourceSessionsEnabled: Boolean = true,
+    val sourceSessionsPreferenceError: Boolean = false,
+    val sourceSessionsStates: List<SyncSourceSessionSummary> = emptyList(),
+    val sourceSessionActionBusy: Boolean = false,
 ) {
     val queuedTotal: Long get() = queuedMembership + queuedReading
     val canOpenRecovery: Boolean get() = true
@@ -326,6 +341,12 @@ sealed interface SyncPanelAction {
     data object ResumeImport : SyncPanelAction
     data class SetPeriod(val minutes: Int) : SyncPanelAction
     data class SetStartup(val enabled: Boolean) : SyncPanelAction
+    data class SetSourceSessionsEnabled(val enabled: Boolean) : SyncPanelAction
+    data class ResolveSourceSessionConflict(
+        val sourceId: Long,
+        val choice: AuthConflictChoice,
+    ) : SyncPanelAction
+    data class RevokeSourceSessionAcrossDevices(val sourceId: Long) : SyncPanelAction
     data class SetDeviceName(val name: String) : SyncPanelAction
     data object BeginSetup : SyncPanelAction
     data object Authorize : SyncPanelAction
@@ -341,6 +362,7 @@ sealed interface SyncPanelAction {
         val protection: SyncCreateProtection,
         val password: String,
         val riskAcknowledged: Boolean,
+        val sourceSessionsEnabled: Boolean = true,
     ) : SyncPanelAction {
         override fun toString(): String = "SubmitCreateSpace(contextId=$contextId, protection=$protection, <redacted>)"
     }

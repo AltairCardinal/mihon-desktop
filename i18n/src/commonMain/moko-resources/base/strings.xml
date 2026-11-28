@@ -461,7 +461,7 @@
     <string name="desktop_extension_remove_confirmation">Remove “%s” and all its sources? This cannot be undone.</string>
     <string name="desktop_source_preferences_missing">Source is no longer available.</string>
     <string name="desktop_source_preferences_non_configurable">This source does not provide settings.</string>
-    <string name="desktop_source_preferences_setup_failed">Unable to load source settings: %s</string>
+    <string name="desktop_source_preferences_setup_failed">Unable to load source settings. Reopen the source settings to try again.</string>
     <string name="desktop_source_preferences_empty">This source has no settings.</string>
     <string name="ext_remove">Remove</string>
     <string name="ext_confirm_remove">Remove Extension?</string>
@@ -1157,10 +1157,10 @@
     <string name="information_cloudflare_bypass_failure">Failed to bypass Cloudflare</string>
     <string name="information_cloudflare_help">Tap here for help with Cloudflare</string>
     <string name="desktop_challenge_title">Source verification</string>
-    <string name="desktop_challenge_description">Complete verification for this source, then return the clearance cookie.</string>
+    <string name="desktop_challenge_description">Complete verification and continue browsing in the browser window. Verification only applies within that window.</string>
     <string name="desktop_challenge_domain">Domain</string>
     <string name="desktop_challenge_awaiting">Choose a recovery method.</string>
-    <string name="desktop_challenge_open_browser">Open browser</string>
+    <string name="desktop_challenge_open_browser">Open website</string>
     <string name="desktop_challenge_manual_cookie">cf_clearance cookie value</string>
     <string name="desktop_challenge_manual_placeholder">Paste the cookie value</string>
     <string name="desktop_challenge_manual_submit">Import manually</string>
@@ -1172,7 +1172,7 @@
     <string name="desktop_challenge_cancel">Cancel</string>
     <string name="desktop_challenge_close">Close</string>
     <string name="desktop_challenge_retry">Retry</string>
-    <string name="desktop_challenge_browser_running">Waiting for browser verification…</string>
+    <string name="desktop_challenge_browser_running">Opening verification page…</string>
     <string name="desktop_challenge_manual_running">Importing cookies…</string>
     <string name="desktop_challenge_solver_running">Running FlareSolverr…</string>
     <string name="desktop_challenge_recovered">Verification succeeded.</string>

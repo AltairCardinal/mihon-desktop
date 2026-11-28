@@ -151,6 +151,16 @@ app-desktop/artifacts/windows/Mihon-Desktop-0.STAGE.FEATURE.BUILD.GIT_HASH-windo
 `app-desktop/artifacts/preview/windows/<id>/`，macOS `.app` 与 manifest 位于
 `app-desktop/artifacts/preview/macos/<id>/`。使用 `preview-manifest.json` 和构建日志记录的真实候选路径；Windows 完成报告仍应链接该轮输出的 `Final unpacked EXE:`，并确认文件存在。manifest 的 `productionRuntime=PASS` 仅表示 Windows 既有扩展运行时检查，`nativeInteraction=NOT_RUN` 仍需外部原生验收；macOS 预览只表示应用包构建完成，`productionRuntime` 与 `nativeInteraction` 都保持 `NOT_RUN`，须另行执行 LaunchServices/原生验收。体验构建不能代替完整发布矩阵。
 
+### Windows 图源本地登录夹具
+
+RS-02 的完整应用验收复用同一个 Test Mode HTTP server、正常图源页和 production 浏览器入口。仅显式 `--test-mode --test-profile=<全新绝对目录>` 的隔离实例拥有夹具；`SourceBrowserTestFixture` 核对启动 profile、marker 和数据库目录。普通实例不能注册或使用这条测试会话，TestMode 停止时撤销源注册。
+
+启动本轮已核对的预览 EXE 后，向该实例的 loopback HTTP 端口 `POST /test/source-browser/prepare`，显式注册 `RS02 Local Session` 图源（ID `9876543211`）。正常图源请求初次返回401；从实际图源页触发内置登录，在本地页面点击 `Establish test session` 提交固定虚构会话，再点击宿主工具栏返回应用。必须观察原请求恢复、作品列表出现，再用普通浏览入口打开并返回，确认没有自动刷新原列表。导航/准备 API 只负责定位和测试数据，不能代替这组真实入口、网页和返回操作。
+
+`GET /test/source-browser/state` 仅返回准备状态、固定请求计数及 UA 是否匹配；不得增加 Cookie/token 原值输出或任意 URL、凭据、文件路径输入。站点路径固定在 `/test/source-browser/site/`，表单只创建 HttpOnly 持久测试 Cookie。它不验证公开站点账号或跨设备会话传输。沿用候选只读预检、窗口身份核对及下文 Computer Use 集中执行/关停规则；关停使用该实例既有 `/test/shutdown`，核对精确进程退出。
+
+清除确认的合成回归为 `SourceBrowserClearPresentationNativeTest`。执行前显式用 `scripts/build-reader-compositor.ps1` 准备既有WGC helper，再经协调器运行该类的 `:app-desktop:nativeWindowTest -PincludeSourceBrowserNative=true`。它只捕获本次拥有的屏幕外窗口，不发送全局输入；检查确认文字/按钮的真实像素、取消后同Canvas/HWND和页面恢复、实际清除后的HTTP401、普通返回零额外查询及原入口逻辑焦点。它不以单独语义树或源代码扫描代替可见性，不向普通应用启动加入隐式工具构建；此入口也不构成运行全部native测试的授权。
+
 ### 候选与设备只读预检
 
 `acceptance-preflight.py` 只检查给定候选、设备或会话，不启动应用、不安装、不发送输入：
@@ -243,6 +253,56 @@ APK 继续走 `scripts/build-android.py debug` 或已有候选的 `verify` / `in
 基础通路可选正常欢迎页 Next → 存储步骤 → 系统 Back。各步骤共用 `Welcome!` 标题，应以 `Select a folder` / `Storage guide` 与 System/Light/Dark 主题控件的出现和消失判断，不按标题是否改变判失败，也不为该场景授予存储或账号权限。脚本只读检查与实际原生结果分层记录。
 
 收尾再次核对 AVD 名称，仅关闭本次 serial，确认进程退出和 serial 消失。独立复验使用另一个新 AVD；Android 无窗口模式仍有自己的真实 framebuffer，不以 Windows 物理显示器状态判断模拟器截图能力。当前 DP02 已有 Android 正式 72 样本及剩余边界保持，不因本次迁移重跑。
+
+### Android 图源系统 Cookie 属性契约
+
+`AndroidSessionCookieInstrumentationTest` 在隔离模拟器中使用真实系统CookieManager/WebView及Injekt生产NetworkHelper，执行native属性/host-only、URL覆盖、分区拒绝、真实表单401→200和受管HTTP的HttpOnly/SameSite/path回写。仅使用虚构固定Cookie和本地服务器；不登录真实站点、不读取用户profile。`AndroidNativeCookieInfoTest` 单独验证严格schema解析，不代替ART契约。先按上节核对目标AVD/serial；本轮创建的模拟器在结束时精确关闭，不能全局清理ADB/Java进程。设备选择不能只靠终端环境继承：2026-11-17在新worktree遗漏serial后，`connectedDebugAndroidTest` 实际同时选择了模拟器和实体设备。本功能改用仅构建的Gradle任务，再对已核验的模拟器逐条 `adb -s` 安装和运行；不能把环境变量存在当作设备边界已经生效。
+
+按验证规则设置UTF-8环境后，使用协调器串行构建和执行focused unit范围。安装前必须确认serial以 `emulator-` 开头、该serial的 `ro.kernel.qemu` 为 `1`、`emu avd name` 与本轮指定AVD一致，再核对两APK的实际ABI、hash、签名和test target；任一不符停止，不回退到默认设备。以下host/test路径必须换成该轮核验过的真实产物：
+
+```powershell
+python scripts/gradle-coordinator.py run --key <本轮唯一key> -- .\gradlew.bat :core:common:testDebugUnitTest --tests eu.kanade.tachiyomi.network.AndroidNativeCookieInfoTest :app:assembleDebug :app:assembleDebugAndroidTest --offline --console=plain --no-parallel
+$cookieAdb = 'D:/Android/Sdk/platform-tools/adb.exe'
+$cookieSerial = '<本轮已核验模拟器serial>'
+& $cookieAdb -s $cookieSerial install -r -t '<已核验host APK>'
+& $cookieAdb -s $cookieSerial install -r -t '<已核验test APK>'
+& $cookieAdb -s $cookieSerial shell am instrument -w -r -e class eu.kanade.tachiyomi.network.AndroidSessionCookieInstrumentationTest app.mihon.desktop.fork.dev.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+`AndroidHttpCookieGuardInstrumentationTest` 另测生产HTTP混合Partitioned整组零写、纯cache/304、普通redirect、并发和私有/重排/替换listener边界；仅需该变化时用同一显式serial的runner参数指定此类，组合运行则以逗号连接两个类名。纯识别策略由 `AndroidCookieHttpAttributesTest` / `CookieHttpAttributesTest` 分别在Android unit/JVM执行同一个共享契约，选对应 `--tests`；Desktop真实Bridge拒收补验仍使用已有定向方法，不因此运行完整模块。
+
+这是Debug仪器测试的专项中间产物，不是用户APK交付或Release/R8证明。结果须核对runner终态、执行数、失败/跳过及生产宿主身份；端口的只读/非原子边界见[实现设计§5.1](../architecture/source-browser-and-session-sync.md#51-数据契约)。
+
+### Android 本机会话变更观察
+
+`AndroidCookieChangesInstrumentationTest` 使用生产 NetworkHelper、宿主清除 handler 和真实隐藏 WebView 表单，验证 HTTP 保存后的 dirty/原生重采、网页返回及旧采集失效、深路径页面清除声明认证 key。单独运行此类，不把它同冷导入安全类合成任意排序的 suite；进程级冷准入历史保持原有不可重置语义。沿用上节隔离 AVD、dev/test 身份和收尾规则。
+
+```powershell
+# 先按上节仅构建、核验并安装，再用同一已核验serial运行。
+& $cookieAdb -s $cookieSerial shell am instrument -w -r -e class eu.kanade.tachiyomi.network.AndroidCookieChangesInstrumentationTest app.mihon.desktop.fork.dev.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+`AndroidCookieWebViewOwnerInstrumentationTest` 验证实际 native WebChromeClient callback → 子 WebView/Close tab → 父 peer 保活及关闭失败封闭；不是 DOM 手势创建 popup 的证明。Compose输入后必须用waitForIdle/waitUntil推进测试帧，再验证同peer重新attached/shown、原DOM和零重载；普通delay/runOnMain轮询不是Compose重组帧屏障。历史夹具超时的成对归因见路线图，不删原保活要求。`AndroidCookieUnknownWriterInstrumentationTest` 必须独立新进程运行：未知完成会有意使 profile 观察 NeedsAdapter，不应与普通观察用例任意混排。`AndroidHttpCookieGuardInstrumentationTest` 的未知 writer 负例也会永久封闭该进程的观察能力；不能把普通 owner/观察正例放在它之后并期待 Busy/Observed，须采用明确分组的新进程，不能为通过测试添加 reset。注册、输入冻结、事件环和历史删除事实由 core 的 `AndroidCookieChangesContractTest` 定向验证。结果只证明声明 key 的本机操作观察与有限 native 读取，不证明跨 URL 原子快照、账号认证、远端传输或热导入。明确删除必须检查实际 native 完成及读回；401、过期与未知缺席分别保留原有事实，不按空集合生成整组撤销。修改 callback/调度时，另选既有 ABI/profile 与真实 HTTP 受影响用例，避免用观察能力替换本地保存兼容性。
+
+`AndroidCookieReleaseRecoveryInstrumentationTest` 的4项 ART 覆盖真实 composition 根退出、已 pop child 释放失败、每周期3次耗尽，以及真实 ActivityScenario 前后台切换触发 App.onStart 恢复。必须先等实际 ProcessLifecycleOwner 进入 CREATED，再恢复 RESUMED；测试手动调用 retryPending 或再次调用清理函数不能代替此接线证据。`AndroidCookieReleaseFatalInstrumentationTest` 的2项覆盖 stopLoading 致命错误传播与普通 RuntimeException 仍 destroy/完成只交付一次。仍按上述已核验模拟器serial及独立进程方式运行对应完整类名。
+
+### Android 平台接收可行性研究
+
+RS-03E 的冷时序探针与 multi-profile 热候选必须独立进程运行，保留真实 App 初始化、生产 DI 与不可重置准入历史。冷探针应在实际空间材料解锁、安全存储往返及同步专用 HTTP 完成后调用有限 native patch，并检查图源请求的新组；该调用只是未来 inbox 边界实验，正式 source-session 消费者接线另行验收。
+
+热研究区分 production 默认 Jar 与研究 profile adapter，记录 provider/API/feature、profile 名、原生读取及实际请求结果；只允许虚构材料和本轮命名 profile。隔离成功不能替代请求/响应绑定、原本地登录及其他站点保全。旧页 JS、迟到响应、完成时取动态指针的负控和失败不激活须有可重放证据。`setProfile` 在新 WebView 的其他操作前执行；不得以销毁成功或当前窗口数推断 Cookie 存储静止。
+
+只对已核验模拟器逐条使用 `adb -s`，Gradle仅构建；不运行connected任务。研究 profile 在同进程已经加载时，destroy 后也可能无法删除；须记录结果，必要时精确停止本轮dev进程后，在未加载该profile的新进程中删除本轮记录的确切名字。列出名字不等于删除，缺名也不能单独证明存储不存在。当前133在跨进程non-create wrapper访问存在NPE反例；probe协议运行成功须同时读取能力字段，不能把 `nonCreatingRecoveryEstablished=false` 计成恢复能力通过。固定名字getOrCreate读到旧值不证明命名身份耐久。确切delete无法建立时，仅精确过期本轮key、flush/读回，并报告可能残余profile元信息；不把局部材料清除说成整个profile已删除。异步删除也不能被描述为已证明磁盘清零。不得删除Default或其他任务profile。
+
+研究入口为 `AndroidColdApplicationResearchTest#realUnlockSecureMaterialAndCookieFreeSyncLeaveAColdApplyWindow` 与 `AndroidHotProfileResearchTest` 的 `nativeProfileGenerationWithLiveOldPageAndLateResponses`、`inspectOnlyTheOwnedProfileInAFreshProcess`、`deleteOnlyTheOwnedProfileBeforeLoadingItInAFreshProcess`。全部在 `eu.kanade.tachiyomi.network` 包下；按这四项顺序，用本节已核验serial的 `am instrument -w -r -e class <完整类#方法> <dev.test>/androidx.test.runner.AndroidJUnitRunner` 单项执行，每项后精确force-stop模拟器dev进程，保持data。初始安装一次，后续保持host/test APK固定并比对实际installed hash；跨进程probe不得每次重装host，以免把安装混入恢复条件。最后两项是报告型研究协议，必须读取probe能力字段与材料清理字段，不能把 `OK (1 test)` 单独当作热恢复、逻辑删除或磁盘擦除证明。
+
+### Android Cookie 冷导入与跨进程恢复
+
+`AndroidCookieImportInstrumentationTest` 验证生产DI端口→真实系统CookieManager→同一HTTP客户端401到200。`AndroidCookieImportSafetyInstrumentationTest` 的方法须分别在新的真实App进程运行，不能当作一个可任意排序的普通suite：everCreated/未知调用历史有意不可reset。仍使用已核对的隔离AVD和dev/test包，先以协调器构建Debug宿主/测试APK，按实际ABI选择宿主并核对hash、签名与test target；仅做instrumentation专项，不交付这些APK。运行一个方法前可对本轮dev包精确 `am force-stop`，随后用 `adb -s <已核验模拟器serial> shell am instrument -w -r -e class <类>#<方法> <testPackage>/androidx.test.runner.AndroidJUnitRunner`，核对实际runner结果而非只看adb退出码。
+
+重启对必须保留app data：先单独运行 `prepareRealProcessCrashCheckpoint`，等待真实encrypted Prepared、零半组读取/异步onFailure、UI pending反馈和非空密文记录检查后，它发送 `rs03_checkpoint=prepared` 与旧PID并主动结束自身进程。该阶段预期runner中断，不能误计为正常测试绿，也不能缺少checkpoint标记就忽略任意崩溃。核对旧PID已结束，再在未卸载/清数据的同包上运行 `verifyRealProcessStartupRecovery`，要求新PID、startup恢复旧权威、pending清除及实际HTTP结果；`Restored`/`NothingPending`不等于原导入Applied。此checkpoint在首次native patch写入前，不能单凭它宣称覆盖所有半写崩溃点；多key原生补偿由独立ART用例证明。
+
+原始输出、所装宿主及test APK hash、阶段PID和有界证据保存在本轮 `.gradle-coordinator/`。测试结束仅清理本轮安装的dev/test包和自启模拟器；保留其他包和实例。格式检查只限定本批文件，原有兼容性/HTTP用例按实际影响选择，不运行完整模块。
 
 ### macOS 原生与无界面验收入口
 

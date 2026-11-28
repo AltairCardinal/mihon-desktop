@@ -743,7 +743,7 @@ class DesktopProductCapabilityContractTest {
                         "solver failure empty cookies and malformed response preserve old credentials",
                     ),
                     "app-desktop/src/test/kotlin/mihon/desktop/ui/cloudflare/DesktopChallengeLoginWiringTest.kt" to setOf(
-                        "controller manual solver cancel and retry actions obey state and current resolver",
+                        "a challenged HTTP request releases without retry after the verification page opens",
                     ),
                 ),
             43 to

@@ -42,6 +42,7 @@ class CloudflareChallengeManager(
     private val browserAdapterProvider: ((CloudflareChallenge) -> BrowserLoginAdapter)? = null,
     private val committerProvider: (() -> AuthenticatedSessionCommitter)? = null,
     private val flareSolverrClientProvider: (() -> FlareSolverrClient?)? = null,
+    private val openVerificationPage: suspend (CloudflareChallenge, Boolean) -> Boolean = { _, _ -> false },
 ) : DesktopChallengeUiPort {
     private val _challenges = MutableSharedFlow<CloudflareChallenge>(
         extraBufferCapacity = 1,
@@ -50,6 +51,8 @@ class CloudflareChallengeManager(
     override val challenges: SharedFlow<CloudflareChallenge> = _challenges
 
     private val recentChallenge = AtomicReference<CloudflareChallenge?>()
+    private val verificationPromptLock = Any()
+    private var recentInternalPage: OpenedVerificationPage? = null
     private val solverUserAgents = ConcurrentHashMap<String, SolverUserAgentBinding>()
     private val hostCommitLocks = List(COMMIT_LOCK_STRIPES) { Mutex() }
     internal val commitLockCount: Int
@@ -82,7 +85,13 @@ class CloudflareChallengeManager(
     internal fun solverUserAgentForOutboundRequest(
         url: HttpUrl,
         cookieHeaders: List<String>,
-    ): String? {
+    ): String? = solverUserAgentSelectionForOutboundRequest(url, cookieHeaders)?.userAgent
+
+    internal fun solverUserAgentSelectionForOutboundRequest(
+        url: HttpUrl,
+        cookieHeaders: List<String>,
+        pruneInvalid: Boolean = true,
+    ): SolverUserAgentSelection? {
         val outboundCookies = parseOutboundCookies(cookieHeaders) ?: return null
         val host = url.host.lowercase()
         repeat(BINDING_LOOKUP_RETRIES) {
@@ -110,10 +119,21 @@ class CloudflareChallengeManager(
 
             if (solverUserAgents[host] !== binding) return@repeat
             if (invalidCredentials.isEmpty()) {
-                return binding.userAgent.takeIf { unmatchedClearances.isEmpty() }
+                return if (unmatchedClearances.isEmpty()) SolverUserAgentSelection(binding.userAgent, binding) else null
             }
 
-            val remainingCredentials = binding.credentials.filterNot(invalidCredentials::contains)
+            // A queued request can carry old Cookies after a new binding was installed. Its header
+            // is not evidence that the current authority lost that newer credential.
+            val authority = if (pruneInvalid) {
+                runCatching { authenticatedCookieLookup.loadForRequest(url) }.getOrNull()
+            } else {
+                null
+            }
+            val provenInvalid = invalidCredentials.filter { credential ->
+                credential.isExpired(nowMillis) || (authority != null && !credential.isBackedBy(authority, nowMillis))
+            }.toSet()
+            if (provenInvalid.isEmpty()) return null
+            val remainingCredentials = binding.credentials.filterNot(provenInvalid::contains)
             val updated = if (remainingCredentials.isEmpty()) {
                 solverUserAgents.remove(host, binding)
             } else {
@@ -125,12 +145,85 @@ class CloudflareChallengeManager(
         return null
     }
 
-    internal fun publish(request: SourceLoginRequest): CloudflareChallenge =
-        CloudflareChallenge(request).also(::emit)
+    internal suspend fun bindBrowserCredential(
+        url: HttpUrl,
+        userAgent: String,
+        base: eu.kanade.tachiyomi.network.CookieSnapshot,
+        web: eu.kanade.tachiyomi.network.CookieSnapshot,
+        target: eu.kanade.tachiyomi.network.CookieSnapshot,
+        isCurrentTarget: () -> Boolean,
+    ): Boolean {
+        if (base.scope != web.scope || target.scope != base.scope ||
+            target.coverage !is eu.kanade.tachiyomi.network.CookieCoverage.FullDomains ||
+            userAgent.length > 2048 || runCatching { okhttp3.Headers.headersOf("User-Agent", userAgent) }.isFailure
+        ) {
+            return false
+        }
+        val host = url.host.lowercase()
+        val before = base.cookies.associateBy { it.key }
+        val authority = target.cookies.associateBy { it.key }
+        val changed = web.cookies.filter { cookie ->
+            cookie.name == CF_CLEARANCE_COOKIE_NAME && cookie.value.isNotBlank() &&
+                before[cookie.key]?.value != cookie.value &&
+                authority[cookie.key] == cookie && (
+                    host == cookie.canonicalDomain ||
+                        (!cookie.hostOnly && host.endsWith(".${cookie.canonicalDomain}"))
+                    )
+        }.map { it.asAuthenticatedCookie().toBoundCredential() }
+        val actual = target.cookies.map { it.asAuthenticatedCookie() }
+        return hostCommitLock(host).withLock {
+            if (!isCurrentTarget()) return@withLock false
+            val now = currentTimeMillis()
+            val existing = solverUserAgents[host]
+            val retained = existing?.credentials.orEmpty().filter { it.isBackedBy(actual, now) }
+            // One registry entry cannot represent two different UA identities for still-live paths.
+            // Keep the apply gate closed instead of relabelling the older, unrelated credential.
+            if (changed.isNotEmpty() && retained.isNotEmpty() && existing?.userAgent != userAgent) return@withLock false
+            val combined = (retained + changed.filterNot { it.isExpired(now) })
+                .associateBy { it.identity }.values.toList()
+            if (combined.isEmpty()) {
+                if (existing != null) solverUserAgents.remove(host, existing)
+            } else {
+                val agent = if (changed.isEmpty()) existing?.userAgent ?: return@withLock true else userAgent
+                if (existing == null || existing.userAgent != agent || existing.credentials != combined) {
+                    solverUserAgents[host] = SolverUserAgentBinding(agent, combined)
+                }
+            }
+            true
+        }
+    }
+
+    internal fun publish(
+        request: SourceLoginRequest,
+        verificationUrl: HttpUrl = request.url,
+        requestingExtension: String? = null,
+    ): CloudflareChallenge = CloudflareChallenge(
+        request,
+        verificationUrl = verificationUrl,
+        requestingExtension = requestingExtension,
+    ).also(::emit)
 
     fun emit(challenge: CloudflareChallenge) {
         recentChallenge.set(challenge)
         _challenges.tryEmit(challenge)
+    }
+
+    internal fun publishUnlessVerificationOpened(
+        request: SourceLoginRequest,
+        verificationUrl: HttpUrl,
+        requestingExtension: String?,
+    ): CloudflareChallenge? = synchronized(verificationPromptLock) {
+        val opened = recentInternalPage
+        if (opened != null &&
+            opened.requestingExtension == requestingExtension &&
+            opened.site.scheme == verificationUrl.scheme &&
+            opened.site.host == verificationUrl.host &&
+            opened.site.port == verificationUrl.port
+        ) {
+            null
+        } else {
+            publish(request, verificationUrl, requestingExtension)
+        }
     }
 
     override suspend fun recover(
@@ -150,7 +243,9 @@ class CloudflareChallengeManager(
             challenge.stateAfterTerminal()?.let { return@withLock it }
             val actionJob = currentCoroutineContext()[Job]
             val action = when (intent) {
-                ChallengeRecoveryIntent.OpenBrowser -> ChallengeRecoveryAction.Browser
+                ChallengeRecoveryIntent.OpenBrowser,
+                is ChallengeRecoveryIntent.OpenVerificationPage,
+                -> ChallengeRecoveryAction.Browser
                 is ChallengeRecoveryIntent.SubmitManualCookies -> ChallengeRecoveryAction.ManualCookies
                 ChallengeRecoveryIntent.UseFlareSolverr -> ChallengeRecoveryAction.FlareSolverr
                 ChallengeRecoveryIntent.Cancel,
@@ -163,6 +258,7 @@ class CloudflareChallengeManager(
                     ChallengeRecoveryIntent.Cancel,
                     ChallengeRecoveryIntent.Retry,
                     -> error("non-action intent reached action execution")
+                    is ChallengeRecoveryIntent.OpenVerificationPage -> openPage(challenge, intent.external)
                     ChallengeRecoveryIntent.OpenBrowser -> recoverWithSession(
                         challenge = challenge,
                         adapter = browserAdapterProvider?.invoke(challenge) ?: browserAdapter,
@@ -180,6 +276,36 @@ class CloudflareChallengeManager(
             }
         }
     }
+
+    private suspend fun openPage(challenge: CloudflareChallenge, external: Boolean): ChallengeRecoveryState {
+        val opened = try {
+            openVerificationPage(challenge, external)
+        } catch (timeout: TimeoutCancellationException) {
+            return challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
+        } catch (cancelled: CancellationException) {
+            challenge.cancelOrAwaitCommit()
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!opened) return challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
+        // Serialize new prompts with publishing the successful opening to waiting requests.
+        synchronized(verificationPromptLock) {
+            val completed = challenge.completeFromActiveAction(
+                ChallengeRecoveryTerminal.BrowserOpened,
+                ChallengeRecoveryState.BrowserOpened(external),
+            )
+            if (completed && !external) {
+                recentInternalPage = OpenedVerificationPage(challenge.verificationSite, challenge.requestingExtension)
+            }
+        }
+        return challenge.state.value
+    }
+
+    private data class OpenedVerificationPage(
+        val site: HttpUrl,
+        val requestingExtension: String?,
+    )
 
     private suspend fun recoverWithSolver(challenge: CloudflareChallenge): ChallengeRecoveryState {
         val solver = flareSolverrClient ?: flareSolverrClientProvider?.invoke()
@@ -273,6 +399,7 @@ class CloudflareChallengeManager(
         return when (result) {
             is SourceLoginState.Authenticated -> checkNotNull(challenge.stateAfterTerminal())
             SourceLoginState.BrowserUnavailable -> challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
+            is SourceLoginState.BrowserRejected -> challenge.fail(ChallengeRecoveryFailure.BrowserUnavailable)
             is SourceLoginState.InvalidCookies -> challenge.fail(invalidFailure)
             SourceLoginState.CommitFailed ->
                 challenge.stateAfterTerminal() ?: challenge.fail(ChallengeRecoveryFailure.CommitFailed)
@@ -307,6 +434,10 @@ class CloudflareChallengeManager(
         const val COMMIT_LOCK_STRIPES = 64
         const val BINDING_LOOKUP_RETRIES = 3
     }
+}
+
+internal class SolverUserAgentSelection(val userAgent: String, internal val identity: Any) {
+    override fun toString(): String = "SolverUserAgentSelection(<redacted>)"
 }
 
 private fun CloudflareChallenge.fail(reason: ChallengeRecoveryFailure): ChallengeRecoveryState {
@@ -392,6 +523,17 @@ private fun AuthenticatedCookie.toBoundCredential() = BoundClearanceCredential(
     secure = secure,
     valueFingerprint = value.fingerprint(),
     expiresAt = expiresAt,
+)
+
+private fun eu.kanade.tachiyomi.network.SessionCookie.asAuthenticatedCookie() = AuthenticatedCookie(
+    name,
+    value,
+    canonicalDomain,
+    hostOnly,
+    path,
+    expiresAt,
+    secure,
+    httpOnly,
 )
 
 private fun AuthenticatedCookie.toIdentity() = ClearanceCookieIdentity(

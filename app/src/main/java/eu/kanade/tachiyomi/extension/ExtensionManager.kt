@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.extension.model.toAvailable
 import eu.kanade.tachiyomi.extension.permission.InstalledAppsPermissionController
 import eu.kanade.tachiyomi.extension.permission.InstalledAppsPermissionStatus
 import eu.kanade.tachiyomi.extension.util.AndroidInstallPaused
+import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.extension.util.ExtensionInstallReceiver
 import eu.kanade.tachiyomi.extension.util.ExtensionInstaller
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
@@ -45,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import mihon.domain.error.AppError
 import mihon.domain.extension.model.ExtensionArtifact
@@ -73,6 +75,7 @@ import mihon.domain.extensionrepo.model.ExtensionRepo
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.source.model.StubSource
+import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.source.service.toSourceAppError
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
@@ -150,7 +153,10 @@ class ExtensionManager internal constructor(
     val untrustedExtensionsFlow = untrustedExtensionMapFlow.mapValues()
 
     private val installationStateLock = Any()
+
+    @Volatile private var sourceSessionCatalogGeneration = 0L
     private val loadTokens = mutableMapOf<String, Any>()
+    private val sourceSessionBlockedLoads = mutableSetOf<String>()
     private val loadRetryTokens = mutableMapOf<String, Any>()
     private val mutableLoadRetries = MutableStateFlow(emptySet<String>())
     val loadRetries = mutableLoadRetries.asStateFlow()
@@ -199,6 +205,182 @@ class ExtensionManager internal constructor(
             extension.sources.any { it.id == sourceId }
         }?.let { extension ->
             "${extension.versionName}+${extension.versionCode}"
+        }
+    }
+
+    fun sourceSessionCatalogRevision(): String = sourceSessionCatalogGeneration.toString()
+
+    internal fun hasPinnedCreativeComic(): Boolean = currentPinnedCreativeComic() != null
+
+    internal fun pinCreativeComicPublication(source: eu.kanade.tachiyomi.source.Source): (() -> Boolean)? {
+        val owner = currentPinnedCreativeComic() ?: return null
+        if (owner.sources.single() !== source) return null
+        val pkgName = owner.pkgName
+        val token = synchronized(installationStateLock) { loadTokens[pkgName] } ?: return null
+        fun current(): Boolean = synchronized(installationStateLock) {
+            installationEventsLive && loadTokens[pkgName] === token &&
+                installedExtensionMapFlow.value[pkgName] === owner && pkgName !in sourceSessionBlockedLoads
+        }
+        return if (current()) ::current else null
+    }
+
+    private fun currentPinnedCreativeComic(): Extension.Installed? {
+        val installed = installedExtensionMapFlow.value[CreativeComicAndroidClient.PACKAGE] ?: return null
+        return installed.takeIf {
+            CreativeComicAndroidClient.matchesPinnedExtension(it) && sourceSessionTrust(it.sources.single()).trusted
+        }
+    }
+
+    /** Load and validate the replacement before the single durable return decision. */
+    internal suspend fun replaceCreativeComicAfterReturn(
+        original: eu.kanade.tachiyomi.source.Source,
+        returnedToken: String?,
+        canCommit: () -> Boolean,
+        persist: suspend () -> Boolean,
+        authorizeCommit: ((() -> Unit) -> Boolean) = { submit ->
+            submit()
+            true
+        },
+        onReplaced: (previousCatalogVersion: String, currentCatalogVersion: String) -> Unit = { _, _ -> },
+    ): Boolean {
+        if (withTimeoutOrNull(8_000) { isInitialized.first { it } } != true) return false
+        val pkgName = CreativeComicAndroidClient.PACKAGE
+        val lease = installArbiter.reserveSystemWindow(pkgName) ?: return false
+        try {
+            val old = currentPinnedCreativeComic() ?: return false
+            if (old.sources.single() !== original) return false
+            val token = synchronized(installationStateLock) { loadTokens[pkgName] } ?: return false
+            val replacement = (extensionLoader(context, pkgName) as? LoadResult.Success)?.extension ?: return false
+            if (!CreativeComicAndroidClient.matchesPinnedExtension(replacement) ||
+                replacement.sourceSessionLoadId == old.sourceSessionLoadId ||
+                replacement.sources.single() === original
+            ) {
+                return false
+            }
+            CreativeComicAndroidClient.bindReturnedToken(replacement.sources.single(), returnedToken)
+            val ready = replacement.withUpdateCheck()
+            // Cancellation and installation replacement can win until this finite local CAS is claimed.
+            // A successful CAS is durable even if a later inventory refresh or UI notification fails.
+            var committed = false
+            val authorized = authorizeCommit {
+                synchronized(installationStateLock) {
+                    if (!installationEventsLive || loadTokens[pkgName] !== token ||
+                        installedExtensionMapFlow.value[pkgName] !== old || pkgName in sourceSessionBlockedLoads
+                    ) {
+                        return@synchronized
+                    }
+                    if (canCommit() && kotlinx.coroutines.runBlocking { persist() }) {
+                        val previousCatalogVersion = sourceSessionCatalogGeneration.toString()
+                        invalidateLoadToken(pkgName)
+                        installedExtensionMapFlow.update { it + (pkgName to ready) }
+                        sourceSessionBlockedLoads.remove(pkgName)
+                        sourceSessionCatalogGeneration++
+                        committed = true
+                        onReplaced(previousCatalogVersion, sourceSessionCatalogGeneration.toString())
+                    }
+                }
+            }
+            return (authorized && committed).also { committed ->
+                if (committed) {
+                    runCatching { requestInventoryRefresh() }
+                    runCatching { updatePendingUpdatesCount() }
+                }
+            }
+        } finally {
+            installArbiter.releaseSystemWindow(lease)
+        }
+    }
+
+    internal suspend fun replaceCreativeComicAfterClear(
+        finish: suspend ((() -> Unit) -> Boolean) -> Unit,
+        mutate: suspend (isCurrent: () -> Boolean, authorizeWrite: (() -> Unit) -> Boolean) -> Boolean,
+    ) {
+        if (withTimeoutOrNull(8_000) { isInitialized.first { it } } != true) return
+        val pkgName = CreativeComicAndroidClient.PACKAGE
+        val lease = installArbiter.reserveSystemWindow(pkgName) ?: return
+        try {
+            val old = currentPinnedCreativeComic() ?: return
+            val token = synchronized(installationStateLock) { loadTokens[pkgName] } ?: return
+            fun isCurrent(): Boolean = synchronized(installationStateLock) {
+                installationEventsLive && loadTokens[pkgName] === token &&
+                    installedExtensionMapFlow.value[pkgName] === old && pkgName !in sourceSessionBlockedLoads
+            }
+            fun authorizeWrite(submit: () -> Unit): Boolean = synchronized(installationStateLock) {
+                if (!isCurrent()) return@synchronized false
+                submit()
+                true
+            }
+            if (!isCurrent() || !mutate(::isCurrent, ::authorizeWrite) || !isCurrent()) return
+            val replacement = (extensionLoader(context, pkgName) as? LoadResult.Success)?.extension ?: return
+            if (!CreativeComicAndroidClient.matchesPinnedExtension(replacement) ||
+                replacement.sourceSessionLoadId == old.sourceSessionLoadId ||
+                replacement.sources.single() === old.sources.single() || !isCurrent()
+            ) {
+                return
+            }
+            acceptInstallationEvent(InstallationEvent.Reloaded(replacement.withUpdateCheck()), token)
+            val installed = currentPinnedCreativeComic() ?: return
+            val source = installed.sources.single()
+            if (source !== replacement.sources.single()) return
+            val publishedToken = synchronized(installationStateLock) { loadTokens[pkgName] } ?: return
+            val sourceManager = Injekt.get<SourceManager>()
+            val published = withTimeoutOrNull(5_000) {
+                sourceManager.querySources.first { entries -> entries.any { it === source } }
+            }
+            if (published == null || currentPinnedCreativeComic() !== installed) return
+            finish { release ->
+                synchronized(installationStateLock) {
+                    if (!installationEventsLive || loadTokens[pkgName] !== publishedToken ||
+                        installedExtensionMapFlow.value[pkgName] !== installed ||
+                        pkgName in sourceSessionBlockedLoads ||
+                        sourceManager.get(source.id) !== source
+                    ) {
+                        return@synchronized false
+                    }
+                    release()
+                    true
+                }
+            }
+        } finally {
+            installArbiter.releaseSystemWindow(lease)
+        }
+    }
+
+    /** Bind disclosure to the trusted load that created this exact Source, including broadcast gaps. */
+    fun sourceSessionTrust(
+        source: eu.kanade.tachiyomi.source.Source,
+    ): mihon.domain.sync.session.SourceSessionSourceTrust {
+        val owner = synchronized(installationStateLock) {
+            installedExtensionMapFlow.value.values.singleOrNull { extension -> extension.sources.any { it === source } }
+        }
+        val signer = owner?.authenticatedSignerSha256
+        val sameArtifact = if (owner?.sourceSessionArtifactPath == null || signer == null) {
+            false
+        } else {
+            try {
+                val current = ExtensionLoader.getExtensionPackageInfoFromPkgName(context, owner.pkgName)
+                val artifact = java.io.File(owner.sourceSessionArtifactPath)
+                current != null && current.applicationInfo?.sourceDir == owner.sourceSessionArtifactPath &&
+                    androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(current) == owner.versionCode &&
+                    ExtensionLoader.getCurrentSigner(current) == signer && artifact.isFile &&
+                    artifact.length() == owner.sourceSessionArtifactLength &&
+                    artifact.lastModified() == owner.sourceSessionArtifactModifiedAt
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return synchronized(installationStateLock) {
+            mihon.domain.sync.session.SourceSessionSourceTrust(
+                mihon.domain.sync.session.SourceSessionSourceIdentity(
+                    source.id,
+                    owner?.pkgName ?: "builtin.source",
+                    signer ?: "0".repeat(64),
+                ),
+                sameArtifact && owner != null && installedExtensionMapFlow.value[owner.pkgName] === owner &&
+                    owner.pkgName !in sourceSessionBlockedLoads,
+                owner?.sourceSessionLoadId ?: "unregistered",
+                owner?.versionCode,
+            )
         }
     }
 
@@ -280,10 +462,12 @@ class ExtensionManager internal constructor(
                     installedExtensions = event.applyToInstalled(installedExtensions)
                     untrustedExtensions = event.applyToUntrusted(untrustedExtensions)
                     loadFailures = event.applyToFailures(loadFailures)
+                    sourceSessionBlockedLoads.remove(event.packageName)
                 }
                 val replayedEvents = pendingInstallationEvents.isNotEmpty()
                 pendingInstallationEvents.clear()
                 installedExtensionMapFlow.value = installedExtensions
+                sourceSessionCatalogGeneration++
                 untrustedExtensionMapFlow.value = untrustedExtensions
                 mutableLoadFailures.value = loadFailures
                 (installedExtensions.keys + untrustedExtensions.keys + loadFailures.keys).forEach {
@@ -303,6 +487,8 @@ class ExtensionManager internal constructor(
                     installedExtensionMapFlow.update(event::applyToInstalled)
                     untrustedExtensionMapFlow.update(event::applyToUntrusted)
                     mutableLoadFailures.update(event::applyToFailures)
+                    sourceSessionBlockedLoads.remove(event.packageName)
+                    sourceSessionCatalogGeneration++
                 }
                 pendingInstallationEvents.clear()
                 installationEventsLive = true
@@ -375,6 +561,7 @@ class ExtensionManager internal constructor(
         synchronized(installationStateLock) {
             if (installedExtensionMapFlow.value[owner.pkgName] !== owner) return null
             installedExtensionMapFlow.update { it - owner.pkgName }
+            sourceSessionCatalogGeneration++
             mutableLoadFailures.update { it + (owner.pkgName to failure) }
             // This is feedback about an existing runtime, not a new package load attempt.
             // Never invalidate an in-flight replacement's owner token.
@@ -386,6 +573,8 @@ class ExtensionManager internal constructor(
     private fun invalidateLoadToken(pkgName: String, owner: Any = Any()) {
         // Callers hold installationStateLock. A superseded retry may still finish, but owns no UI state.
         loadTokens[pkgName] = owner
+        sourceSessionBlockedLoads.add(pkgName)
+        sourceSessionCatalogGeneration++
         loadRetryTokens.remove(pkgName)
         mutableLoadRetries.update { it - pkgName }
     }
@@ -960,6 +1149,8 @@ class ExtensionManager internal constructor(
                 installedExtensionMapFlow.update(event::applyToInstalled)
                 untrustedExtensionMapFlow.update(event::applyToUntrusted)
                 mutableLoadFailures.update(event::applyToFailures)
+                sourceSessionBlockedLoads.remove(event.packageName)
+                sourceSessionCatalogGeneration++
                 true
             }
         }

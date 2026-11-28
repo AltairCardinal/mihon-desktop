@@ -629,7 +629,11 @@ class GlobalSearchScreen(
                 }
                 val controller = SourceBrowseRecoveryController(
                     child,
-                    DesktopSourceLoginController(sourceLoginSessionFactory, child),
+                    DesktopSourceLoginController(
+                        sourceLoginSessionFactory,
+                        child,
+                        isCurrentSource = { requestId, original -> sourceManager.get(requestId) === original },
+                    ),
                 )
                 var acceptedAttempt: DesktopSourceLoginAttempt? = null
                 if (intent is DesktopSourceRecoveryIntent.OpenLogin) {

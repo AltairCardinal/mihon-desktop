@@ -3,9 +3,12 @@ package tachiyomi.domain.source.service
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl
@@ -45,12 +48,30 @@ data class AuthenticatedSession(
 
 sealed interface BrowserOpenResult {
     data class Opened(val session: BrowserLoginSession) : BrowserOpenResult
+    data class Rejected(val reason: BrowserFailureReason) : BrowserOpenResult
     data object Unavailable : BrowserOpenResult
 }
 
+enum class BrowserFailureReason { NetworkContextUnsupported, RuntimeMissing, Unavailable, Busy, InvalidSource }
+
 sealed interface BrowserLoginResult {
     data class Completed(val session: AuthenticatedSession) : BrowserLoginResult
+    data class PreparedCommit(val commit: BrowserPreparedCommit) : BrowserLoginResult {
+        override fun toString(): String = "PreparedCommit(<opaque>)"
+    }
     data object Cancelled : BrowserLoginResult
+}
+
+/** Trusted local apply operation. Cancellation may win until the actual store preparation is claimed. */
+interface BrowserPreparedCommit {
+    suspend fun apply(callerIsActive: () -> Boolean): BrowserCommitResult
+    fun cancel(): Boolean
+}
+
+sealed interface BrowserCommitResult {
+    data class Applied(val cookieNames: Set<String>, val cookieCount: Int) : BrowserCommitResult
+    data object Cancelled : BrowserCommitResult
+    data object Failed : BrowserCommitResult
 }
 
 fun interface BrowserLoginAdapter {
@@ -84,12 +105,14 @@ sealed interface SourceLoginState {
     data object Cancelled : SourceLoginState
     data object TimedOut : SourceLoginState
     data object BrowserUnavailable : SourceLoginState
+    data class BrowserRejected(val reason: BrowserFailureReason) : SourceLoginState
     data object CommitFailed : SourceLoginState
 }
 
 class SourceLoginSession(
     private val browserAdapter: BrowserLoginAdapter,
     private val committer: AuthenticatedSessionCommitter,
+    private val allowPreparedCommits: Boolean = false,
 ) {
     private val mutableState = MutableStateFlow<SourceLoginState>(SourceLoginState.Idle)
     val state: StateFlow<SourceLoginState> = mutableState.asStateFlow()
@@ -101,12 +124,14 @@ class SourceLoginSession(
             withTimeout(request.timeoutMillis) {
                 when (val opened = browserAdapter.open(request)) {
                     BrowserOpenResult.Unavailable -> BrowserPhase.Unavailable
+                    is BrowserOpenResult.Rejected -> BrowserPhase.Rejected(opened.reason)
                     is BrowserOpenResult.Opened -> {
                         browserSession = opened.session
                         mutableState.value = SourceLoginState.AwaitingCookies
                         when (val result = opened.session.awaitResult()) {
                             BrowserLoginResult.Cancelled -> BrowserPhase.Cancelled
                             is BrowserLoginResult.Completed -> BrowserPhase.Completed(result.session)
+                            is BrowserLoginResult.PreparedCommit -> BrowserPhase.PreparedCommit(result.commit)
                         }
                     }
                 }
@@ -121,8 +146,42 @@ class SourceLoginSession(
         }
         return when (browserPhase) {
             BrowserPhase.Unavailable -> finish(SourceLoginState.BrowserUnavailable)
+            is BrowserPhase.Rejected -> finish(SourceLoginState.BrowserRejected(browserPhase.reason))
             BrowserPhase.Cancelled -> finish(SourceLoginState.Cancelled)
             is BrowserPhase.Completed -> commitValidated(request, browserPhase.session)
+            is BrowserPhase.PreparedCommit -> if (allowPreparedCommits) {
+                applyPrepared(browserPhase.commit)
+            } else {
+                try {
+                    browserPhase.commit.cancel()
+                } catch (_: Exception) { }
+                finish(SourceLoginState.CommitFailed)
+            }
+        }
+    }
+
+    private suspend fun applyPrepared(commit: BrowserPreparedCommit): SourceLoginState {
+        val caller = currentCoroutineContext()
+        try {
+            caller.ensureActive()
+        } catch (cancelled: CancellationException) {
+            commit.cancel()
+            finish(SourceLoginState.Cancelled)
+            throw cancelled
+        }
+        return withContext(NonCancellable) {
+            try {
+                when (val applied = commit.apply { caller.isActive }) {
+                    is BrowserCommitResult.Applied -> {
+                        check(applied.cookieCount >= applied.cookieNames.size && applied.cookieCount >= 0)
+                        finish(SourceLoginState.Authenticated(applied.cookieNames.toSet(), applied.cookieCount))
+                    }
+                    BrowserCommitResult.Cancelled -> finish(SourceLoginState.Cancelled)
+                    BrowserCommitResult.Failed -> finish(SourceLoginState.CommitFailed)
+                }
+            } catch (_: Exception) {
+                finish(SourceLoginState.CommitFailed)
+            }
         }
     }
 
@@ -171,8 +230,10 @@ class SourceLoginSession(
 
 private sealed interface BrowserPhase {
     data object Unavailable : BrowserPhase
+    data class Rejected(val reason: BrowserFailureReason) : BrowserPhase
     data object Cancelled : BrowserPhase
     data class Completed(val session: AuthenticatedSession) : BrowserPhase
+    data class PreparedCommit(val commit: BrowserPreparedCommit) : BrowserPhase
 }
 
 private fun AuthenticatedCookie.matchesDomain(requestUrl: HttpUrl): Boolean {

@@ -72,8 +72,10 @@ class ExtensionLoaderMetadataWiringTest {
                     },
                 )
                 signingInfo = mockk<SigningInfo>().also {
+                    val currentSigner = Signature(byteArrayOf(1, 2, 3))
                     every { it.hasMultipleSigners() } returns false
-                    every { it.signingCertificateHistory } returns arrayOf(Signature(byteArrayOf(1, 2, 3)))
+                    every { it.signingCertificateHistory } returns arrayOf(currentSigner)
+                    every { it.apkContentsSigners } returns arrayOf(currentSigner)
                 }
             }
             every { packageManager.getPackageInfo("fixture.metadata", any<Int>()) } returns info
@@ -169,6 +171,10 @@ class ExtensionLoaderMetadataWiringTest {
             assertTrue(
                 "The platform seam must load a healthy real HttpSource before fault assertions: $healthyControl",
                 healthyControl is LoadResult.Success,
+            )
+            assertEquals(
+                result.extension.signatureHash,
+                (healthyControl as LoadResult.Success).extension.authenticatedSignerSha256,
             )
             assertEquals(0, LoaderLinkageFixture.clientReads)
             val linkageOutcomes = linkedMapOf<String, String?>()

@@ -7,6 +7,7 @@ import java.util.Base64
 
 /** Installation-local options and presentation history; never included in ordinary backups. */
 class SyncPreferences(private val store: PreferenceStore) {
+    val sourceSessions = SourceSessionPreferences(store)
     val startup = store.getBoolean(Preference.appStateKey("sync_startup"), true)
     val periodMinutes = store.getInt(Preference.appStateKey("sync_period_minutes"), 60)
     val lastAttempt = store.getLong(Preference.appStateKey("sync_last_attempt"), 0)

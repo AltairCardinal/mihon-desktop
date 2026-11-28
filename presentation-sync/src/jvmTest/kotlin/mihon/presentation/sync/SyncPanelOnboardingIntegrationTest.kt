@@ -252,6 +252,7 @@ class SyncPanelOnboardingIntegrationTest {
                 withTimeout(10_000) { f.panel.state.first { it.setupStep == SyncSetupStep.COMPLETE } }
                 assertEquals("password", f.descriptor().mode)
                 assertEquals("password", f.runtime.connection()?.protectionMode)
+                assertTrue(f.runtime.preferences.sourceSessions.global().requested)
                 assertTrue(SyncSpaceCrypto.unlock(f.descriptor(), "ui-private-password").isSuccess)
                 assertTrue(SyncSpaceCrypto.unlock(f.descriptor(), "wrong").isFailure)
                 assertEquals(1, f.bootstrapWrites)

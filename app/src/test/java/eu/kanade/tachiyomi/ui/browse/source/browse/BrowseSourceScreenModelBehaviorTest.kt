@@ -70,6 +70,33 @@ class BrowseSourceScreenModelBehaviorTest {
     private val modelHost = ScreenModelTestHost()
 
     @Test
+    fun `returned CCC publication refreshes the existing browse model and its real Pager`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val id = 8_346_821_279_138_091_413L
+        fun fixture(name: String) = mockk<eu.kanade.tachiyomi.source.Source> {
+            every { this@mockk.id } returns id
+            every { this@mockk.name } returns name
+            every { supportsLatest } returns false
+            every { getFilterList() } returns FilterList()
+            coEvery { getPopularManga(1) } returns MangasPage(emptyList(), false)
+        }
+        val original = fixture("Original CCC")
+        val returned = fixture("Returned CCC")
+        val live = MutableStateFlow(listOf(original))
+        val model = screenModel(original, registeredId = id, liveSources = live)
+        backgroundScope.launch { model.mangaPagerFlowFlow.collect() }
+        runCurrent()
+        model.mangaPagerFlowFlow.value.asSnapshot()
+        live.value = listOf(returned)
+        runCurrent()
+        assertSame(returned, model.source)
+        assertSame(returned, model.state.value.sourceMetadata?.source)
+        model.mangaPagerFlowFlow.value.asSnapshot()
+        coVerify(exactly = 1) { original.getPopularManga(1) }
+        coVerify(exactly = 1) { returned.getPopularManga(1) }
+    }
+
+    @Test
     fun `browse presentation metadata failure blocks API with the operation owner and permits explicit recovery`() =
         runTest {
             Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
@@ -494,6 +521,7 @@ class BrowseSourceScreenModelBehaviorTest {
         updateManga: UpdateManga = mockk(),
         registeredId: Long? = null,
         installed: MutableStateFlow<List<Extension.Installed>>? = null,
+        liveSources: MutableStateFlow<List<eu.kanade.tachiyomi.source.Source>>? = null,
     ): BrowseSourceScreenModel {
         val hostId = registeredId ?: source.id
         val preferenceStore = InMemoryPreferenceStore()
@@ -502,8 +530,16 @@ class BrowseSourceScreenModelBehaviorTest {
         val getManga = mockk<GetManga> {
             every { subscribe(any(), any()) } returns flowOf(null)
         }
-        val sourceManager = mockk<SourceManager> {
+        val originalManager = mockk<SourceManager> {
             every { getOrStub(hostId) } returns source
+        }
+        val sourceManager = if (liveSources == null) {
+            originalManager
+        } else {
+            object : SourceManager by originalManager {
+                override val querySources = checkNotNull(liveSources)
+                override fun getQuerySources() = liveSources.value
+            }
         }
         val getIncognitoState = mockk<GetIncognitoState> {
             every { await(hostId) } returns false
@@ -530,6 +566,7 @@ class BrowseSourceScreenModelBehaviorTest {
                 pagerCoroutineScope = backgroundScope,
                 extensionManager = mockk<ExtensionManager> {
                     every { installedExtensionsFlow } returns (installed ?: MutableStateFlow(emptyList()))
+                    every { pinCreativeComicPublication(any()) } returns { true }
                 },
             )
         }

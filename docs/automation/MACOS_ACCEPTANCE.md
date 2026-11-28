@@ -71,6 +71,30 @@ flowchart TD
 
 已有实例未被本轮明确绑定时，不发送业务动作或 shutdown。身份绑定须独立于某一场景的观测接口，避免接口缺失时连本次实例也无法清理。HTTP 状态正常不能代替鼠标、键盘断言；场景通过但应用/包装器/辅助进程未按约退出，也不报告整体通过。
 
+### SSH 下的 JVM 窗口定向测试
+
+2026-11-20 在 macOS 14.8.4 x86_64 验证了 `nativeWindowTest` 的启动边界。SSH 直接启动的 Gradle 测试进程已编译成功，初始化 Compose/AWT 时报告 `WindowServer is not available`。既有会话探针同时能看到控制台会话。遇到这组证据可在隔离工作树通过 LaunchServices 以后台方式启动本次定向测试包装器，并用 `--no-daemon` 防止复用 SSH 会话启动的 Gradle daemon。用协调器状态、测试 XML 和包装器退出码核对结果及关停。
+
+同一条 `MacSourceBrowserNativeTest` 由该路径进入实际控制器，并明确返回 `Source browser unavailable`。本轮没有激活窗口或发送原生输入。发布包的产品验收继续使用 `scripts/mac-acceptance.py`。
+
+检查包内显式代理时，应分别断言受管 HTTP 和网页的出口。可先让固定代理转发目录，再让它拒绝夹具登录 URL。对照请求确认代理确实拒绝后，从实际图源入口打开网页，分别核对代理、源站及网页控件。回环 HTTP 的表单在代理拒绝时仍可能出现。网页控件应在核对属主后聚焦网页区再读取。 探针验收 HTTPS 出口时可用只接受本轮连接的回环监听器观察 TLS 起始，无需导入 CA。页面失败时仍须核对监听器是否收到请求。
+
+检查网络策略拒绝时，分别统计目标监听器接受的 TCP 连接、TLS 起始和 HTTP 请求。只等待页面失败或过滤常规资源请求，会漏掉 WebKit 发出的连接。验证页面预连接时，让独立控制地址提供预连接页面，避免把控制页面自己的请求计入目标。
+
+在已验证的 macOS 14.8.4 上，给优先的 CONNECT 配置增加 `ProxyConfiguration.matchDomains` 并禁用失败回退，回环 IP 与 `localhost` 的 HTTPS 仍直接向源站发出 TLS 起始。夹具域名的 HTTPS 走代理。验收 CONNECT 配置时应包含回环 IP 和 `localhost` 两组对照，域匹配本身不足以证明出口受控。
+
+同机做跨传输对照时，分别核对 HTTP CONNECT 目标和 SOCKSv5 CONNECT 目标。命名 HTTPS 夹具用于证明拒绝代理确实被使用，IPv4、IPv6 和 `localhost` 监听器用于证实是否发生直连。直接 URLSession 配对的结果只用于定位可复现层级。若观测窗口内两侧均未收到连接，保留 pending，不把它算作代理通过。2026-11-20 的两组探针与数据见[路线图](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)。
+
+比较 `connectionProxyDictionary` 与 `proxyConfigurations` 时，先用不含用户设置的合成字典确认代理选择，再用两侧实际连接确认出口。macOS 14.8.4 上，即使清空例外并关闭简单主机名排除，`CFNetworkCopyProxiesForURL` 仍对 IPv4、IPv6 回环和 `localhost` 返回 `kCFProxyTypeNone`。两条 URLSession 路径的回环目标均直接到达源站，命名 HTTPS 对照均经拒绝代理。将选择函数结果单独记录可定位代理配置层级，产品验收仍以真实 WKWebView 连接为准。
+
+对照其他浏览器引擎时，使用独立配置和仅拒绝的本地代理，并按夹具精确目标计数。Chrome headless 等待 DOM 输出在这台 Mac 上超时，改用 LaunchServices 后台包装器，核对 DevTools 端口文件已创建、在固定窗口采集两侧 TCP，以及所启动进程已退出。Chrome 150 首航应用 `--proxy-bypass-list=<-loopback>` 后，五个夹具目标到达代理、源站零 TCP。结果只用于筛选引擎，嵌入宿主和产品包仍需运行相应接线测试。[Chromium 回环代理规则](https://chromium.googlesource.com/chromium/src/+/main/net/docs/proxy.md#implicit-bypass-rules)
+
+独立 JCEF 探针把浏览器关闭回调、内核终止及进程退出分别记录。2026-11-20 在 macOS 14.8.4 Intel、Homebrew JDK 21.0.10 上，JCEF 152 收到 `onBeforeClose` 后仍在 `CefApp.N_Shutdown` 调用的 AppKit 路径崩溃。首航出口符合断言，正常关停失败。复验时保留两层结果，并按精确路径和测试端口检查辅助进程与监听器是否残留。[实测与边界](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)
+
+该场景现用回环 CONNECT 和独立生成的 `.local` 测试 CA。对照中，同一 JVM 与原生桥接能够完成公开 CA 的 HTTPS 导航，但 `.test` 测试域通过逐次证书校验后仍被系统层拒绝，网络进程返回 `NSURLErrorDomain -1200`。`.local` 对照完成了登录和 Cookie 校验请求。测试动态库只信任固定夹具域的临时 CA，代理只转接本轮回环端口。应用资源构建不包含测试信任入口，验收过程无需写入钥匙串或修改 ATS 配置。[Apple ATS 与本机域名说明](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CocoaKeys.html)
+
+2026-11-20 的命名 HTTPS 包内验收用干净预览核对启动、回环场景和实际系统配置，再在同一提交的夹具专用包加入临时 CA 接线，清单保留源码差异摘要。转发器须允许夹具入口的有、无尾斜杠两种路径。若两客户端都完成 CONNECT 和 TLS 而夹具零 HTTP，先核对转发接收和路径过滤。证明拒绝代理未绕过时，比较拒绝前后的源站 TCP 计数。明确记录新签发的 `Secure` Cookie 与普通夹具 Cookie，前者的失败可发生在归还阶段，连接与网页登录都可成功。[本轮证据](../roadmap/2026-11-20-source-session-delivery.md#mac-夹具验收记录--2026-11-20)
+
 验收基础设施发生变化时，可复制已核对的既有正式包并使用全新 profile 验证启动/原生/关停链；报告必须写清使用的旧候选版本，不冒充本轮产品构建。构建空间预算只适用于实际构建，不是执行已有候选的硬门槛。不要因既有包可验证流程而跳过功能任务要求的当前候选构建。
 
 `mac_acceptance_session.py` 是预检与原生执行共用的会话判断入口。新原生脚本不得复制 `CGSSessionScreenIsLocked` 单字段判断。分支缺失上述脚本时先核对并定向整合本流程提交，不重新发明临时启动/解锁逻辑。2026-10-03 的 `92f1617fd3` 与 2026-10-05 的 `2eba179e1c` 已有息屏误判及短暂亮屏恢复证据；它们曾停留在其他分支，本轮保留来源并将可执行保护与规则一起提交，避免只传播文字经验。
@@ -198,6 +222,8 @@ CoreGraphics 的窗口矩形列表可用于确认目标窗口存在，不能仅�
 
 Test Mode 自身不提供桌面截图 API，也不得通过 Test Mode 接口读取系统桌面像素。视觉验证可使用离屏测试；外部工具的授权、能力判断和观察边界遵循 [AGENTS.md](../../AGENTS.md)，本节的窗口检查只核对目标应用实例与原生交互前置。
 
+针对按下即换窗的终止快捷键，按下和抬起之间仍保留输入保护。原焦点失效时停止投递后续事件，改核真实窗口和业务请求是否已经完成。2026-11-20 在 macOS 14.8.4 的 `20261120T095604Z-19277` 观察到归还成功但保护拒绝抬键。另一次辅助功能读取和网页挂载互等时，通过本次 PID 的 AppKit 采样与 JVM 线程栈确认循环等待。修复候选 `20261120T100317Z-19859` 连续两个独立配置正常关停。场景和证据见[会话路线图](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)。
+
 ## 5. Compose/AWT 焦点与默认控件
 
 同一 AWT 窗口可包含不同 Compose owner。弹层挂载时，底层工具栏可能保留局部 Focus 标记；不能将它直接判定为当前焦点泄漏，也不能仅凭该标记宣称键盘能操作背景。
@@ -281,6 +307,14 @@ HTTP 202 只表示接受关停请求。外部等待达到期限后，先检查�
 | 2026-10-06；macOS 14.8.4；流程脚本试点 | 真实 `diskutil` 拒绝普通临时目录，改为查询其设备后，4 项 preview 调度、版本隔离与清理回归通过。首次只读预检观察到锁定标志、APFS 剩余约 2.88 GiB；其中锁定标志的解释已按下行复核更正。 | 测试以假 Gradle 隔离外部编译，不能当作真实应用构建或原生验收；空间预算仍独立判断。详见[本轮证据](../evidence/testing-workflow-rollout-2026-10-06.md)。 |
 | 2026-10-06 16:45–16:55；同一 Mac；息屏复核 | `CGDisplayIsAsleep=true`，会话与 IOConsoleUsers 均报告锁定标志，前台为 `loginwindow`。仅执行 `caffeinate -u -t 8`，两秒后显示器 awake、锁定标志缺失、前台回到 Mihon。新预检在真实 Mac 上正确分层输出；18 项定向测试通过。 | 本次无需认证或用户解锁，撤回先前“必须解锁”的判断；不推广为所有 Mac 的锁屏标志均无效。主显示器亮屏、目标窗口输入、安全存储和正式候选验收仍是不同证据。 |
 | 2026-10-06；macOS 14.8.4 / Python 3.9.6；本轮 preview `0.11.19.73.1f5a0b8` | 统一入口两次全新 profile 均通过真实鼠标打开、五控件正反 Tab 回环、Escape 还焦、Enter/Space 重开及精确关停。第一轮自然息屏时单次亮屏恢复；第二轮由主代理独立复验。每次原生事件核对精确 PID、前台、窗口和 AX 命中。19 项 focused 通过；报告见[实施证据](../evidence/testing-workflow-rollout-2026-10-06.md)。 | 旧包 `/test/sync/ui` 404 和未启用 JMX 的误分类已修正；身份绑定不再依赖场景接口，失败仍能关停自有实例。仅证明该原生场景及生命周期，不外推为全应用、视觉、安全存储或其他平台通过。 |
+| 2026-11-20；macOS 14.8.4 x86_64；`0.11.24.10.f8763c8` 独立探针副本 | LaunchServices 启动包内 JRE 和同 SHA-256 的正式 WebKit 桥。尽管桥配置了回环 CONNECT 代理，回环 HTTP 的文档、样式和 XHR 均直接到达源站，代理零请求。用只由夹具代理映射的 `.local` HTTP 地址对照，观察期内未完成导航，代理和源站均零请求。 | 回环页面可用只证明加载，代理验收需同时检查代理和源站日志。对照限这台 Mac、当前代理配置及 HTTP 两个目标，未定位底层原因。两次均关闭宿主与夹具，未发送前台输入。 |
+| 2026-11-20；同一 Mac；`0.11.24.10.daad637` | 实际预览图源回环登录归还通过。浏览器窗口的 AX 子树仅列出宿主工具栏，点击“网页内容”后，从应用的 `AXFocusedUIElement` 获得 `AXWebArea`，读取其后代按钮的实际几何与标签，再用既有命中检查发送原生鼠标事件。 | 独立窗口截图未取得画面，一次进程定向 Tab 未推进焦点；两项均未计入通过。此处只验证已观察到的鼠标操作、请求恢复和关停，后续仍需分别核对视觉与网页键盘行为。 |
+| 2026-11-20；同一 Mac；`0.11.24.10.5f070be` | 正常预览通过 LaunchServices 运行。代理转发受管目录并返回 401，随后控制请求确认登录 URL 被代理拒绝为 503。实际网页仍到达回环源站，聚焦后可见表单，代理无本次网页请求。 | 单一回环 HTTP 夹具确认实际包内的出口差异。未提交表单，取消后目录无重试，两轮均正常精确关停。见[实施记录](../roadmap/2026-11-19-source-session-followup.md)。 |
+| 2026-11-20；同一 Mac；`0.11.24.10.5f070be` 隔离探针副本 | 三次经 LaunchServices 运行，代理拒绝时回环 IP 的 HTTP 和 HTTPS 分别直达源站，独立夹具域名的 HTTPS 走 CONNECT 且源站零连接。 | HTTPS 回环监听器只看到 TLS 起始，未建立受信会话。三次宿主均关闭。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
+| 2026-11-20；macOS 14.8.4 x86_64；独立 WebKit 探针 | 内容规则与导航取消挡住部分页面请求，但回环 HTTPS 首航及页面预连接仍有 TLS 到达监听器。补测按连接、TLS 和 HTTP 分开计数。 | 独立回环夹具使用默认原生路由，验证页面层限制的边界。所有实例退出。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
+| 2026-11-20，macOS 14.8.4 x86_64，独立 WebKit 探针 | 显式匹配回环 IP 与 `localhost` 后，代理拒绝时两者的 HTTPS 首航仍向源站发出 TLS 起始。夹具域名的 HTTPS 仅到达代理。 | 8 组仅验证首航，未建立受信 TLS。所有探针退出。见[路线图](../roadmap/2026-11-19-source-session-followup.md)。 |
+
+| 2026-11-20，macOS 14.8.4 Intel，Homebrew JDK 21.0.10，独立 JCEF 152 宿主 | 两轮严格配置覆盖五个首航目标，拒绝代理均收到精确目标，源站零 TCP。补齐依赖并先等浏览器关闭回调，内核关停仍在 AppKit 崩溃。精确探针进程及端口已退出。 | 只覆盖独立宿主的首航与关闭。产品包、每会话隔离、正常关停、HTTP 资源及 Cookie 路径仍待验。见[路线图](../roadmap/2026-11-19-source-session-followup.md#第三阶段--固定中文图源与-macos)。 |
 
 上述同步专项详细记录见[同步密码安全 roadmap](../roadmap/2026-09-28-sync-password-safety-roadmap.md)。历史临时目录、PID、动态端口和候选不是后续任务的默认配置。
 

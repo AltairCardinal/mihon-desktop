@@ -1,23 +1,23 @@
 package mihon.desktop.ui.extension
 
-import mihon.domain.extension.service.ExtensionInstallArbiter
-import java.io.File
-import java.lang.reflect.Proxy
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -25,21 +25,18 @@ import mihon.desktop.extension.DesktopAvailableExtension
 import mihon.desktop.extension.DesktopExtensionApi
 import mihon.desktop.extension.DesktopExtensionInstallStart
 import mihon.desktop.extension.DesktopExtensionManager
+import mihon.desktop.extension.ExtensionMeta
 import mihon.desktop.extension.InstalledExtension
 import mihon.domain.error.AppError
 import mihon.domain.extension.model.ExtensionCatalogResult
 import mihon.domain.extension.model.RepositoryCatalogFailure
 import mihon.domain.extension.model.RepositoryIdentity
 import mihon.domain.extension.model.toIdentity
-import mihon.domain.extension.presentation.ExtensionPresentationOptions
 import mihon.domain.extension.presentation.ExtensionPresentationInstallStep
+import mihon.domain.extension.presentation.ExtensionPresentationOptions
+import mihon.domain.extension.service.ExtensionInstallArbiter
 import mihon.domain.extension.service.ExtensionInstallState
 import mihon.domain.extensionrepo.model.ExtensionRepo
-import io.mockk.coEvery
-import io.mockk.coVerify
-import io.mockk.every
-import io.mockk.mockk
-import io.mockk.verify
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotSame
@@ -47,6 +44,13 @@ import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import java.io.File
+import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
@@ -316,8 +320,8 @@ class ExtensionSharedStateWiringTest {
                 manager,
                 MutableStateFlow(
                     listOf(
-                        installed(first.pkgName, first.repoUrl),
                         installed(second.pkgName, second.repoUrl),
+                        installed(first.pkgName, first.repoUrl),
                     ),
                 ),
             ),
@@ -546,16 +550,32 @@ class ExtensionSharedStateWiringTest {
         val secondStopped = CompletableDeferred<Unit>()
         var attempts = 0
         coEvery { api.beginInstall(replace, manager) } answers {
-            DesktopExtensionInstallStart.Started(flow {
-                if (attempts++ == 0) firstStarted.complete(Unit) else secondStarted.complete(Unit)
-                try { emit(ExtensionInstallState.Preparing); awaitCancellation() } finally {
-                    if (attempts == 1) withContext(NonCancellable) { cleanupEntered.complete(Unit); releaseCleanup.await() }
-                    else secondStopped.complete(Unit)
-                }
-            })
+            DesktopExtensionInstallStart.Started(
+                flow {
+                    if (attempts++ == 0) firstStarted.complete(Unit) else secondStarted.complete(Unit)
+                    try {
+                        emit(ExtensionInstallState.Preparing)
+                        awaitCancellation()
+                    } finally {
+                        if (attempts ==
+                            1
+                        ) {
+                            withContext(NonCancellable) {
+                                cleanupEntered.complete(Unit)
+                                releaseCleanup.await()
+                            }
+                        } else {
+                            secondStopped.complete(Unit)
+                        }
+                    }
+                },
+            )
         }
         coEvery { api.beginInstall(siblingExtension, manager) } returns DesktopExtensionInstallStart.Started(
-            flow { emit(ExtensionInstallState.Preparing); awaitCancellation() },
+            flow {
+                emit(ExtensionInstallState.Preparing)
+                awaitCancellation()
+            },
         )
 
         val first = model.install(replace.item())
@@ -603,11 +623,19 @@ class ExtensionSharedStateWiringTest {
                 releaseLate.invokeOnCompletion { continuation.resume(trust("late")) }
             }
         }
-        coEvery { api.beginInstall(active, manager) } returns DesktopExtensionInstallStart.Started(flow {
-            try { emit(ExtensionInstallState.Preparing); awaitCancellation() } finally {
-                withContext(NonCancellable) { closeFinally.complete(Unit); releaseFinally.await() }
-            }
-        })
+        coEvery { api.beginInstall(active, manager) } returns DesktopExtensionInstallStart.Started(
+            flow {
+                try {
+                    emit(ExtensionInstallState.Preparing)
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) {
+                        closeFinally.complete(Unit)
+                        releaseFinally.await()
+                    }
+                }
+            },
+        )
 
         model.install(one.item()).join()
         assertEquals("one", model.state.value.pendingTrust?.request?.requestId)
@@ -652,6 +680,74 @@ class ExtensionSharedStateWiringTest {
         model.refresh().join()
         assertFalse(model.state.value.projection!!.installed.single().presentation.hasUpdate)
         assertTrue(model.updateAllCandidates().isEmpty())
+    }
+
+    @ParameterizedTest
+    @CsvSource("false,false", "false,true", "true,false", "true,true")
+    fun `stale same version update cannot switch its repository during refresh`(
+        updateAll: Boolean,
+        signerChanged: Boolean,
+    ) = runTest {
+        val pkg = "pkg.legacy"
+        val owner = "https://owner.example"
+        val signer = "ab".repeat(32)
+        val installed = installed(pkg, owner).copy(
+            repoFingerprint = signer,
+            metadataSnapshot = ExtensionMeta(pkg, 1, "1.4.1", repoUrl = owner, repoFingerprint = signer),
+        )
+        val trusted = available(pkg).copy(
+            versionCode = installed.versionCode,
+            versionName = installed.versionName,
+            repoUrl = owner,
+            repoFingerprint = signer,
+        )
+        val foreign = if (signerChanged) {
+            trusted.copy(repoFingerprint = "cd".repeat(32))
+        } else {
+            trusted.copy(repoUrl = "https://foreign.example")
+        }
+        val original =
+            ExtensionCatalogResult(emptyList(), emptyList(), listOf(RepositoryIdentity(owner, "Owner", signer)))
+        val replacement = ExtensionCatalogResult(
+            emptyList(),
+            emptyList(),
+            listOf(RepositoryIdentity(foreign.repoUrl, "Other", foreign.repoFingerprint)),
+        )
+        var current = original
+        val api = mockk<DesktopExtensionApi> { every { installArbiter } returns ExtensionInstallArbiter() }
+        val manager = mockk<DesktopExtensionManager>()
+        coEvery { api.refreshCatalog() } coAnswers { current }
+        every { api.availableExtensions(original) } returns listOf(trusted)
+        every { api.availableExtensions(replacement) } returns listOf(foreign)
+        coEvery { api.beginInstall(foreign, manager) } returns DesktopExtensionInstallStart.Started(
+            flowOf(ExtensionInstallState.Installed(mockk())),
+        )
+        var onCatalogAccepted: (() -> Unit)? = null
+        val model = ExtensionsScreenModel(
+            DesktopExtensionPresentationPort(api, manager, MutableStateFlow(listOf(installed))),
+            backgroundScope,
+            ExtensionPresentationOptions(false, setOf("en")),
+            nowMillis = {
+                onCatalogAccepted?.invoke()
+                1_000L
+            },
+        )
+        model.refresh().join()
+        val stale = model.state.value.presentation!!.updates.single()
+        var attempted: List<Job>? = null
+        current = replacement
+        onCatalogAccepted = {
+            check(model.state.value.presentation!!.updates.single() === stale)
+            attempted = if (updateAll) model.updateAll() else listOfNotNull(model.update(stale))
+        }
+        model.refresh().join()
+        val jobs =
+            checkNotNull(attempted) { "Update must run after refresh accepts the catalog but before new rows publish" }
+        jobs.forEach { it.join() }
+        assertTrue(jobs.isEmpty())
+        coVerify(exactly = 0) { api.beginInstall(foreign, manager) }
+        assertSame(foreign, model.state.value.projection!!.available.single().available)
+        assertTrue(model.state.value.presentation!!.updates.isEmpty())
     }
 
     private fun installed(pkg: String, repo: String) = InstalledExtension(

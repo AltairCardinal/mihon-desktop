@@ -36,6 +36,7 @@ kotlin {
         }
         androidMain {
             dependencies {
+                implementation(androidx.webkit)
                 api(libs.logcat)
                 implementation(projects.i18n)
                 implementation(libs.image.decoder)
@@ -82,6 +83,7 @@ kotlin {
 
 android {
     namespace = "eu.kanade.tachiyomi.core.common"
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 tasks.withType<Test> {

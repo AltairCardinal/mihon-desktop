@@ -6,8 +6,8 @@ import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.FileAlreadyExistsException
-import java.nio.file.FileSystems
 import java.nio.file.FileSystemException
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.NoSuchFileException
@@ -18,6 +18,7 @@ import java.util.concurrent.CancellationException
 import java.util.zip.ZipFile
 
 internal const val CURRENT_APK_CONVERSION_VERSION = 1
+internal const val KOMIIC_1_6_11_APK_CONVERSION_VERSION = 2
 
 enum class ApkConversionStage {
     INSPECT_INPUT,
@@ -87,12 +88,19 @@ class ApkToJarConverter internal constructor(
         return (convertDetailed(apkFile, outputDir) as? ApkConversionResult.Success)?.jar
     }
 
-    fun convertDetailed(apkFile: File, outputDir: File): ApkConversionResult {
+    fun convertDetailed(apkFile: File, outputDir: File): ApkConversionResult =
+        convertDetailed(apkFile, outputDir, repairPinnedKomiicComparator = false)
+
+    internal fun convertDetailed(
+        apkFile: File,
+        outputDir: File,
+        repairPinnedKomiicComparator: Boolean,
+    ): ApkConversionResult {
         inspectInput(apkFile)?.let { return it }
         var lastFailure: ApkConversionResult.Failure? = null
         repeat(MAX_CONVERSION_ATTEMPTS) { attemptIndex ->
             val attempt = attemptIndex + 1
-            when (val result = convertOnce(apkFile, outputDir)) {
+            when (val result = convertOnce(apkFile, outputDir, repairPinnedKomiicComparator)) {
                 is ApkConversionResult.Success -> return result.copy(attempts = attempt)
                 is ApkConversionResult.Failure -> {
                     lastFailure = result.copy(attempts = attempt)
@@ -106,7 +114,11 @@ class ApkToJarConverter internal constructor(
         return checkNotNull(lastFailure)
     }
 
-    private fun convertOnce(apkFile: File, outputDir: File): ApkConversionResult {
+    private fun convertOnce(
+        apkFile: File,
+        outputDir: File,
+        repairPinnedKomiicComparator: Boolean,
+    ): ApkConversionResult {
         var workDir: Path? = null
         var stage = ApkConversionStage.PREPARE_WORKSPACE
         var cancellationFailure: CancellationException? = null
@@ -122,7 +134,7 @@ class ApkToJarConverter internal constructor(
             // Post-process: recompute stack map frames to fix VerifyErrors from dex2jar output
             val editedJar = workDir.resolve("edited.jar").toFile()
             stage = ApkConversionStage.REWRITE_BYTECODE
-            BytecodeEditor.fixBytecode(rawJar, editedJar)
+            BytecodeEditor.fixBytecode(rawJar, editedJar, repairPinnedKomiicComparator)
             check(editedJar.isFile && editedJar.length() > 0L) { "Bytecode rewrite produced no JAR" }
             stage = ApkConversionStage.COPY_ASSETS
             copyClasspathResources(apkFile, editedJar)
@@ -215,12 +227,14 @@ class ApkToJarConverter internal constructor(
     private fun Throwable.isTransientFileAccessFailure(): Boolean =
         generateSequence(this) { it.cause }.any { cause ->
             cause is AccessDeniedException ||
-                cause is FileSystemException &&
-                cause !is AtomicMoveNotSupportedException &&
-                cause !is DirectoryNotEmptyException &&
-                cause !is FileAlreadyExistsException &&
-                cause !is NoSuchFileException &&
-                cause !is NotDirectoryException
+                (
+                    cause is FileSystemException &&
+                        cause !is AtomicMoveNotSupportedException &&
+                        cause !is DirectoryNotEmptyException &&
+                        cause !is FileAlreadyExistsException &&
+                        cause !is NoSuchFileException &&
+                        cause !is NotDirectoryException
+                    )
         }
 
     private companion object {

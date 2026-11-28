@@ -30,6 +30,7 @@ object WebViewUtil {
      *   Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.3
      */
     fun getInferredUserAgent(context: Context): String {
+        check(eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) { "Cookie recovery is pending" }
         check(storageAccessible) { "Isolated WebView storage is unavailable on this Android version" }
         return WebView(context)
             .getDefaultUserAgentString()

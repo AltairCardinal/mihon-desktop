@@ -65,6 +65,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.ResetViewerFlags
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.session.SourceSessionMR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
@@ -210,15 +211,22 @@ object SettingsAdvancedScreen : SearchableSettings {
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_clear_cookies),
                     onClick = {
-                        networkHelper.cookieJar.removeAll()
-                        context.toast(MR.strings.cookies_cleared)
+                        clearWebsiteCookiesForSettings(
+                            networkHelper,
+                            onCleared = { context.toast(MR.strings.cookies_cleared) },
+                            onPending = { context.toast(SourceSessionMR.strings.source_session_recovery_pending) },
+                        )
                     },
                 ),
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_clear_webview_data),
-                    onClick = {
+                    onClick = clearWebView@{
                         try {
                             check(eu.kanade.tachiyomi.util.system.WebViewUtil.storageAccessible)
+                            if (!eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) {
+                                context.toast(SourceSessionMR.strings.source_session_recovery_pending)
+                                return@clearWebView
+                            }
                             WebView(context).run {
                                 setDefaultSettings()
                                 clearCache(true)
@@ -450,4 +458,19 @@ object SettingsAdvancedScreen : SearchableSettings {
             ),
         )
     }
+}
+
+/** The preference's real action; pending recovery is feedback, never an uncaught click exception. */
+internal fun clearWebsiteCookiesForSettings(
+    network: eu.kanade.tachiyomi.network.NetworkHelper,
+    onCleared: () -> Unit,
+    onPending: () -> Unit,
+) {
+    try {
+        network.cookieJar.removeAll()
+    } catch (_: java.io.IOException) {
+        onPending()
+        return
+    }
+    onCleared()
 }

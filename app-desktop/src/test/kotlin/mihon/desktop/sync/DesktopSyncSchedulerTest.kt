@@ -1,6 +1,7 @@
 package mihon.desktop.sync
 
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -37,7 +38,7 @@ class DesktopSyncSchedulerTest {
                 if (++probes == 1) throw java.sql.SQLException("database temporarily locked", null, 5)
                 false
             },
-            hasResumableRun = { probes < 2 },
+            scheduledRecoveryDelayMillis = { 0L.takeIf { probes < 2 } },
             onRecoveryFailure = { failures++ },
         )
         scheduler.start()
@@ -73,8 +74,7 @@ class DesktopSyncSchedulerTest {
                 if (testScheduler.currentTime >= deadline) coordinator.synchronize(SyncTrigger.RECOVERY)
                 true
             },
-            recoveryDelayMillis = { (deadline - testScheduler.currentTime).coerceAtLeast(0) },
-            hasResumableRun = { triggers.isEmpty() },
+            scheduledRecoveryDelayMillis = { if (triggers.isEmpty()) (deadline - testScheduler.currentTime).coerceAtLeast(0) else null },
         )
         scheduler.start()
         runCurrent()
@@ -114,8 +114,7 @@ class DesktopSyncSchedulerTest {
                     false
                 }
             },
-            recoveryDelayMillis = { (1_000L - testScheduler.currentTime).coerceAtLeast(0) },
-            hasResumableRun = { triggers.size == 1 },
+            scheduledRecoveryDelayMillis = { if (triggers.size == 1) (1_000L - testScheduler.currentTime).coerceAtLeast(0) else null },
         )
         scheduler.start()
         runCurrent()
@@ -156,8 +155,7 @@ class DesktopSyncSchedulerTest {
                     false
                 }
             },
-            recoveryDelayMillis = { (1_000L - testScheduler.currentTime).coerceAtLeast(0) },
-            hasResumableRun = { triggers.size == 1 },
+            scheduledRecoveryDelayMillis = { if (triggers.size == 1) (1_000L - testScheduler.currentTime).coerceAtLeast(0) else null },
         )
         scheduler.start()
         runCurrent()
@@ -189,8 +187,7 @@ class DesktopSyncSchedulerTest {
                 calls++
                 true
             },
-            recoveryDelayMillis = { (1_000L - testScheduler.currentTime).coerceAtLeast(0) },
-            hasResumableRun = { accepted },
+            scheduledRecoveryDelayMillis = { if (accepted) (1_000L - testScheduler.currentTime).coerceAtLeast(0) else null },
         )
         scheduler.start()
         runCurrent()
@@ -382,6 +379,52 @@ class DesktopSyncSchedulerTest {
     }
 
     @Test
+    fun `source changes debounce recovery and a pending site does not cause a retry loop`() = runTest {
+        val preferences = SyncPreferences(InMemoryPreferenceStore())
+        preferences.startup.set(false)
+        preferences.setInterval(0)
+        val wake = MutableStateFlow(0L)
+        var recoveries = 0
+        val coordinator = SyncCoordinator(SyncRunPort { trigger ->
+            if (trigger == SyncTrigger.RECOVERY) recoveries++
+            SyncRunResult(SyncRunStatus.SUCCESS)
+        })
+        val scheduler = DesktopSyncScheduler(
+            coordinator,
+            preferences,
+            backgroundScope,
+            sourceSessionWake = wake,
+            scheduledRecoveryDelayMillis = { allowSource -> if (allowSource) 0L else null },
+            resumeIfNeeded = {
+                if (wake.value == 0L) {
+                    false
+                } else {
+                    coordinator.synchronize(SyncTrigger.RECOVERY)
+                    true
+                }
+            },
+        )
+        scheduler.start()
+        runCurrent()
+        wake.value = 1
+        runCurrent()
+        advanceTimeBy(500)
+        wake.value = 2
+        runCurrent()
+        advanceTimeBy(749)
+        runCurrent()
+        assertEquals(0, recoveries)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(1, recoveries)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(1, recoveries)
+        scheduler.stop()
+        scheduler.awaitStopped()
+    }
+
+    @Test
     fun `network failure gets a scheduled recovery attempt`() = runTest {
         val preferences = SyncPreferences(InMemoryPreferenceStore())
         preferences.startup.set(false)
@@ -401,8 +444,7 @@ class DesktopSyncSchedulerTest {
             coordinator,
             preferences,
             backgroundScope,
-            recoveryDelayMillis = { (1_000L - testScheduler.currentTime).coerceAtLeast(0) },
-            hasResumableRun = { calls == 1 },
+            scheduledRecoveryDelayMillis = { if (calls == 1) (1_000L - testScheduler.currentTime).coerceAtLeast(0) else null },
             resumeIfNeeded = {
                 if (calls == 1) {
                     coordinator.synchronize(SyncTrigger.RECOVERY)

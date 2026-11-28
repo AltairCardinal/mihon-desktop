@@ -176,13 +176,16 @@ class AndroidLegacySyncMigrationTest {
         file.parentFile!!.mkdirs()
         JdbcSqliteDriver("jdbc:sqlite:${file.absolutePath}").use { driver ->
             Database.Schema.create(driver)
+            listOf("sync_auth_scopes", "sync_auth_outbox", "sync_auth_inbox").forEach { table ->
+                driver.execute(null, "DROP TABLE $table", 0)
+            }
             driver.execute(null, "DROP TABLE sync_favorite_date_imports", 0)
             driver.execute(null, "PRAGMA user_version = 49", 0)
         }
 
         Injekt.importModule(AppModule(app))
         Injekt.get<SqlDriver>().use { driver ->
-            assertEquals(50L, queryLong(driver, "PRAGMA user_version"))
+            assertEquals(Database.Schema.version, queryLong(driver, "PRAGMA user_version"))
             assertEquals(0L, queryLong(driver, "SELECT COUNT(*) FROM sync_favorite_date_imports"))
         }
     }

@@ -91,6 +91,9 @@ class DesktopDatabaseMigrationSafetyTest {
     fun `version 49 startup recreates the missing favorite date table without resuming a user pause`() {
         val database = File(directory, "mihon.db")
         createDriver(database).use { driver ->
+            listOf("sync_auth_scopes", "sync_auth_outbox", "sync_auth_inbox").forEach { table ->
+                driver.execute(null, "DROP TABLE $table", 0)
+            }
             driver.execute(null, "DROP TABLE sync_favorite_date_imports", 0)
             driver.execute(null, "PRAGMA user_version = 49", 0)
             driver.execute(
@@ -114,12 +117,99 @@ class DesktopDatabaseMigrationSafetyTest {
 
         repeat(2) {
             createDriver(database).use { driver ->
-                queryUserVersion(driver) shouldBe 50
+                queryUserVersion(driver) shouldBe Database.Schema.version.toInt()
                 queryLong(driver, "SELECT COUNT(*) FROM sync_favorite_date_imports") shouldBe 0L
                 queryString(driver, "SELECT state FROM sync_runtime_runs WHERE run_id = 'paused'") shouldBe "PAUSED_USER"
                 queryString(driver, "SELECT state FROM sync_runtime_runs WHERE run_id = 'blocked'") shouldBe "BLOCKED"
                 assertForeignKeysEnforced(driver)
             }
+        }
+    }
+
+    @Test
+    fun `source session preview databases gain main schema without replacing the encrypted inbox`() {
+        for (oldVersion in listOf(48, 49)) {
+            val database = File(directory, "preview-$oldVersion.db")
+            createDriver(database).use { driver ->
+                driver.execute(null, "DROP TABLE sync_favorite_date_imports", 0)
+                driver.execute(null, "DROP TABLE sync_upload_groups", 0)
+                driver.execute(
+                    null,
+                    """
+                    INSERT INTO sync_auth_inbox
+                        (space_id, generation, opaque_scope_id, record_id, record_kind, actor_id, seq,
+                         login_epoch, ciphertext_blob, plaintext_sha256, received_at, local_guard_hmac)
+                    VALUES ('preview', 1, 'sc', 'record', 'SESSION', 'peer', 1,
+                            'epoch', X'ABCD', 'digest', 1, 'persisted-guard')
+                    """.trimIndent(),
+                    0,
+                )
+                if (oldVersion == 48) {
+                    driver.execute(null, "ALTER TABLE sync_auth_inbox DROP COLUMN local_guard_hmac", 0)
+                }
+                driver.execute(
+                    null,
+                    "INSERT INTO sync_spaces VALUES ('site', 1, 'owner', 'repo', 'main', 1, 1)",
+                    0,
+                )
+                driver.execute(
+                    null,
+                    """
+                    INSERT INTO sync_runtime_runs
+                        (run_id, space_id, generation, trigger, state, phase, stop_reason, attempt_id,
+                         created_at, updated_at, last_progress_at)
+                    VALUES ('blocked', 'site', 1, 'PERIODIC', 'BLOCKED', 'CHECKING', 'UNKNOWN', 1, 1, 1, 1)
+                    """.trimIndent(),
+                    0,
+                )
+                driver.execute(null, "PRAGMA user_version = $oldVersion", 0)
+            }
+            repeat(2) {
+                createDriver(database).use { driver ->
+                    queryUserVersion(driver) shouldBe Database.Schema.version.toInt()
+                    queryLong(driver, "SELECT COUNT(*) FROM sync_favorite_date_imports") shouldBe 0L
+                    queryLong(driver, "SELECT COUNT(*) FROM sync_upload_groups") shouldBe 0L
+                    queryString(driver, "SELECT hex(ciphertext_blob) FROM sync_auth_inbox") shouldBe "ABCD"
+                    queryString(driver, "SELECT state FROM sync_runtime_runs") shouldBe "BLOCKED"
+                    queryString(driver, "SELECT local_guard_hmac FROM sync_auth_inbox") shouldBe
+                        if (oldVersion == 49) "persisted-guard" else null
+                    assertForeignKeysEnforced(driver)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `main version 50 starts source sessions while preserving existing sync rows`() {
+        val database = File(directory, "main-50.db")
+        createDriver(database).use { driver ->
+            listOf("sync_auth_scopes", "sync_auth_outbox", "sync_auth_inbox").forEach { table ->
+                driver.execute(null, "DROP TABLE $table", 0)
+            }
+            driver.execute(null, "PRAGMA user_version = 50", 0)
+            driver.execute(null, "INSERT INTO sync_spaces VALUES ('main', 1, 'owner', 'repo', 'main', 1, 1)", 0)
+            driver.execute(null, "INSERT INTO sync_favorite_date_imports VALUES ('main', 1)", 0)
+        }
+        createDriver(database).use { driver ->
+            queryUserVersion(driver) shouldBe Database.Schema.version.toInt()
+            queryString(driver, "SELECT space_id FROM sync_favorite_date_imports") shouldBe "main"
+            queryLong(driver, "SELECT COUNT(*) FROM sync_auth_inbox WHERE local_guard_hmac IS NOT NULL") shouldBe 0L
+        }
+    }
+
+    @Test
+    fun `incomplete preview schema rolls back without filling source session tables`() {
+        val database = File(directory, "preview-incomplete.db")
+        createDriver(database).use { driver ->
+            driver.execute(null, "DROP TABLE sync_auth_outbox", 0)
+            driver.execute(null, "DROP TABLE sync_upload_groups", 0)
+            driver.execute(null, "PRAGMA user_version = 49", 0)
+        }
+        shouldThrow<IllegalStateException> { createDriver(database) }
+        JdbcSqliteDriver("jdbc:sqlite:${database.absolutePath}").use { driver ->
+            queryUserVersion(driver) shouldBe 49
+            queryLong(driver, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'sync_auth_outbox'") shouldBe 0L
+            queryLong(driver, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'sync_upload_groups'") shouldBe 0L
         }
     }
 

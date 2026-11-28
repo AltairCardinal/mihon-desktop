@@ -40,6 +40,7 @@ import eu.kanade.tachiyomi.data.sync.AndroidSyncScheduler
 import eu.kanade.tachiyomi.di.AppModule
 import eu.kanade.tachiyomi.di.PreferenceModule
 import eu.kanade.tachiyomi.extension.permission.InstalledAppsPermissionController
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
@@ -143,12 +144,28 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
         // Avoid potential crashes
         eu.kanade.tachiyomi.data.sync.AndroidRecoveryProfile.configureWebView(this, currentProcessName() ?: packageName)
+        AndroidCookieSessions.beginInitialization()
 
         Injekt.importModule(PreferenceModule(this))
         Injekt.importModule(AppModule(this))
         Injekt.importModule(DomainModule())
+        AndroidCookieSessions.initialize(
+            eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal(Injekt.get()),
+            eu.kanade.tachiyomi.data.sync.AndroidCookieSessionJournal.activations(Injekt.get()),
+            beforeFirstReady = {
+                eu.kanade.tachiyomi.data.sync.AndroidCreativeComicCandidate.recover(it)
+                try {
+                    eu.kanade.tachiyomi.data.sync.AndroidCreativeComicClear.recover(this, it)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A secure-store construction failure leaves CCC's default admission closed.
+                }
+            },
+        )
 
         val scope = ProcessLifecycleOwner.get().lifecycleScope
+        eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases.install(scope)
         tachiyomi.core.common.feedback.DiagnosticEvents.install(
             Injekt.get<tachiyomi.core.common.feedback.DiagnosticStore>(),
         )
@@ -269,6 +286,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     }
 
     override fun onStart(owner: LifecycleOwner) {
+        eu.kanade.tachiyomi.network.AndroidCookieWebViewReleases.retryPending()
         SecureActivityDelegate.onApplicationStart()
         owner.lifecycleScope.launch { Injekt.get<InstalledAppsPermissionController>().refresh() }
         if (syncForegroundResume?.isActive != true) {

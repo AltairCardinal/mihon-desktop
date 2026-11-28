@@ -31,14 +31,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import mihon.desktop.LocalDesktopUiDependencies
-import mihon.desktop.network.ChallengeRecoveryAction
 import mihon.desktop.network.ChallengeRecoveryIntent
 import mihon.desktop.network.CloudflareChallenge
 import mihon.desktop.test.navigation.TestNavigationController
 import mihon.desktop.ui.authors.AuthorDetailScreen
 import mihon.desktop.ui.cloudflare.CloudflareBypassDialog
 import mihon.desktop.ui.cloudflare.DesktopChallengeHomeAction
-import mihon.desktop.ui.cloudflare.DesktopChallengeHomeActionAdapter
 import mihon.desktop.ui.cloudflare.DesktopChallengeLoginController
 import mihon.desktop.ui.library.LibraryTab
 import mihon.desktop.ui.library.LocalLibraryNavigationHost
@@ -59,15 +57,7 @@ class HomeScreen : Screen {
         val authorDiscoveries by remember(dependencies.creatorArchive) {
             dependencies.creatorArchive?.observeUnread(100L) ?: flowOf(emptyList())
         }.collectAsState(emptyList())
-        val controller =
-            remember(challengePort, dependencies.challengeBrowserLoginBridge, dependencies.appPreferences) {
-                DesktopChallengeLoginController(
-                    challengePort,
-                    dependencies.challengeBrowserLoginBridge,
-                    dependencies.appPreferences,
-                )
-            }
-        val challengeActions = remember(controller) { DesktopChallengeHomeActionAdapter(controller) }
+        val controller = remember(challengePort) { DesktopChallengeLoginController(challengePort) }
         val scope = rememberCoroutineScope()
         var actionJob by remember { mutableStateOf<Job?>(null) }
         val snackbarHostState = remember { SnackbarHostState() }
@@ -85,10 +75,16 @@ class HomeScreen : Screen {
         }
 
         // Cloudflare challenges
-        LaunchedEffect(Unit) {
+        LaunchedEffect(challengePort) {
             challengePort.challenges.collect { challenge ->
-                actionJob?.cancel()
-                activeChallenge = challenge
+                val previous = activeChallenge
+                if (previous !== challenge) {
+                    actionJob?.cancel()
+                    activeChallenge = challenge
+                    if (previous != null) {
+                        launch { challengePort.recover(previous, ChallengeRecoveryIntent.Cancel) }
+                    }
+                }
             }
         }
 
@@ -115,29 +111,17 @@ class HomeScreen : Screen {
             val uiState = controller.uiState(challenge, recoveryState)
             val runAction: (DesktopChallengeHomeAction) -> Unit = { action ->
                 val block: suspend () -> Unit = {
-                    val result = challengeActions.execute({ activeChallenge }, challenge, action)
+                    val result = controller.execute({ activeChallenge }, challenge, action)
                     if (result.dismiss) activeChallenge = null
                     result.feedback?.let { snackbarHostState.showSnackbar(message = it) }
                 }
-                val alongsideActiveRecovery = action == DesktopChallengeHomeAction.Close ||
-                    action == DesktopChallengeHomeAction.Recover(ChallengeRecoveryIntent.Cancel) ||
-                    (
-                        action is DesktopChallengeHomeAction.SubmitClearance &&
-                            uiState.runningAction == ChallengeRecoveryAction.Browser
-                        )
-                if (alongsideActiveRecovery) {
+                if (action == DesktopChallengeHomeAction.Dismiss) {
                     scope.launch { block() }
-                } else {
-                    actionJob?.cancel()
+                } else if (actionJob?.isActive != true) {
                     actionJob = scope.launch { block() }
                 }
             }
-            CloudflareBypassDialog(
-                state = uiState,
-                onIntent = { runAction(DesktopChallengeHomeAction.Recover(it)) },
-                onCookieSubmit = { runAction(DesktopChallengeHomeAction.SubmitClearance(it)) },
-                onClose = { runAction(DesktopChallengeHomeAction.Close) },
-            )
+            CloudflareBypassDialog(state = uiState, onAction = runAction)
         }
 
         // Create Navigator at top level for Screen navigation

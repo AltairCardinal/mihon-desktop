@@ -1,5 +1,6 @@
 package mihon.desktop.ui.browse
 
+import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
@@ -23,7 +24,11 @@ enum class SourceBrowseTestRecovery { OPEN_LOGIN, RETRY, NONE }
 
 @Serializable
 enum class SourceBrowseTestLoginFeedback {
-    INVALID_HEADER, BROWSER_UNAVAILABLE, TIMED_OUT, INVALID_COOKIES, COMMIT_FAILED
+    INVALID_HEADER,
+    BROWSER_UNAVAILABLE,
+    TIMED_OUT,
+    INVALID_COOKIES,
+    COMMIT_FAILED,
 }
 
 @Serializable
@@ -86,6 +91,7 @@ class SourceBrowseTestModeObservationPort(
         operation()
         true
     },
+    private val pageSource: Source? = null,
 ) {
     private val lock = Any()
     private val dispatcher = requireNotNull(scope.coroutineContext[ContinuationInterceptor]) as CoroutineDispatcher
@@ -174,6 +180,18 @@ class SourceBrowseTestModeObservationPort(
         }
     }
 
+    internal suspend fun reloadFixture(source: Source, generation: Long, fixtureActive: () -> Boolean): Boolean =
+        withContext(dispatcher) {
+            if (pageSource !== source || SourceBrowseTestModeBridge.port !== this@SourceBrowseTestModeObservationPort ||
+                synchronized(lock) { closed } || !fixtureActive()
+            ) {
+                return@withContext false
+            }
+            val request = coordinator.state?.request?.takeIf { it.generation == generation && it.sourceId == sourceId }
+                ?: return@withContext false
+            coordinator.reloadFixture(source, request)
+        }
+
     fun close() = synchronized(lock) {
         closed = true
         tokenAttempt = null
@@ -241,7 +259,10 @@ class SourceBrowseTestModeObservationPort(
 
 private fun DesktopSourceLoginFeedback.toTestFeedback() = when (this) {
     DesktopSourceLoginFeedback.InvalidHeader -> SourceBrowseTestLoginFeedback.INVALID_HEADER
-    DesktopSourceLoginFeedback.BrowserUnavailable -> SourceBrowseTestLoginFeedback.BROWSER_UNAVAILABLE
+    DesktopSourceLoginFeedback.BrowserUnavailable,
+    DesktopSourceLoginFeedback.NetworkContextUnsupported,
+    DesktopSourceLoginFeedback.RuntimeMissing,
+    -> SourceBrowseTestLoginFeedback.BROWSER_UNAVAILABLE
     DesktopSourceLoginFeedback.TimedOut -> SourceBrowseTestLoginFeedback.TIMED_OUT
     DesktopSourceLoginFeedback.InvalidCookies -> SourceBrowseTestLoginFeedback.INVALID_COOKIES
     DesktopSourceLoginFeedback.CommitFailed -> SourceBrowseTestLoginFeedback.COMMIT_FAILED
@@ -250,6 +271,8 @@ private fun DesktopSourceLoginFeedback.toTestFeedback() = when (this) {
 object SourceBrowseTestModeBridge {
     private val value = AtomicReference<SourceBrowseTestModeObservationPort?>()
     val port: SourceBrowseTestModeObservationPort? get() = value.get()
-    fun install(port: SourceBrowseTestModeObservationPort) { value.set(port) }
+    fun install(port: SourceBrowseTestModeObservationPort) {
+        value.set(port)
+    }
     fun clear(expected: SourceBrowseTestModeObservationPort): Boolean = value.compareAndSet(expected, null)
 }

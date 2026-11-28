@@ -1,5 +1,6 @@
 package mihon.data.sync.runtime
 
+import eu.kanade.tachiyomi.network.LocalCookieChange
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -11,7 +12,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,6 +37,7 @@ import mihon.data.sync.journal.SyncBaselineStore
 import mihon.data.sync.journal.SyncLocalIdentity
 import mihon.data.sync.journal.SyncLocalJournal
 import mihon.data.sync.projection.SyncRemoteProjectionWriter
+import mihon.data.sync.session.AuthConflictChoice
 import mihon.data.sync.transport.SyncSnapshotManifestStore
 import mihon.data.sync.transport.SyncSnapshotWriteOwner
 import mihon.domain.sync.auth.GitHubAccessToken
@@ -53,6 +57,7 @@ import mihon.domain.sync.runtime.SyncRunStatus
 import mihon.domain.sync.runtime.SyncTrigger
 import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.security.SyncSecureStoreException
+import mihon.domain.sync.session.SourceSessionPolicyStamp
 import mihon.domain.sync.transport.SyncInitializationStage
 import mihon.domain.sync.transport.SyncRepository
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -65,6 +70,7 @@ import tachiyomi.domain.creator.repository.CreatorArchiveBootstrap
 import tachiyomi.domain.creator.repository.CreatorLibraryIndexWriter
 import tachiyomi.domain.creator.repository.CreatorRepository
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class SyncConnection(
     val spaceId: String,
@@ -104,8 +110,78 @@ class SyncRuntime(
     val diagnosticJournal: SyncDiagnosticJournal? = null,
     extractCreators: tachiyomi.domain.creator.interactor.ExtractCreatorsFromManga =
         tachiyomi.domain.creator.interactor.ExtractCreatorsFromManga(),
+    sourceSessionExchange: SourceSessionExchangePort = SourceSessionExchangePort.Unsupported,
 ) : SyncRunPort {
     val preferences = SyncPreferences(preferenceStore)
+    val sourceSessions = SourceSessionExchangeStage(preferences.sourceSessions, sourceSessionExchange, clock)
+    val authSourceSessionPort: mihon.data.sync.session.AuthSourceSessionExchangePort? =
+        sourceSessionExchange as? mihon.data.sync.session.AuthSourceSessionExchangePort
+
+    suspend fun activeAuthExchangeContext(): SourceSessionExchangeContext? {
+        val connection = connection() ?: return null
+        if (!connection.enabled) return null
+        val stored = onboarding.storage.connection(connection.spaceId, connection.generation) ?: return null
+        val material = stored.material.material()
+        if (material.descriptor.protection !is mihon.domain.sync.crypto.SyncSpaceProtection.Password) return null
+        val session = try {
+            onboarding.session(stored.accountId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return null
+        }
+        val transport = onboarding.transport(
+            session.accessToken,
+            material,
+            repositoryId = stored.repositoryId,
+            manifestStore = SyncSnapshotManifestStore(handler),
+            manifestBinding = stored.snapshotManifestBinding(),
+            persistentObjectCacheDirectory = persistentObjectCacheDirectory,
+            requestGate = accountHttpRequestGate(stored.accountId),
+        )
+        return SourceSessionExchangeContext(
+            repository = connection.repository,
+            actorId = stored.actorId,
+            material = material,
+            transport = transport,
+        )
+    }
+
+    internal suspend fun resolveSourceSessionConflict(sourceId: Long, choice: AuthConflictChoice) {
+        connectionMutex.withLock {
+            val port = authSourceSessionPort ?: return@withLock
+            val epoch = credentials.authorizationEpoch.value
+            val context = activeAuthExchangeContext() ?: return@withLock
+            val descriptor = context.material.descriptor
+            val expectedMaterial = StoredSyncMaterial.from(context.material)
+            val candidate = port.candidates(descriptor.spaceId, descriptor.generation)
+                .singleOrNull { it.scope.source.sourceId == sourceId } ?: return@withLock
+            val lease = sourceSessions.confirmedActionLease(
+                descriptor,
+                candidate,
+                stillConnected = {
+                    val current = rawConnection()
+                    val binding = onboarding.storage.connection(descriptor.spaceId, descriptor.generation)
+                    current?.enabled == true && current.spaceId == descriptor.spaceId &&
+                        current.generation == descriptor.generation && current.repository == context.repository &&
+                        credentials.authorizationEpoch.value == epoch &&
+                        binding != null && binding.material == expectedMaterial && binding.actorId == context.actorId
+                },
+                owner = currentCoroutineContext().job,
+                nativeCommitUnderConnectionLock = true,
+            ) ?: return@withLock
+            port.resolveConflict(
+                material = context.material,
+                repository = context.repository,
+                transport = context.transport,
+                actorId = context.actorId,
+                candidate = candidate,
+                choice = choice,
+                lease = lease,
+            )
+        }
+    }
+
     val credentials = PersistentGitHubCredentialStore(secureStore)
     private val authorizationGate = SyncProfileAuthorizationGate(preferenceStore, clock) {
         try {
@@ -219,6 +295,64 @@ class SyncRuntime(
         clock,
     )
     private val connectionMutex = Mutex()
+    private val sourceBindingVersion = AtomicLong()
+    private data class DirtyScope(
+        val stamp: SourceSessionPolicyStamp,
+        val authorizationVersion: String,
+        val retries: Int = 0,
+        val nextRetryAt: Long = 0L,
+    )
+
+    private data class DirtySourceSessions(
+        val connection: SyncConnection,
+        val scopes: Map<String, DirtyScope>,
+    )
+
+    private var dirtySourceSessions: DirtySourceSessions? = null
+    private val mutableSourceSessionWake = MutableStateFlow(0L)
+    val sourceSessionWake = mutableSourceSessionWake.asStateFlow()
+
+    private fun localCookieAuthorizationVersion(): String = buildString {
+        append(sourceBindingVersion.get()).append(':')
+        append(credentials.authorizationEpoch.value).append(':')
+        append(preferences.sourceSessions.localChangeVersion()).append(':')
+        append(sourceSessions.localCookieCatalogVersion())
+    }
+
+    private inline fun <T> reviseSourceBinding(action: () -> T): T {
+        sourceBindingVersion.incrementAndGet()
+        dirtySourceSessions = null
+        try {
+            return action()
+        } finally {
+            sourceBindingVersion.incrementAndGet()
+        }
+    }
+
+    /** App scheduler owns this local observer for its lifetime. It never contacts Git. */
+    suspend fun observeLocalSourceChanges() {
+        var observed = emptyMap<String, LocalCookieChange>()
+        sourceSessions.localCookieChanges(::localCookieAuthorizationVersion).collect { revisions ->
+            val changed = revisions.filter { (scope, revision) -> observed[scope] != revision }
+            observed = revisions
+            if (changed.isEmpty()) return@collect
+            connectionMutex.withLock {
+                val version = localCookieAuthorizationVersion()
+                val eligible = changed.filterValues { it.authorizationVersion == version }.keys
+                if (eligible.isEmpty()) return@withLock
+                val connection = rawConnection() ?: return@withLock
+                if (recoveryBlocked(connection)) return@withLock
+                val stored = authorizedSourceBinding(connection) ?: return@withLock
+                val stamps = sourceSessions.authorizedLocalChanges(stored.material.material().descriptor, eligible)
+                if (stamps.isEmpty() || localCookieAuthorizationVersion() != version) return@withLock
+                val previous = dirtySourceSessions?.takeIf { it.connection == connection }?.scopes.orEmpty()
+                val updated = previous + stamps.mapValues { DirtyScope(it.value, version) }
+                dirtySourceSessions = DirtySourceSessions(connection, updated)
+                mutableSourceSessionWake.value++
+            }
+        }
+    }
+
     internal val recoveryWorkflow by lazy { SyncRecoveryWorkflow(this, handler, clock) }
 
     internal suspend fun recoveryBinding(): SyncRecoveryBinding = connectionMutex.withLock {
@@ -427,27 +561,29 @@ class SyncRuntime(
                     SyncLocalIdentity(current.actor_id, current.epoch)
                 else -> SyncLocalJournal(handler).renewIdentity(descriptor.spaceId, descriptor.generation)
             }
-            onboarding.storage.bind(
-                StoredSyncConnection(
-                    accountId = setup.accountId,
-                    accountLogin = setup.accountLogin,
-                    repositoryId = requireNotNull(setup.repositoryId),
-                    owner = setup.owner,
-                    repository = setup.repository,
-                    branch = setup.branch,
-                    material = setup.material,
-                    actorId = identity.actorId,
-                    epoch = identity.epoch,
-                ),
-                stored,
-            )
-            baseline.connectAndImport(
-                descriptor.spaceId,
-                descriptor.generation,
-                setup.repository(),
-                identity.actorId,
-                identity.epoch,
-            )
+            reviseSourceBinding {
+                onboarding.storage.bind(
+                    StoredSyncConnection(
+                        accountId = setup.accountId,
+                        accountLogin = setup.accountLogin,
+                        repositoryId = requireNotNull(setup.repositoryId),
+                        owner = setup.owner,
+                        repository = setup.repository,
+                        branch = setup.branch,
+                        material = setup.material,
+                        actorId = identity.actorId,
+                        epoch = identity.epoch,
+                    ),
+                    stored,
+                )
+                baseline.connectAndImport(
+                    descriptor.spaceId,
+                    descriptor.generation,
+                    setup.repository(),
+                    identity.actorId,
+                    identity.epoch,
+                )
+            }
         }
     }
 
@@ -482,13 +618,15 @@ class SyncRuntime(
             )
                 .readSnapshot(stored.repository(), connection.spaceId, connection.generation).getOrThrow()
             require(onboarding.storage.connection(connection.spaceId, connection.generation) == stored)
-            mihon.data.sync.journal.SyncLocalJournal(handler).connect(
-                connection.spaceId,
-                connection.generation,
-                stored.repository(),
-                stored.actorId,
-                stored.epoch,
-            )
+            reviseSourceBinding {
+                mihon.data.sync.journal.SyncLocalJournal(handler).connect(
+                    connection.spaceId,
+                    connection.generation,
+                    stored.repository(),
+                    stored.actorId,
+                    stored.epoch,
+                )
+            }
         }
     }
 
@@ -566,19 +704,21 @@ class SyncRuntime(
             (active.repository_owner == before.owner && active.repository_name == before.repository) ||
                 (active.repository_owner == after.owner && active.repository_name == after.repository),
         )
-        if (stored != after) onboarding.storage.bind(after, before)
-        handler.await(inTransaction = true) {
-            sync_journalQueries.updateRepositoryAddress(
-                after.owner,
-                after.repository,
-                active.space_id,
-                active.generation,
-                before.owner,
-                before.repository,
-                before.branch,
-            )
-            val changed = sync_journalQueries.getActiveSpace().executeAsOne()
-            require(changed.repository_owner == after.owner && changed.repository_name == after.repository)
+        reviseSourceBinding {
+            if (stored != after) onboarding.storage.bind(after, before)
+            handler.await(inTransaction = true) {
+                sync_journalQueries.updateRepositoryAddress(
+                    after.owner,
+                    after.repository,
+                    active.space_id,
+                    active.generation,
+                    before.owner,
+                    before.repository,
+                    before.branch,
+                )
+                val changed = sync_journalQueries.getActiveSpace().executeAsOne()
+                require(changed.repository_owner == after.owner && changed.repository_name == after.repository)
+            }
         }
         update.pendingBefore?.let { pending ->
             val current = requireNotNull(onboarding.storage.setupFor(pending))
@@ -642,26 +782,28 @@ class SyncRuntime(
         val currentOld = requireNotNull(onboarding.storage.connection(old.spaceId, old.generation))
         require(currentOld.snapshotManifestBinding().connectionRevision == intent.oldBindingRevision)
         val existing = onboarding.storage.connection(descriptor.spaceId, descriptor.generation)
-        if (existing != target) {
-            require(
-                existing == null || (
-                    existing.accountId == target.accountId &&
-                        existing.repositoryId == target.repositoryId && existing.material == target.material &&
-                        existing.repository() == target.repository()
-                    ),
+        reviseSourceBinding {
+            if (existing != target) {
+                require(
+                    existing == null || (
+                        existing.accountId == target.accountId &&
+                            existing.repositoryId == target.repositoryId && existing.material == target.material &&
+                            existing.repository() == target.repository()
+                        ),
+                )
+                onboarding.storage.bind(target, existing)
+            }
+            baseline.switchAndImport(
+                intent.intentId,
+                old.spaceId,
+                old.generation,
+                descriptor.spaceId,
+                descriptor.generation,
+                target.repository(),
+                target.actorId,
+                target.epoch,
             )
-            onboarding.storage.bind(target, existing)
         }
-        baseline.switchAndImport(
-            intent.intentId,
-            old.spaceId,
-            old.generation,
-            descriptor.spaceId,
-            descriptor.generation,
-            target.repository(),
-            target.actorId,
-            target.epoch,
-        )
         val checkpoint = requireNotNull(onboarding.storage.setupFor(setup))
         if (checkpoint.stage != SyncInitializationStage.CONNECTED) {
             onboarding.storage.save(
@@ -985,38 +1127,42 @@ class SyncRuntime(
     }
 
     /** Returns whether an accepted automatic run is allowed to make its next attempt now. */
-    suspend fun isRecoveryDue(): Boolean {
-        val connection = connection() ?: return false
-        if (!connection.enabled || connection.unsupportedFormat) return false
-        authorizationRecoveryTarget(connection)?.let { return authorizationRecheckDeadline(it) <= clock() }
-        if (recoveryBlocked(connection)) return false
-        return runStore.active(connection.spaceId, connection.generation)?.let {
-            isResumable(it) &&
-                maxOf(it.nextRetryAt, localProjectionDeadline(it), scheduledAccountHttpNotBefore(connection)) <= clock()
-        } == true
-    }
+    suspend fun isRecoveryDue(): Boolean = scheduledRecoveryDelayMillis() == 0L
 
     /** Delay used when the platform schedules the durable recovery wake-up. */
-    suspend fun recoveryDelayMillis(): Long {
-        val connection = connection() ?: return 0L
+    suspend fun recoveryDelayMillis(): Long = scheduledRecoveryDelayMillis(includeSourceSessions = false) ?: 0L
+
+    /** Null means there is no authorized work to schedule. */
+    suspend fun scheduledRecoveryDelayMillis(includeSourceSessions: Boolean = true): Long? {
+        val connection = connection() ?: return null
+        if (!connection.enabled || connection.unsupportedFormat) return null
         authorizationRecoveryTarget(connection)?.let {
             return (authorizationRecheckDeadline(it) - clock()).coerceAtLeast(0L)
         }
-        if (recoveryBlocked(connection)) return 0L
-        return runStore.active(connection.spaceId, connection.generation)?.let {
-            if (isResumable(it)) {
-                (
-                    maxOf(
-                        it.nextRetryAt,
-                        localProjectionDeadline(it),
-                        scheduledAccountHttpNotBefore(connection),
-                    ) - clock()
-                    ).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-        } ?: 0L
+        if (recoveryBlocked(connection)) return null
+        val run = runStore.active(connection.spaceId, connection.generation)
+        val retryAt = if (run != null) {
+            if (!isResumable(run)) return null
+            maxOf(run.nextRetryAt, localProjectionDeadline(run))
+        } else {
+            if (!includeSourceSessions || authSourceSessionPort == null) return null
+            connectionMutex.withLock {
+                if (rawConnection() != connection || recoveryBlocked(connection) ||
+                    runStore.active(connection.spaceId, connection.generation) != null ||
+                    automaticRetryExhausted(connection)
+                ) {
+                    return@withLock null
+                }
+                sourceRecoveryDueAt(connection)
+            } ?: return null
+        }
+        return (maxOf(retryAt, scheduledAccountHttpNotBefore(connection)) - clock()).coerceAtLeast(0L)
     }
+
+    private suspend fun automaticRetryExhausted(connection: SyncConnection): Boolean =
+        runStore.latest(connection.spaceId, connection.generation)?.let {
+            it.state == SyncRunState.FAILED && it.stopReason == "retry_exhausted"
+        } == true
 
     private suspend fun accountHttpNotBefore(connection: SyncConnection): Long =
         try {
@@ -1038,6 +1184,46 @@ class SyncRuntime(
             0L
         }
 
+    /** Must be evaluated while the active connection is serialized. It performs no Git I/O. */
+    private suspend fun authorizedSourceBinding(connection: SyncConnection): StoredSyncConnection? {
+        if (authSourceSessionPort == null || !connection.enabled || connection.unsupportedFormat ||
+            connection.protectionMode != "password"
+        ) {
+            return null
+        }
+        val stored = onboarding.storage.connection(connection.spaceId, connection.generation) ?: return null
+        if (stored.repository() != connection.repository) return null
+        val actor = handler.await {
+            sync_journalQueries.getCurrentActor(connection.spaceId, connection.generation).executeAsOneOrNull()
+        } ?: return null
+        return stored.takeIf { actor.actor_id == it.actorId && actor.epoch == it.epoch }
+    }
+
+    private suspend fun sourceRecoveryDueAt(connection: SyncConnection): Long? {
+        val stored = authorizedSourceBinding(connection) ?: return null
+        val material = stored.material.material()
+        if (sourceSessions.hasAuthorizedQueuedPublish(material, stored.actorId)) return 0L
+        val dirty = dirtySourceSessions?.takeIf { it.connection == connection }
+            ?: return null
+        val version = localCookieAuthorizationVersion()
+        val authorized = sourceSessions.authorizedLocalChanges(material.descriptor, dirty.scopes.keys)
+        if (localCookieAuthorizationVersion() != version) return null
+        return dirty.scopes.entries.filter { (scope, state) ->
+            state.retries <= RETRY_DELAYS.size && state.authorizationVersion == version &&
+                state.stamp == authorized[scope]
+        }.minOfOrNull { it.value.nextRetryAt }
+    }
+
+    private fun finishLocalSourceChanges(connection: SyncConnection, retryable: Set<String>) {
+        val dirty = dirtySourceSessions?.takeIf { it.connection == connection } ?: return
+        val retrying = dirty.scopes.filterKeys { it in retryable }.mapValues { (_, state) ->
+            val delay = RETRY_DELAYS.getOrNull(state.retries) ?: 0L
+            state.copy(retries = state.retries + 1, nextRetryAt = clock() + delay)
+        }
+        dirtySourceSessions = dirty.copy(scopes = retrying).takeIf { retrying.isNotEmpty() }
+        if (retrying.values.any { it.retries <= RETRY_DELAYS.size }) mutableSourceSessionWake.value++
+    }
+
     /** Resumes only an accepted system-interrupted run; a user pause remains paused. */
     suspend fun resumeIfNeeded(): Boolean {
         return localResumeMutex.withLock {
@@ -1049,10 +1235,16 @@ class SyncRuntime(
                 if (recoveryBlocked(connection)) return true
             }
             if (recoveryBlocked(connection)) return false
+            recoverPersistedSourceSessions(connection)
             if (runStore.active(connection.spaceId, connection.generation) == null) {
                 completePendingSetupIfSettled()
             }
-            var run = runStore.active(connection.spaceId, connection.generation) ?: return false
+            var run = runStore.active(connection.spaceId, connection.generation)
+            if (run == null) {
+                val delayMillis = scheduledRecoveryDelayMillis() ?: return false
+                if (delayMillis == 0L) coordinator.synchronize(SyncTrigger.RECOVERY)
+                return true
+            }
             if (localProjectionStoppedRunId == run.runId) return false
             if (isLocalProjectionCandidate(run)) return recoverLocalProjection(connection, run, localEpoch)
             if (runStore.hasLegacyUploadReconciliation(run.runId)) {
@@ -1189,6 +1381,48 @@ class SyncRuntime(
                 true
             }
         }
+
+    /** Retry only already persisted source sessions after the platform source catalog becomes ready. */
+    suspend fun recoverPersistedSourceSessions() {
+        val connection = connection() ?: return
+        if (recoveryBlocked(connection)) return
+        recoverPersistedSourceSessions(connection)
+    }
+
+    private suspend fun recoverPersistedSourceSessions(connection: SyncConnection) {
+        if (!connection.enabled || connection.unsupportedFormat) return
+        connectionMutex.withLock {
+            val current = rawConnection()
+            if (current?.enabled != true || current.spaceId != connection.spaceId ||
+                current.generation != connection.generation || current.repository != connection.repository
+            ) {
+                return@withLock
+            }
+            val authorizationEpoch = credentials.authorizationEpoch.value
+            val stored = onboarding.storage.connection(connection.spaceId, connection.generation)
+            val actor = handler.await {
+                sync_journalQueries.getCurrentActor(connection.spaceId, connection.generation).executeAsOneOrNull()
+            }
+            if (stored != null && stored.repository() == connection.repository &&
+                actor?.actor_id == stored.actorId && actor.epoch == stored.epoch
+            ) {
+                val material = stored.material.material()
+                sourceSessions.run(material, localOnly = true, nativeCommitUnderConnectionLock = true) {
+                    val current = rawConnection()
+                    current?.enabled == true && current.spaceId == connection.spaceId &&
+                        current.generation == connection.generation && current.repository == connection.repository &&
+                        credentials.authorizationEpoch.value == authorizationEpoch &&
+                        onboarding.storage.connection(connection.spaceId, connection.generation) == stored &&
+                        handler.await {
+                            sync_journalQueries.getCurrentActor(connection.spaceId, connection.generation)
+                                .executeAsOneOrNull()?.let {
+                                    it.actor_id == stored.actorId && it.epoch == stored.epoch
+                                } == true
+                        }
+                }
+            }
+        }
+    }
 
     /** A local choice can complete an accepted receipt without loading connection secrets or contacting the server. */
     internal suspend fun settleLocalReceipts(spaceId: String, generation: Long): Boolean =
@@ -1430,11 +1664,13 @@ class SyncRuntime(
         liveSession = null
         mutableLiveProgress.value = null
         connectionMutex.withLock {
-            rawConnection()?.let {
-                runStore.active(it.spaceId, it.generation)?.let { run -> runStore.cancel(run.runId) }
-                SyncLocalJournal(handler).disconnect(it.spaceId, it.generation)
+            reviseSourceBinding {
+                rawConnection()?.let {
+                    runStore.active(it.spaceId, it.generation)?.let { run -> runStore.cancel(run.runId) }
+                    SyncLocalJournal(handler).disconnect(it.spaceId, it.generation)
+                }
+                credentials.clear()
             }
-            credentials.clear()
         }
     }
 
@@ -1742,14 +1978,27 @@ class SyncRuntime(
                 return@withLock diagnosticSkip(SyncJournalCode.CLAIM_REJECTED, active.runId, trigger)
             }
         }
+        val sourceRecoveryVersion = if (trigger == SyncTrigger.RECOVERY && active == null) {
+            localCookieAuthorizationVersion()
+        } else {
+            null
+        }
         if (trigger == SyncTrigger.STARTUP && active != null) {
             // Startup is a recovery probe. It must never create a second run over a
             // paused, blocked, or still owned run; the scheduler will resume an
             // eligible run separately.
             return@withLock diagnosticSkip(SyncJournalCode.STARTUP_ACTIVE, active?.runId, trigger)
         }
-        if (trigger == SyncTrigger.RECOVERY && (active == null || !isResumable(active))) {
-            return@withLock diagnosticSkip(SyncJournalCode.NOT_RESUMABLE, active?.runId, trigger)
+        if (trigger == SyncTrigger.STARTUP && active == null && automaticRetryExhausted(connection)) {
+            return@withLock diagnosticSkip(SyncJournalCode.RETRY_EXHAUSTED, active?.runId, trigger)
+        }
+        if (trigger == SyncTrigger.RECOVERY) {
+            val ready = if (active == null) {
+                sourceRecoveryDueAt(connection)?.let { it <= clock() } == true
+            } else {
+                isResumable(active)
+            }
+            if (!ready) return@withLock diagnosticSkip(SyncJournalCode.NOT_RESUMABLE, active?.runId, trigger)
         }
         if (trigger in setOf(SyncTrigger.RECOVERY, SyncTrigger.PERIODIC) &&
             active?.state in setOf(SyncRunState.PAUSED_USER, SyncRunState.BLOCKED)
@@ -1760,6 +2009,11 @@ class SyncRuntime(
             active?.nextRetryAt?.takeIf { it > 0 }?.let { it > clock() } == true
         ) {
             return@withLock diagnosticSkip(SyncJournalCode.RETRY_NOT_DUE, active?.runId, trigger)
+        }
+        if (trigger in setOf(SyncTrigger.RECOVERY, SyncTrigger.PERIODIC) && active == null &&
+            automaticRetryExhausted(connection)
+        ) {
+            return@withLock diagnosticSkip(SyncJournalCode.RETRY_EXHAUSTED, active?.runId, trigger)
         }
         if (trigger == SyncTrigger.MANUAL && active?.state == SyncRunState.BLOCKED) {
             runStore.finish(active.runId, SyncRunState.CANCELLED, "superseded_by_manual_retry")
@@ -1886,23 +2140,48 @@ class SyncRuntime(
             }
             if (stored.actorId != actor.actor_id || stored.epoch != actor.epoch) throw SyncSecureStoreException()
             val material = stored.material.material()
+            val verifiedDescriptor = stored.material.descriptor
+            val exchangeTransport = onboarding.transport(
+                session.accessToken,
+                material,
+                repositoryId = stored.repositoryId,
+                manifestStore = SyncSnapshotManifestStore(handler),
+                manifestBinding = stored.snapshotManifestBinding(),
+                persistentObjectCacheDirectory = persistentObjectCacheDirectory,
+                requestGate = accountHttpRequestGate(stored.accountId),
+                bodyObserver = progressSession,
+                diagnosticContext = diagnosticJournal?.let {
+                    SyncJournalContext(it, SyncJournalStage.EXCHANGE, run.runId, attemptId, trigger)
+                },
+            )
+            val retryableSourceChanges = mutableSetOf<String>()
+            sourceSessions.run(
+                material = material,
+                nativeCommitUnderConnectionLock = true,
+                exchangeContext = SourceSessionExchangeContext(
+                    repository = connection.repository,
+                    actorId = actor.actor_id,
+                    material = material,
+                    transport = exchangeTransport,
+                    reportTransientFailure = { retryableSourceChanges += it },
+                ),
+            ) {
+                val current = rawConnection()
+                current?.enabled == true && current.spaceId == connection.spaceId &&
+                    current.generation == connection.generation && current.repository == connection.repository &&
+                    credentials.authorizationEpoch.value == session.authorizationEpoch &&
+                    (sourceRecoveryVersion == null || sourceRecoveryVersion == localCookieAuthorizationVersion()) &&
+                    onboarding.storage.connection(connection.spaceId, connection.generation)?.material?.descriptor ==
+                    verifiedDescriptor
+            }
+            // Local observation enters under the same connection lock. Writes arriving during this
+            // exchange will be admitted as the next batch after the lock is released.
+            finishLocalSourceChanges(connection, retryableSourceChanges)
             SyncDatabaseExchange(
                 handler,
                 baseline,
                 projector,
-                onboarding.transport(
-                    session.accessToken,
-                    material,
-                    repositoryId = stored.repositoryId,
-                    manifestStore = SyncSnapshotManifestStore(handler),
-                    manifestBinding = stored.snapshotManifestBinding(),
-                    persistentObjectCacheDirectory = persistentObjectCacheDirectory,
-                    requestGate = accountHttpRequestGate(stored.accountId),
-                    bodyObserver = progressSession,
-                    diagnosticContext = diagnosticJournal?.let {
-                        SyncJournalContext(it, SyncJournalStage.EXCHANGE, run.runId, attemptId, trigger)
-                    },
-                ),
+                exchangeTransport,
                 spaceMaterial = material,
                 allowImport = { !preferences.importPaused.get() },
                 progress = runStore.reporter(run.runId, ownerSession),

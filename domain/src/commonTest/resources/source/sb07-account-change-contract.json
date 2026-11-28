@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "b0353107338f4d7eb110a70f0c5ff83f83f75fba",
+  "cases": {
+    "hanabimanga": {
+      "version": "1.6.7",
+      "accountKey": "EMAIL",
+      "passwordKey": "PASSWORD",
+      "accountA": "account-a@example.invalid",
+      "accountB": "account-b@example.invalid",
+      "passwordA": "fixture-password-a",
+      "passwordB": "fixture-password-b",
+      "cookieUrl": "https://web.hanabimanga.com/zh-CN",
+      "expiredCookieNames": ["access_token", "refresh_token"],
+      "oldCookieValue": "fixture-old",
+      "retainedCookie": "unrelated",
+      "retainedCookieValue": "fixture-retained"
+    }
+  }
+}

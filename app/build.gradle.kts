@@ -85,6 +85,13 @@ android {
         }
     }
     testOptions.unitTests.isIncludeAndroidResources = true
+    testOptions.unitTests.all { test ->
+        if (providers.gradleProperty("sourceAccountFixtureOnly").map(String::toBooleanStrict).getOrElse(false)) {
+            test.include("**/AndroidRealSourceAccountContractTest.class")
+        } else {
+            test.exclude("**/AndroidRealSourceAccountContractTest.class")
+        }
+    }
 
     defaultConfig {
         applicationId = releaseApplicationId
@@ -394,6 +401,7 @@ dependencies {
     implementation(libs.bundles.okhttp)
     implementation(libs.okio)
     implementation(libs.conscrypt.android) // TLS 1.3 support for Android < 10
+    implementation(androidx.webkit)
 
     // Data serialization (JSON, protobuf, xml)
     implementation(kotlinx.bundles.serialization)
@@ -458,6 +466,7 @@ dependencies {
 
     androidTestImplementation(platform(androidCompose.bom))
     androidTestImplementation(androidCompose.ui.test.junit4)
+    androidTestImplementation(libs.okhttp.mockwebserver)
 
     // For detecting memory leaks; see https://square.github.io/leakcanary/
     // debugImplementation(libs.leakcanary.android)

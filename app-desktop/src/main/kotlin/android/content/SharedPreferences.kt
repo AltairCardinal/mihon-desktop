@@ -47,7 +47,7 @@ internal class DesktopSharedPreferences(name: String) : SharedPreferences {
 
     override fun getStringSet(key: String, defValues: Set<String>?): Set<String>? {
         val raw = node.get(key, null) ?: return defValues
-        return if (raw.isEmpty()) emptySet() else raw.split("\u0000").toSet()
+        return if (raw.isEmpty()) emptySet() else raw.split("\u001F").toSet()
     }
 
     override fun contains(key: String): Boolean = node.keys().contains(key)
@@ -70,7 +70,7 @@ internal class DesktopSharedPreferences(name: String) : SharedPreferences {
         override fun putBoolean(key: String, value: Boolean) = apply { ops += { node.putBoolean(key, value) } }
 
         override fun putStringSet(key: String, values: Set<String>?) = apply {
-            ops += { if (values != null) node.put(key, values.joinToString("\u0000")) else node.remove(key) }
+            ops += { if (values != null) node.put(key, values.joinToString("\u001F")) else node.remove(key) }
         }
         override fun remove(key: String) = apply { ops += { node.remove(key) } }
         override fun clear() = apply { ops += { node.keys().forEach { node.remove(it) } } }

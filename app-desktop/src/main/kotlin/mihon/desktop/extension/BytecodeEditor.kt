@@ -7,6 +7,11 @@ import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
 import org.objectweb.asm.tree.ClassNode
+import org.objectweb.asm.tree.InsnNode
+import org.objectweb.asm.tree.MethodInsnNode
+import org.objectweb.asm.tree.MethodNode
+import org.objectweb.asm.tree.TypeInsnNode
+import org.objectweb.asm.tree.VarInsnNode
 import java.io.File
 import java.util.jar.JarFile
 import java.util.jar.JarOutputStream
@@ -35,10 +40,8 @@ internal fun resolveDex2JarMethodName(
  * them with VerifyError on JVM 8+). This editor re-reads each class through ASM
  * with COMPUTE_FRAMES so all frame tables are recomputed from scratch.
  *
- * The ClassWriter uses a lenient getCommonSuperClass() that falls back to
- * java/lang/Object when a supertype is not on the classpath — which is safe
- * and avoids failures for classes that extend android.* types only present as
- * our stub layer.
+ * The ClassWriter resolves the converted archive's classes before consulting
+ * the host classpath, then falls back to java/lang/Object for unknown types.
  */
 object BytecodeEditor {
 
@@ -49,7 +52,10 @@ object BytecodeEditor {
      * Non-class entries (resources, manifests, etc.) are copied unchanged.
      * If reprocessing a specific class fails, the original bytes are kept.
      */
-    fun fixBytecode(inputJar: File, outputJar: File) {
+    fun fixBytecode(inputJar: File, outputJar: File) =
+        fixBytecode(inputJar, outputJar, repairPinnedKomiicComparator = false)
+
+    internal fun fixBytecode(inputJar: File, outputJar: File, repairPinnedKomiicComparator: Boolean) {
         JarFile(inputJar).use { jar ->
             val entries = jar.entries().asSequence().toList()
             val entryBytes = entries.associate { entry -> entry.name to jar.getInputStream(entry).readBytes() }
@@ -57,12 +63,21 @@ object BytecodeEditor {
                 .filterKeys { it.endsWith(".class") }
                 .mapKeys { (name) -> name.removeSuffix(".class") }
             val methodNameResolver = HostMethodNameResolver(inputClasses.keys)
+            val archiveParents = inputClasses.mapNotNull { (name, bytes) ->
+                runCatching { ClassReader(bytes).superName }.getOrNull()?.let { name to it }
+            }.toMap()
             val erasedAllocationRepair = Dex2JarErasedAllocationRepair(inputClasses)
             JarOutputStream(outputJar.outputStream()).use { out ->
                 entries.forEach { entry ->
                     val inputBytes = entryBytes.getValue(entry.name)
                     val outputBytes = if (entry.name.endsWith(".class")) {
-                        fixClass(inputBytes, methodNameResolver, erasedAllocationRepair)
+                        fixClass(
+                            inputBytes,
+                            methodNameResolver,
+                            erasedAllocationRepair,
+                            archiveParents,
+                            repairPinnedKomiicComparator,
+                        )
                     } else {
                         inputBytes
                     }
@@ -83,13 +98,16 @@ object BytecodeEditor {
         bytes: ByteArray,
         methodNameResolver: HostMethodNameResolver,
         erasedAllocationRepair: Dex2JarErasedAllocationRepair,
+        archiveParents: Map<String, String>,
+        repairPinnedKomiicComparator: Boolean,
     ): ByteArray {
         return try {
             val reader = ClassReader(bytes)
             val classNode = ClassNode(Opcodes.ASM9)
             reader.accept(classNode, ClassReader.SKIP_FRAMES)
+            if (repairPinnedKomiicComparator) restoreKomiicChapterComparator(classNode)
             erasedAllocationRepair.repair(classNode)
-            val writer = LenientClassWriter(reader, ClassWriter.COMPUTE_FRAMES)
+            val writer = LenientClassWriter(reader, ClassWriter.COMPUTE_FRAMES, archiveParents)
             val visitor = MethodCallRepairingClassVisitor(writer, methodNameResolver)
             // Existing frames were skipped while reading; let COMPUTE_FRAMES redo them.
             classNode.accept(visitor)
@@ -98,6 +116,48 @@ object BytecodeEditor {
             // If ASM fails (e.g. malformed class), keep the original bytes so the
             // extension JAR is still usable for non-broken classes.
             bytes
+        }
+    }
+
+    /**
+     * The pinned APK's DEX allocates y0 as the capture of h(Object, byte=1).
+     * dex2jar uses the erased Object constructor owner for that allocation.
+     */
+    private fun restoreKomiicChapterComparator(node: ClassNode) {
+        if (node.name == "y0" && node.superName == "java/lang/Object" &&
+            node.interfaces.contains("java/util/Comparator") && node.methods.none { it.name == "<init>" }
+        ) {
+            node.methods.add(
+                MethodNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC, "<init>", "()V", null, null).apply {
+                    instructions.add(VarInsnNode(Opcodes.ALOAD, 0))
+                    instructions.add(MethodInsnNode(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false))
+                    instructions.add(InsnNode(Opcodes.RETURN))
+                },
+            )
+        }
+        if (node.name != "keiyoushi/source/Generated") return
+        for (method in node.methods) {
+            val instructions = method.instructions.toArray().filter { it.opcode >= 0 }
+            for (capture in instructions.windowed(7)) {
+                val wrapper = capture[0] as? TypeInsnNode ?: continue
+                val erased = capture[2] as? TypeInsnNode ?: continue
+                val erasedConstructor = capture[4] as? MethodInsnNode ?: continue
+                val wrapperConstructor = capture[6] as? MethodInsnNode ?: continue
+                if (wrapper.opcode != Opcodes.NEW || wrapper.desc != "h" || capture[1].opcode != Opcodes.DUP ||
+                    erased.opcode != Opcodes.NEW || erased.desc != "java/lang/Object" ||
+                    capture[3].opcode != Opcodes.DUP ||
+                    erasedConstructor.opcode != Opcodes.INVOKESPECIAL ||
+                    erasedConstructor.owner != "java/lang/Object" ||
+                    erasedConstructor.name != "<init>" || erasedConstructor.desc != "()V" ||
+                    capture[5].opcode != Opcodes.ICONST_1 || wrapperConstructor.opcode != Opcodes.INVOKESPECIAL ||
+                    wrapperConstructor.owner != "h" || wrapperConstructor.name != "<init>" ||
+                    wrapperConstructor.desc != "(Ljava/lang/Object;B)V"
+                ) {
+                    continue
+                }
+                erased.desc = "y0"
+                erasedConstructor.owner = "y0"
+            }
         }
     }
 
@@ -195,9 +255,21 @@ object BytecodeEditor {
     private class LenientClassWriter(
         reader: ClassReader,
         flags: Int,
+        private val archiveParents: Map<String, String>,
     ) : ClassWriter(reader, flags) {
 
+        private fun archiveHierarchy(type: String): Set<String> = buildSet {
+            var current: String? = type
+            while (current != null && add(current)) {
+                current = archiveParents[current]
+            }
+        }
+
         override fun getCommonSuperClass(type1: String, type2: String): String {
+            if (type1 in archiveParents || type2 in archiveParents) {
+                val secondHierarchy = archiveHierarchy(type2)
+                archiveHierarchy(type1).firstOrNull { it in secondHierarchy }?.let { return it }
+            }
             return try {
                 super.getCommonSuperClass(type1, type2)
             } catch (_: Exception) {

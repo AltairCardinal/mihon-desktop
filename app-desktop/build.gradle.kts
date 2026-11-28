@@ -1,5 +1,7 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import java.io.ByteArrayOutputStream
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 plugins {
     kotlin("multiplatform")
@@ -137,6 +139,7 @@ kotlin {
                 implementation(compose.material3)
                 implementation(compose.materialIconsExtended)
                 implementation(compose.components.uiToolingPreview)
+                implementation(androidx.collection)
 
                 implementation(project.dependencies.platform(kotlinx.coroutines.bom))
                 implementation(kotlinx.coroutines.core)
@@ -172,6 +175,8 @@ kotlin {
                 // Serialization
                 implementation(kotlinx.serialization.json)
                 implementation(kotlinx.serialization.protobuf)
+                // Android supplies org.json to extensions through its platform runtime.
+                implementation(libs.json.java)
 
                 // Navigation
                 implementation(libs.bundles.voyager)
@@ -233,6 +238,7 @@ kotlin {
             kotlin.srcDirs(
                 "src/test/kotlin",
                 "../data/src/testFixtures/kotlin",
+                "../data/src/syncTestFixtures/kotlin",
                 "../data/src/creatorEntryContract/kotlin",
             )
             resources.srcDir("src/test/resources")
@@ -297,7 +303,89 @@ tasks.withType<Test> {
 }
 
 val windowsReaderMinizHost = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+val macSourceBrowserHost = System.getProperty("os.name").startsWith("Mac", ignoreCase = true)
+val sourceBrowserAppResources = layout.buildDirectory.dir("generated/source-browser")
+val sourceBrowserTestFixtures = layout.buildDirectory.dir("windows-source-browser/test-fixtures")
+val buildWindowsSourceBrowser = tasks.register<Exec>("buildWindowsSourceBrowser") {
+    group = "build"
+    description = "Builds the x64 WebView2 bridge from pinned, verified SDK inputs (no implicit download)."
+    onlyIf { windowsReaderMinizHost }
+    inputs.dir(layout.projectDirectory.dir("native/windows-source-browser"))
+    inputs.file(rootProject.file("scripts/build-windows-source-browser.py"))
+    inputs.file(layout.projectDirectory.file("build/webview2-sdk/sdk.zip"))
+    val output = sourceBrowserAppResources.map { it.file("windows/mihon-source-browser.dll") }
+    outputs.file(output)
+    outputs.file(sourceBrowserAppResources.map { it.file("windows/mihon-source-browser.build.json") })
+    outputs.file(sourceBrowserAppResources.map { it.file("windows/WebView2-LICENSE.txt") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi1.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("missing-abi.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi2.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi3.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi4.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi5.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi6.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi7.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("abi8-incomplete.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("runtime-missing/mihon-source-browser.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("initialization-error/mihon-source-browser.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("network-fault/mihon-source-browser.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("browser/mihon-source-browser.dll") })
+    outputs.file(sourceBrowserTestFixtures.map { it.file("tls-fixture.p12") })
+    // Only the opt-in native fixture uses this short-lived, isolated certificate.
+    inputs.property("testCertificateDay", LocalDate.now(ZoneOffset.UTC).toString())
+    environment("PYTHONUTF8", "1")
+    environment("PYTHONIOENCODING", "utf-8")
+    environment("PYTHONDONTWRITEBYTECODE", "1")
+    workingDir(rootProject.projectDir)
+    commandLine(
+        "python",
+        rootProject.file("scripts/build-windows-source-browser.py"),
+        "--output",
+        output.get().asFile,
+        "--test-fixtures-dir",
+        sourceBrowserTestFixtures.get().asFile,
+    )
+}
 val readerMinizAppResources = layout.buildDirectory.dir("generated/reader-miniz-appResources")
+val macAppResources = layout.buildDirectory.dir("generated/macos-appResources")
+val macSourceBrowserTestResources = layout.buildDirectory.dir("generated/macos-source-browser-test")
+fun registerMacSourceBrowser(name: String, output: Provider<RegularFile>, fixtureFlags: List<String>) =
+    tasks.register<Exec>(name) {
+        onlyIf { macSourceBrowserHost }
+        val source = layout.projectDirectory.file("native/macos-source-browser/source_browser.m")
+        val jdkIncludes = project.file(System.getProperty("java.home")).resolve("include")
+        inputs.file(source)
+        inputs.files(jdkIncludes.resolve("jawt.h"), jdkIncludes.resolve("darwin/jawt_md.h"))
+        inputs.property("fixtureFlags", fixtureFlags)
+        outputs.file(output)
+        doFirst { output.get().asFile.parentFile.mkdirs() }
+        val baseFlags = listOf(
+            "xcrun", "clang", "-dynamiclib", "-fobjc-arc", "-fvisibility=hidden", "-mmacosx-version-min=14.0",
+            "-I${jdkIncludes.absolutePath}", "-I${jdkIncludes.resolve("darwin").absolutePath}",
+            "-framework", "AppKit", "-framework", "WebKit", "-framework", "QuartzCore",
+            "-framework", "Network", "-Wall", "-Werror",
+            "-Wl,-install_name,@rpath/libmihon-source-browser.dylib",
+            "-o", output.get().asFile, source.asFile,
+        )
+        commandLine(baseFlags + fixtureFlags)
+    }
+val buildMacSourceBrowser = registerMacSourceBrowser(
+    "buildMacSourceBrowser",
+    sourceBrowserAppResources.map { it.file("macos/libmihon-source-browser.dylib") },
+    emptyList(),
+)
+val buildMacSourceBrowserTest = registerMacSourceBrowser(
+    "buildMacSourceBrowserTest",
+    macSourceBrowserTestResources.map { it.file("libmihon-source-browser.dylib") },
+    listOf("-DMIHON_BROWSER_TEST_TLS", "-framework", "Security"),
+)
+val prepareMacAppResources = tasks.register<Copy>("prepareMacAppResources") {
+    onlyIf { macSourceBrowserHost }
+    dependsOn(buildMacSourceBrowser)
+    from(layout.projectDirectory.dir("src/main/appResources"))
+    from(sourceBrowserAppResources) { include("macos/**") }
+    into(macAppResources)
+}
 val buildWindowsReaderMiniz = tasks.register<Exec>("buildWindowsReaderMiniz") {
     group = "build"
     description = "Builds the pinned Windows x64 reader JNI library from vendored sources."
@@ -316,12 +404,15 @@ val buildWindowsReaderMiniz = tasks.register<Exec>("buildWindowsReaderMiniz") {
 }
 val prepareReaderMinizAppResources = tasks.register<Copy>("prepareReaderMinizAppResources") {
     onlyIf { windowsReaderMinizHost }
-    dependsOn(buildWindowsReaderMiniz)
+    // Historical task/directory name; this is the Windows production native resource bundle.
+    dependsOn(buildWindowsReaderMiniz, buildWindowsSourceBrowser)
     from(layout.projectDirectory.dir("src/main/appResources"))
+    from(sourceBrowserAppResources)
     into(readerMinizAppResources)
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     if (windowsReaderMinizHost) dependsOn(prepareReaderMinizAppResources)
+    if (macSourceBrowserHost) dependsOn(prepareMacAppResources)
 }
 
 val jvmTestTask = tasks.named<Test>("jvmTest")
@@ -341,17 +432,105 @@ jvmTestTask {
         systemProperty("mihon.test.productionRuntimeClasspathFile", runtimeClasspath.absolutePath)
     }
     useJUnitPlatform {
-        excludeTags("final-parity-audit", "parity-governance", "native-window")
+        excludeTags(
+            "final-parity-audit",
+            "parity-governance",
+            "native-window",
+            "real-source-account",
+            "android-source-preparation",
+        )
     }
+}
+tasks.register<Test>("realSourceAccountTest") {
+    group = "verification"
+    description = "Runs explicitly selected immutable source account fixtures in an isolated preference process."
+    dependsOn(tasks.named("jvmTestClasses"))
+    testClassesDirs = jvmTestTask.get().testClassesDirs
+    classpath = jvmTestTask.get().classpath
+    // A real source ID must never resolve the ordinary user's Preferences backend.
+    systemProperty(
+        "java.util.prefs.PreferencesFactory",
+        "mihon.desktop.platform.IsolatedDesktopPreferencesFactory",
+    )
+    if (providers.environmentVariable("ZERO_BROWSER_NATIVE_RESOURCES").isPresent) {
+        systemProperty("java.awt.headless", "false")
+    }
+    useJUnitPlatform {
+        includeTags("real-source-account")
+    }
+}
+tasks.register<Test>("prepareAndroidRealSourceAccountFixture") {
+    group = "verification"
+    description = "Exports pinned APK code and computes JVM frames using only the Android test parent hierarchy."
+    dependsOn(tasks.named("jvmTestClasses"), ":app:compileReleaseUnitTestKotlin")
+    testClassesDirs = jvmTestTask.get().testClassesDirs
+    classpath = jvmTestTask.get().classpath
+    systemProperty(
+        "java.util.prefs.PreferencesFactory",
+        "mihon.desktop.platform.IsolatedDesktopPreferencesFactory",
+    )
+    doFirst {
+        val androidTest = project(":app").tasks.named<Test>("testReleaseUnitTest").get()
+        val hierarchy = layout.buildDirectory.file("tmp/sb07-android-parent-classpath.txt").get().asFile
+        hierarchy.parentFile.mkdirs()
+        hierarchy.writeText(androidTest.classpath.asPath, Charsets.UTF_8)
+        systemProperty("mihon.test.androidParentClasspathFile", hierarchy.absolutePath)
+    }
+    useJUnitPlatform { includeTags("android-source-preparation") }
 }
 tasks.register<Test>("nativeWindowTest") {
     group = "verification"
     description = "Runs explicitly selected native window integration tests on a graphical desktop."
     dependsOn(tasks.named("jvmTestClasses"))
+    if (macSourceBrowserHost && providers.gradleProperty("includeSourceBrowserNative").orNull == "true") {
+        dependsOn(buildMacSourceBrowserTest)
+        systemProperty("compose.application.resources.dir", macSourceBrowserTestResources.get().asFile.absolutePath)
+    }
+    if (windowsReaderMinizHost && providers.gradleProperty("includeSourceBrowserNative").orNull == "true") {
+        dependsOn(buildWindowsSourceBrowser, prepareReaderMinizAppResources)
+        systemProperty(
+            "mihon.sourceBrowser.packagedResources.dir",
+            readerMinizAppResources.get().dir("windows").asFile.absolutePath,
+        )
+        systemProperty(
+            "mihon.sourceBrowser.resources.dir",
+            sourceBrowserAppResources.get().dir("windows").asFile.absolutePath,
+        )
+        systemProperty("mihon.sourceBrowser.testFixtures.dir", sourceBrowserTestFixtures.get().asFile.absolutePath)
+        systemProperty(
+            "mihon.sourceBrowser.visibleDiagnostics",
+            providers.gradleProperty("sourceBrowserVisibleDiagnostics").getOrElse("false"),
+        )
+        systemProperty(
+            "mihon.sourceBrowser.fixture.root",
+            layout.buildDirectory.dir("source-browser-visible").get().asFile.absolutePath,
+        )
+        providers.gradleProperty("sourceBrowserFixtureId").orNull?.let {
+            systemProperty("mihon.sourceBrowser.fixture.id", it)
+        }
+        systemProperty(
+            "mihon.sourceBrowser.holdPageResponse",
+            providers.gradleProperty("sourceBrowserHoldPageResponse").getOrElse("false"),
+        )
+    }
     testClassesDirs = jvmTestTask.get().testClassesDirs
     classpath = jvmTestTask.get().classpath
+    doFirst {
+        val runtimeClasspath = layout.buildDirectory.file("tmp/source-browser-test-runtime-classpath.txt").get().asFile
+        runtimeClasspath.parentFile.mkdirs()
+        runtimeClasspath.writeText(classpath.asPath, Charsets.UTF_8)
+        systemProperty("mihon.sourceBrowser.testRuntimeClasspathFile", runtimeClasspath.absolutePath)
+    }
     systemProperty("java.awt.headless", "false")
-    useJUnitPlatform { includeTags("native-window") }
+    if (providers.gradleProperty("includeSourceBrowserVisibleFixture").orNull == "true") {
+        testLogging.showStandardStreams = true
+    }
+    useJUnitPlatform {
+        includeTags("native-window")
+        if (providers.gradleProperty("includeSourceBrowserVisibleFixture").orNull != "true") {
+            excludeTags("source-browser-visible-fixture")
+        }
+    }
 }
 
 tasks.register<Test>("parityGovernanceCheck") {
@@ -551,10 +730,10 @@ compose.desktop {
             packageName = "Mihon Desktop"
             packageVersion = desktopNativePackageVersion
             appResourcesRootDir.set(
-                if (windowsReaderMinizHost) {
-                    readerMinizAppResources.get()
-                } else {
-                    project.layout.projectDirectory.dir("src/main/appResources")
+                when {
+                    windowsReaderMinizHost -> readerMinizAppResources.get()
+                    macSourceBrowserHost -> macAppResources.get()
+                    else -> project.layout.projectDirectory.dir("src/main/appResources")
                 },
             )
 

@@ -81,11 +81,14 @@ abstract class WebViewInterceptor(
     }
 
     fun createWebView(request: Request): WebView {
-        return WebView(context).apply {
-            setDefaultSettings()
-            // Avoid sending empty User-Agent, Chromium WebView will reset to default if empty
-            settings.userAgentString = request.header("User-Agent") ?: defaultUserAgentProvider()
-        }
+        check(eu.kanade.tachiyomi.network.AndroidCookieSessions.allowWebView()) { "Cookie recovery is pending" }
+        return WebView(context).also { configureWebView(it, request) }
+    }
+
+    protected fun configureWebView(view: WebView, request: Request) {
+        view.setDefaultSettings()
+        // Avoid sending empty User-Agent, Chromium WebView will reset to default if empty.
+        view.settings.userAgentString = request.header("User-Agent") ?: defaultUserAgentProvider()
     }
 }
 

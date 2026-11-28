@@ -10,6 +10,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -27,8 +29,9 @@ class DesktopSyncScheduler(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val onStopped: suspend () -> Unit = {},
     private val resumeIfNeeded: suspend () -> Boolean = { false },
-    private val recoveryDelayMillis: suspend () -> Long = { 0L },
-    private val hasResumableRun: suspend () -> Boolean = { false },
+    private val scheduledRecoveryDelayMillis: suspend (Boolean) -> Long? = { null },
+    private val observeLocalSourceChanges: suspend () -> Unit = {},
+    private val sourceSessionWake: StateFlow<Long>? = null,
     private val onRecoveryFailure: (Throwable) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) : DesktopRuntimeService {
@@ -38,9 +41,23 @@ class DesktopSyncScheduler(
     @Synchronized
     override fun start() {
         if (job?.isActive == true) return
+        val initialCompletion = coordinator.activity.value.completion
         job = scope.launch {
             coroutineScope {
                 val recoverySignals = Channel<Unit>(Channel.CONFLATED)
+                val readySourceRevision = MutableStateFlow(0L)
+                launch { observeLocalSourceChanges() }
+                sourceSessionWake?.let { wake ->
+                    launch {
+                        wake.collectLatest { revision ->
+                            if (revision != 0L) {
+                                delay(750L)
+                                readySourceRevision.value = revision
+                                recoverySignals.trySend(Unit)
+                            }
+                        }
+                    }
+                }
                 launch {
                     coordinator.activity.map { it.completion }.distinctUntilChanged().collect {
                         recoverySignals.trySend(Unit)
@@ -48,6 +65,9 @@ class DesktopSyncScheduler(
                 }
                 launch {
                     var startup = true
+                    var observedCompletion = initialCompletion
+                    var observedSourceRevision = 0L
+                    var sourceRecoveryRequested = false
                     for (signal in recoverySignals) {
                         try {
                             if (startup) {
@@ -55,16 +75,32 @@ class DesktopSyncScheduler(
                                 startup = false
                                 if (!resumed && preferences.startup.get()) coordinator.synchronize(SyncTrigger.STARTUP)
                             }
-                            while (hasResumableRun()) {
-                                val remaining = recoveryDelayMillis().coerceAtLeast(0L)
+                            while (true) {
+                                val activity = coordinator.activity.value
+                                if (activity.completion != observedCompletion) {
+                                    observedCompletion = activity.completion
+                                    if (activity.completedTrigger != SyncTrigger.RECOVERY) sourceRecoveryRequested = true
+                                }
+                                val sourceRevision = readySourceRevision.value
+                                if (sourceRevision != observedSourceRevision) {
+                                    observedSourceRevision = sourceRevision
+                                    sourceRecoveryRequested = true
+                                }
+                                val remaining = scheduledRecoveryDelayMillis(sourceRecoveryRequested)
+                                if (remaining == null) {
+                                    sourceRecoveryRequested = false
+                                    break
+                                }
                                 if (remaining > 0) {
                                     // A completion invalidates the old deadline; also recheck after sleep/clock changes.
                                     withTimeoutOrNull(minOf(remaining, 60_000L)) { recoverySignals.receive() }
                                     continue
                                 }
+                                // Retry accepted runs independently. Auth-only work gets one attempt per wake.
+                                sourceRecoveryRequested = false
                                 if (!resumeIfNeeded()) break
                                 // Busy owners or local-only work must not turn a zero deadline into a tight loop.
-                                if (hasResumableRun() && recoveryDelayMillis() <= 0L) {
+                                if (scheduledRecoveryDelayMillis(false) == 0L) {
                                     withTimeoutOrNull(1_000L) { recoverySignals.receive() }
                                 }
                             }

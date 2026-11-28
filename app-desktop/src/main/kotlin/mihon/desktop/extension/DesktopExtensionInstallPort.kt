@@ -1,9 +1,25 @@
 package mihon.desktop.extension
 
+import com.android.apksig.apk.ApkUtils
+import com.android.apksig.util.DataSources
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import mihon.desktop.platform.retryTransientAccessDenied
+import mihon.domain.error.AppError
+import mihon.domain.extension.model.ExtensionArtifact
+import mihon.domain.extension.service.ExtensionInstallFailure
+import mihon.domain.extension.service.ExtensionInstallPort
+import mihon.domain.extension.service.ExtensionInstallRequest
+import mihon.domain.extension.service.ExtensionInstallRollbackToken
+import mihon.domain.extension.service.PreparedExtensionInstallToken
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -14,19 +30,6 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipFile
 import kotlin.concurrent.withLock
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import mihon.domain.error.AppError
-import mihon.domain.extension.model.ExtensionArtifact
-import mihon.domain.extension.service.ExtensionInstallFailure
-import mihon.domain.extension.service.ExtensionInstallPort
-import mihon.domain.extension.service.ExtensionInstallRequest
-import mihon.domain.extension.service.ExtensionInstallRollbackToken
-import mihon.domain.extension.service.PreparedExtensionInstallToken
-import mihon.desktop.platform.retryTransientAccessDenied
 
 internal typealias DesktopArtifactProvider = suspend (ExtensionArtifact, File) -> Unit
 
@@ -121,7 +124,7 @@ internal class DesktopExtensionLifecycleGate {
         permit.release()
     }
 
-    fun <T> withPublicOperation(operation: () -> T): T {
+    inline fun <T> withPublicOperation(operation: () -> T): T {
         permit.acquireUninterruptibly()
         return try {
             activityLock.withLock {
@@ -219,10 +222,13 @@ internal class DesktopExtensionInstallPort(
         }
     }
 
-    override suspend fun validate(token: PreparedExtensionInstallToken): ExtensionInstallRollbackToken = storageBoundary {
+    override suspend fun validate(
+        token: PreparedExtensionInstallToken,
+    ): ExtensionInstallRollbackToken = storageBoundary {
         val install = prepared[token.value] ?: failStorage("Unknown prepared extension token")
         val declared = install.artifact.declaredSha256
-        if (declared != null && !declared.equals(install.download.sha256(), ignoreCase = true)) {
+        val digest by lazy { install.download.sha256() }
+        if (declared != null && !declared.equals(digest, ignoreCase = true)) {
             failMalformed("Downloaded extension digest mismatch")
         }
 
@@ -244,7 +250,11 @@ internal class DesktopExtensionInstallPort(
                     if (identity.packageName != install.artifact.packageName) {
                         failMalformed("Extension manifest package does not match ${install.artifact.packageName}")
                     }
-                    if (install.artifact.sources.isEmpty()) failMalformed("Manifest extension requires declared Source identities")
+                    if (install.artifact.sources.isEmpty()) {
+                        failMalformed(
+                            "Manifest extension requires declared Source identities",
+                        )
+                    }
                     install.extensionClass = identity.extensionClass
                     install.strictProvider = true
                 }
@@ -256,8 +266,32 @@ internal class DesktopExtensionInstallPort(
                 install.extensionClass = ManifestClassExtractor.extractFromApk(install.download)
                     ?.takeIf(String::isNotBlank)
                     ?: failMalformed("APK manifest does not declare an extension provider")
-                validateDeclaredClass(install.artifact, install.extensionClass.orEmpty().split(':'))
-                val converted = when (val conversion = apkConverter.convertDetailed(install.download, install.transactionDirectory)) {
+                if (install.extensionClass == KEIYOUSHI_GENERATED_PROVIDER && digest == KOMIIC_1_6_11_APK) {
+                    val packageName = try {
+                        RandomAccessFile(install.download, "r").use {
+                            val manifest = ApkUtils.getAndroidManifest(DataSources.asDataSource(it))
+                            ApkUtils.getPackageNameFromBinaryAndroidManifest(manifest)
+                        }
+                    } catch (error: Exception) {
+                        failMalformed("Invalid generated extension APK manifest", error)
+                    }
+                    if (packageName != install.artifact.packageName) {
+                        failMalformed("Extension APK manifest package does not match ${install.artifact.packageName}")
+                    }
+                    if (install.artifact.sources.isEmpty()) {
+                        failMalformed("Generated APK extension requires declared Source identities")
+                    }
+                    install.strictProvider = true
+                } else {
+                    validateDeclaredClass(install.artifact, install.extensionClass.orEmpty().split(':'))
+                }
+                val converted = when (
+                    val conversion = apkConverter.convertDetailed(
+                        install.download,
+                        install.transactionDirectory,
+                        repairPinnedKomiicComparator = digest == KOMIIC_1_6_11_APK,
+                    )
+                ) {
                     is ApkConversionResult.Success -> conversion.jar
                     is ApkConversionResult.Failure -> failMalformed(
                         message = "APK convert failed at ${conversion.stage}",
@@ -293,8 +327,14 @@ internal class DesktopExtensionInstallPort(
                 repoFingerprint = install.artifact.repository.signingKeyFingerprint,
                 installedAt = System.currentTimeMillis(),
                 artifactSha256 = candidate.sha256(),
+                authenticatedSignerSha256 = install.artifact.repository.signingKeyFingerprint
+                    .replace(":", "").trim().lowercase(),
                 source = if (content.hasDex) ExtensionOrigin.CONVERTED_APK else ExtensionOrigin.COMPILED_JAR,
-                apkConversionVersion = if (content.hasDex) CURRENT_APK_CONVERSION_VERSION else 0,
+                apkConversionVersion = when {
+                    !content.hasDex -> 0
+                    digest == KOMIIC_1_6_11_APK -> KOMIIC_1_6_11_APK_CONVERSION_VERSION
+                    else -> CURRENT_APK_CONVERSION_VERSION
+                },
                 name = install.artifact.name,
                 language = install.artifact.language,
                 isNsfw = install.artifact.isNsfw,
@@ -368,7 +408,12 @@ internal class DesktopExtensionInstallPort(
         try {
             if (loaded.isEmpty()) failMalformed("Extension runtime contains no loadable Source provider")
             val packagePrefix = "${install.artifact.packageName}."
-            if (!install.strictProvider && loaded.any { it.source.javaClass.name != install.artifact.packageName && !it.source.javaClass.name.startsWith(packagePrefix) }) {
+            if (!install.strictProvider &&
+                loaded.any {
+                    it.source.javaClass.name != install.artifact.packageName &&
+                        !it.source.javaClass.name.startsWith(packagePrefix)
+                }
+            ) {
                 failMalformed("Extension Source provider does not match ${install.artifact.packageName}")
             }
             val expected = install.artifact.sources.map { it.id }.toSet()
@@ -443,7 +488,14 @@ internal class DesktopExtensionInstallPort(
     }
 
     private fun restore(snapshot: File?, destination: File, existed: Boolean) {
-        if (existed) fileSystem.replaceFromSnapshot(checkNotNull(snapshot), destination) else fileSystem.delete(destination)
+        if (existed) {
+            fileSystem.replaceFromSnapshot(
+                checkNotNull(snapshot),
+                destination,
+            )
+        } else {
+            fileSystem.delete(destination)
+        }
     }
 
     private fun containedTransactionDirectory(id: String): File {
@@ -503,6 +555,10 @@ internal class DesktopExtensionInstallPort(
     )
 
     private companion object {
+        const val KEIYOUSHI_GENERATED_PROVIDER = "keiyoushi.source.Generated"
+
+        // This exact signed AXML and its shared entry were verified together.
+        const val KOMIIC_1_6_11_APK = "25e0ec8c24cf80fa8e906ef0ed238020cff3e3511eafc49c1c085bcd2ca8572e"
         const val RECOVERY_MAGIC = 0x4D484E52
         const val MAX_RECOVERY_ENTRY_BYTES = 512 * 1024 * 1024
     }

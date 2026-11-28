@@ -52,7 +52,7 @@ class DesktopExtensionManager(
         loader = loader,
         artifactAuthenticator = artifactAuthenticator,
         releaseRuntime = ::releaseRuntime,
-        reloadRuntime = ::reloadRuntime,
+        reloadRuntime = { packageName, sourceIds -> reloadRuntime(packageName, sourceIds) },
         fileSystem = fileSystem,
         lifecycleGate = lifecycleGate,
     )
@@ -125,8 +125,12 @@ class DesktopExtensionManager(
         mutableInitialized.value = true
     }
 
-    private var runtimeRevision = 0L
+    @Volatile private var runtimeRevision = 0L
     private var publishedRuntimeRevision = -1L
+
+    init {
+        loader.zaimanhuaSessionTrust = ::sourceSessionTrust
+    }
 
     /** Returns all loaded sources. */
     fun getInstalledSources(): List<Source> = synchronized(runtimeLock) { loadedExtensions.map { it.source } }
@@ -143,6 +147,59 @@ class DesktopExtensionManager(
     /** Returns the installed extension package that owns [sourceId]. */
     override fun getExtensionPackage(sourceId: Long): String? = synchronized(runtimeLock) {
         loadedExtensions.find { it.registeredSourceId == sourceId }?.jarFile?.nameWithoutExtension
+    }
+
+    fun sourceSessionCatalogRevision(): String = runtimeRevision.toString()
+
+    internal fun creativeComicSessionRevision(source: Source): String? = synchronized(runtimeLock) {
+        loadedExtensions.singleOrNull { it.source === source }
+            ?.takeIf { it.isCreativeComicSessionSource() }
+            ?.let { runtimeRevision.toString() }
+    }
+
+    /** Serialize an authenticated CCC material replacement with install, removal and runtime reload. */
+    internal suspend fun replaceCreativeComicSession(
+        onPublished: ((previousCatalog: String, currentCatalog: String) -> Unit)? = null,
+        settle: suspend () -> Boolean,
+    ): Boolean =
+        lifecycleGate.withPublicOperation {
+            val (current, previousCatalog) = synchronized(runtimeLock) {
+                loadedExtensions.singleOrNull {
+                    it.jarFile.nameWithoutExtension == CreativeComicBrowserStorage.PACKAGE
+                } to runtimeRevision.toString()
+            }
+            if (current?.isCreativeComicSessionSource() != true || !settle()) return@withPublicOperation false
+
+            reloadRuntime(CreativeComicBrowserStorage.PACKAGE, setOf(CreativeComicBrowserStorage.SOURCE_ID)) {
+                it.singleOrNull()?.isCreativeComicSessionSource() == true
+            }
+            publishInstalledExtensions()
+            val currentCatalog = synchronized(runtimeLock) { runtimeRevision.toString() }
+            onPublished?.invoke(previousCatalog, currentCatalog)
+            true
+        }
+
+    private fun LoadedExtension.isCreativeComicSessionSource(): Boolean =
+        authenticatedSignerSha256 == CreativeComicBrowserStorage.SIGNER &&
+            metadata?.pkgName == CreativeComicBrowserStorage.PACKAGE &&
+            registeredSourceId == CreativeComicBrowserStorage.SOURCE_ID &&
+            (classLoader as? ExtensionClassLoader)?.hasCreativeComicCompatibility == true
+
+    fun sourceSessionTrust(source: Source): mihon.domain.sync.session.SourceSessionSourceTrust = synchronized(
+        runtimeLock,
+    ) {
+        val loaded = loadedExtensions.singleOrNull { it.source === source }
+        val signer = loaded?.authenticatedSignerSha256
+        mihon.domain.sync.session.SourceSessionSourceTrust(
+            mihon.domain.sync.session.SourceSessionSourceIdentity(
+                loaded?.registeredSourceId ?: source.id,
+                loaded?.metadata?.pkgName ?: "builtin.source",
+                signer ?: "0".repeat(64),
+            ),
+            signer != null,
+            runtimeRevision.toString(),
+            loaded?.metadata?.versionCode,
+        )
     }
 
     fun getExtensionVersion(sourceId: Long): String? = synchronized(runtimeLock) {
@@ -202,6 +259,8 @@ class DesktopExtensionManager(
 
     private fun publishInstalledExtensions() {
         val snapshot = snapshotInstalledExtensions()
+        snapshot.extensions.firstOrNull { it.pkgName == ZerobywBrowserCompatibility.PACKAGE }
+            ?.sources?.singleOrNull()?.let(ZerobywBrowserCompatibility::useSecureDefault)
         val inventorySnapshot = scanDesktopExtensionInventory(loader.extensionsDirectory, snapshot.extensions)
         synchronized(runtimeLock) {
             // Snapshot projection performs file I/O outside the runtime lock. A slower, older
@@ -281,7 +340,11 @@ class DesktopExtensionManager(
         closeLoaders(previous)
     }
 
-    private fun reloadRuntime(packageName: String, expectedSourceIds: Set<Long>?) {
+    private fun reloadRuntime(
+        packageName: String,
+        expectedSourceIds: Set<Long>?,
+        validate: (List<LoadedExtension>) -> Boolean = { true },
+    ) {
         val replacements = loader.loadPackage(packageName)
         val jarName = "$packageName.jar"
         val jarExists = java.io.File(loader.extensionsDirectory, jarName).isFile
@@ -291,7 +354,7 @@ class DesktopExtensionManager(
             expectedSourceIds.isEmpty() -> true
             else -> replacements.mapNotNull { it.registeredSourceId }.toSet().containsAll(expectedSourceIds)
         }
-        if (!valid) {
+        if (!valid || !validate(replacements)) {
             closeLoaders(replacements)
             val diagnostic = loader.diagnostics.lastOrNull { it.jarName == jarName }
             synchronized(runtimeLock) {
@@ -375,5 +438,15 @@ data class InstalledExtension(
     val name: String get() = displayName.ifBlank { jarFile.nameWithoutExtension }
     val pkgName: String get() = jarFile.nameWithoutExtension
     val requiresApkReconversion: Boolean
-        get() = origin == ExtensionOrigin.CONVERTED_APK && apkConversionVersion < CURRENT_APK_CONVERSION_VERSION
+        get() = origin == ExtensionOrigin.CONVERTED_APK && apkConversionVersion < requiredApkConversionVersion
+
+    private val requiredApkConversionVersion: Int
+        get() = if (
+            pkgName == "eu.kanade.tachiyomi.extension.zh.komiic" &&
+            versionCode == 106011L && metadataSnapshot?.strictProvider == true
+        ) {
+            KOMIIC_1_6_11_APK_CONVERSION_VERSION
+        } else {
+            CURRENT_APK_CONVERSION_VERSION
+        }
 }

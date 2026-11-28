@@ -63,6 +63,7 @@ internal open class SyncGitHttpFixture(
     val forceFlags = mutableListOf<Boolean>()
     val conflicts = AtomicInteger()
     var corruptNextPublishedPath: String? = null
+    var deletePathAfterNextTreeRead: String? = null
     var refUpdateBarrier: CountDownLatch? = null
     var bootstrapPutBarrier: CountDownLatch? = null
 
@@ -483,6 +484,15 @@ internal open class SyncGitHttpFixture(
                     .body(treeJson.toString())
                     .build()
             }
+            deletePathAfterNextTreeRead?.let { removedPath ->
+                deletePathAfterNextTreeRead = null
+                val branch = repository.branch
+                val previous = refs.getValue(branch)
+                val files = trees.getValue(commits.getValue(previous).first).toMutableMap()
+                files.remove(removedPath)
+                val replacementTree = storeTree(files)
+                refs[branch] = sha().also { commits[it] = replacementTree to listOf(previous) }
+            }
             return respond(treeJson)
         }
         if (method == "GET" && path.startsWith("/git/blobs/")) {
@@ -532,6 +542,10 @@ internal open class SyncGitHttpFixture(
             for (entryValue in body.getValue("tree").jsonArray) {
                 val entry = entryValue.jsonObject
                 val entryPath = entry.getValue("path").jsonPrimitive.content
+                if (entry["sha"] == kotlinx.serialization.json.JsonNull) {
+                    tree.remove(entryPath)
+                    continue
+                }
                 val blob = entry["sha"]?.jsonPrimitive?.content ?: run {
                     val content = entry["content"]?.jsonPrimitive?.content
                         ?: return error(422, "Tree entry has no content")
