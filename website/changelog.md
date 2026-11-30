@@ -5,6 +5,10 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## 2026-12-01 — Windows mouse wheel page-turn fix accepted
+
+The project owner accepted the page-turn fix in Windows preview `0.11.24.10.632fe4e` (source `632fe4e2a7`) in a private review on December 1, 2026. With **Animate page transitions** off, mouse wheel page turns in paged reading modes switch pages without a horizontal slide. Acceptance covers this Windows preview behavior.
+
 ## 2026-11-28 — Windows online page retry accepted
 
 The project owner accepted Windows preview `0.11.24.10.9ff9353` in a private review on November 28, 2026. The preview included the fix recorded in `a57b52fd4b`. In the Jinman Tiantang source, **Retry** requested and displayed an online page after a controlled timeout. Acceptance covers the Windows preview and sources that provide direct image URLs.
