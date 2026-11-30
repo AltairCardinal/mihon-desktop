@@ -7,12 +7,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
+import cafe.adriel.voyager.navigator.Navigator
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -36,6 +40,7 @@ import mihon.desktop.ui.reader.presentation.DesktopReaderPresentationRegistry
 import mihon.desktop.ui.reader.presentation.ReaderPresentationMode
 import mihon.desktop.ui.reader.presentation.desktopReaderPresentationRequest
 import mihon.desktop.ui.reader.presentation.withSharedOwner
+import mihon.desktop.ui.tutorial.DesktopTutorial
 import mihon.domain.reader.ReaderDirection
 import mihon.domain.reader.observability.ReaderIoProbe
 import mihon.domain.reader.observability.ReaderIoReporter
@@ -48,6 +53,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import tachiyomi.core.common.preference.DesktopPreferenceStore
+import java.awt.event.InputEvent
+import java.awt.event.MouseWheelEvent
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.prefs.Preferences
@@ -55,6 +62,36 @@ import org.jetbrains.skia.Image as SkiaImage
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
 class ReaderPageTurnPresentationTest {
+    @ParameterizedTest
+    @CsvSource("false,false", "false,true", "true,false", "true,true")
+    fun `unfocused reader wheel uses a discrete page turn without scrolling the pager`(
+        dual: Boolean,
+        rtl: Boolean,
+    ) = runTest {
+        Fixture(this, dual, rtl, mountUnfocusedViewport = true).use { fixture ->
+            fixture.preferences.pageTurnAnimation.set(false)
+            fixture.frames(40)
+
+            fixture.horizontalWheel()
+            repeat(40) {
+                fixture.frame()
+                assertEquals(
+                    0f,
+                    fixture.horizontalPagerOffset() % 400f,
+                    0.01f,
+                    "An instant wheel turn must stay on a page boundary",
+                )
+                assertTrue(
+                    !fixture.bothPageColorsDrawn,
+                    "An instant wheel turn must not move the pager between pages: ${fixture.diagnostic()}",
+                )
+                runCurrent()
+            }
+            assertEquals(if (dual) 3 else 1, fixture.page)
+            assertTrue(GREEN in fixture.frame())
+        }
+    }
+
     @ParameterizedTest
     @CsvSource("false", "true")
     fun `vertical mode mounts a real vertical pager and keeps image progress wiring`(animated: Boolean) = runTest {
@@ -459,6 +496,7 @@ class ReaderPageTurnPresentationTest {
         rtl: Boolean,
         distinctPages: Boolean = false,
         vertical: Boolean = false,
+        mountUnfocusedViewport: Boolean = false,
     ) : AutoCloseable {
         private val root = Preferences.userRoot().node("/mihon/page-turn-test/${System.nanoTime()}")
         private val store = DesktopPreferenceStore(root.node("store"))
@@ -485,6 +523,13 @@ class ReaderPageTurnPresentationTest {
             return scene.semanticsOwners.flatMap { flatten(it.rootSemanticsNode) }.any {
                 it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange)
             }
+        }
+        fun horizontalPagerOffset(): Float {
+            val key = androidx.compose.ui.semantics.SemanticsProperties.HorizontalScrollAxisRange
+            fun find(node: androidx.compose.ui.semantics.SemanticsNode): Float? =
+                if (node.config.contains(key)) node.config[key].value() else node.children.firstNotNullOfOrNull(::find)
+
+            return requireNotNull(scene.semanticsOwners.firstNotNullOfOrNull { find(it.rootSemanticsNode) })
         }
         fun matching(enabled: Boolean) = model.setAutoSpreadMatching(enabled, readerPreferences)
         var page: Int
@@ -592,16 +637,44 @@ class ReaderPageTurnPresentationTest {
                 )
             }
             val dependencies = mockk<DesktopUiDependencies> { every { appPreferences } returns preferences }
+            if (mountUnfocusedViewport) {
+                preferences.acknowledgedTutorials.set(setOf(DesktopTutorial.READER_ADJUST_SPREAD.id))
+            }
+            val windowInfo = object : WindowInfo {
+                override val isWindowFocused = false
+            }
+            val focusRequester = FocusRequester()
+            val navigator = mockk<Navigator>(relaxed = true)
             scene.setContent {
                 CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
                     val state by model.state.collectAsState()
-                    ReaderContent(
-                        state = state, model = model, contextMenuScope = scope,
-                        mangaTitle = "", chapterTitle = "", presentationImageOwner = owner,
-                        readerNav = null, onPrevChapter = {}, onNextChapter = {},
-                    )
+                    if (mountUnfocusedViewport) {
+                        CompositionLocalProvider(LocalWindowInfo provides windowInfo) {
+                            ReaderViewport(
+                                state, model, navigator, focusRequester, scope, "", "", owner, null, {}, {},
+                            )
+                        }
+                    } else {
+                        ReaderContent(
+                            state = state, model = model, contextMenuScope = scope,
+                            mangaTitle = "", chapterTitle = "", presentationImageOwner = owner,
+                            readerNav = null, onPrevChapter = {}, onNextChapter = {},
+                        )
+                    }
                 }
             }
+        }
+        fun horizontalWheel() {
+            val wheel = MouseWheelEvent(
+                java.awt.Canvas(), MouseWheelEvent.MOUSE_WHEEL, 0L, InputEvent.SHIFT_DOWN_MASK, 200, 200, 0, false,
+                MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, 1,
+            )
+            scene.sendPointerEvent(
+                PointerEventType.Scroll,
+                Offset(200f, 200f),
+                scrollDelta = Offset(1f, 0f),
+                nativeEvent = wheel,
+            )
         }
         fun tap(forward: Boolean, rtl: Boolean) {
             press(forward, rtl)

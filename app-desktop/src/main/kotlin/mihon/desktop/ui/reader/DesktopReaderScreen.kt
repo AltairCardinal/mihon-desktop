@@ -857,9 +857,10 @@ internal fun ReaderViewport(
                         if (fullscreenBottomBarRevealed) fullscreenBottomBarRevealed = false
                     }
                 }
-                .onPointerEvent(PointerEventType.Scroll) { event ->
+                .onPointerEvent(PointerEventType.Scroll, PointerEventPass.Initial) { event ->
+                    if (event.changes.any { it.isConsumed }) return@onPointerEvent
                     val native = event.nativeEvent as? java.awt.event.MouseWheelEvent ?: return@onPointerEvent
-                    handleReaderWheelEvent(
+                    val handled = handleReaderWheelEvent(
                         native,
                         state,
                         model,
@@ -868,6 +869,7 @@ internal fun ReaderViewport(
                         hasPreviousChapter = readerNav?.previousRead != null,
                         hasNextChapter = readerNav?.nextToRead != null,
                     )
+                    if (handled) event.changes.forEach { it.consume() }
                 },
         ) {
             when (readerViewportBody(state)) {

@@ -94,6 +94,8 @@ Mihon 是由 Android 应用、Mihon Desktop 和共享 Kotlin 模块组成的多�
 
 `DesktopReaderChapterTransitionIntegrationTest` 覆盖真实挂载 Screen 的底栏按钮点击、异步页列表到达及长短章节交接；`HistoryReaderOpenContextIntegrationTest` 覆盖已读／未读的新开页码和原子同步基线。键盘／滚轮仍沿用阅读流越界语义，方向与分组回归位于 `ReaderKeyboardNavigationPositionTest`。
 
+`ReaderViewport` 在 Compose 指针事件的 Initial 阶段处理已识别的滚轮翻页和 Ctrl 滚轮缩放，并消费已处理事件。带横向滚动量的同一次输入由阅读器解释为离散翻页，避免分页组件再做平滑滚动。长条模式的普通滚轮仍由列表处理。关闭动画后，`ReaderPageTurnPresentationTest` 检查失焦视口收到滚轮时的实际分页偏移和绘制帧。
+
 ### 双击缩放偏好
 
 阅读器「常规」按当前阅读器选择两项全局偏好之一。条漫（含页间有空隙）沿用原存储键，逐页纵向、横向单页、双页和自动布局共用翻页键。Android 的两个开关默认开启，Desktop 的两个开关默认关闭，设备已有设置优先。模式改变不复制偏好，也不重置已有缩放。Android 的 E-Ink 控件在阅读器内随设备探测结果显示，主设置仍允许访问原偏好。Desktop 尚无墨水屏识别，因此阅读器内隐藏 E-Ink 控件，已保存的偏好值继续保留。
