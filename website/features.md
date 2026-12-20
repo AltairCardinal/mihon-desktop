@@ -25,6 +25,8 @@ The initial guide carries forward the repository’s already-public README and g
 
 ## Desktop reading {#desktop-reading}
 
+**Moving a window on Windows.** If the title bar is off-screen, hold the left mouse button and drag the main navigation rail or bottom bar to bring the window back. You can start on a navigation button. Dragging keeps the current page open, while a click switches tabs. This works when the window is neither maximized nor full-screen.
+
 **Windows mouse wheel page turns.** In the reader's **General** settings, turn off **Animate page transitions** to switch pages without a horizontal slide when using the mouse wheel in a paged reading mode.
 
 **Retrying online pages on Windows:** If an image fails to load, select **Retry** on that page. For sources that provide only a direct image URL, the reader uses that original URL to request the image again. This behavior was verified with the Windows preview and the Jinman Tiantang source.

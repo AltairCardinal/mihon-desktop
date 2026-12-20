@@ -5,6 +5,10 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## 2026-12-20 — Moving the window from the main navigation on Windows
+
+The project owner accepted this change in Windows preview `0.11.24.10.12cdb6c` on December 20, 2026 (main commit `98a67415b2`). Dragging the navigation rail or bottom bar brings an off-screen title bar back into reach without switching tabs. This applies to windows that are neither maximized nor full-screen.
+
 ## 2026-12-01 — Windows mouse wheel page-turn fix accepted
 
 The project owner accepted the page-turn fix in Windows preview `0.11.24.10.632fe4e` (source `632fe4e2a7`) in a private review on December 1, 2026. With **Animate page transitions** off, mouse wheel page turns in paged reading modes switch pages without a horizontal slide. Acceptance covers this Windows preview behavior.
