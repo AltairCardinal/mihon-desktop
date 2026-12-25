@@ -13,7 +13,7 @@ hero:
       text: Explore the features
       link: /features
     - theme: alt
-      text: Download or build a preview
+      text: Download or build
       link: /getting-started
 features:
   - title: A wider reading experience
@@ -32,8 +32,8 @@ features:
 
 <div class="home-body">
   <div class="home-status">
-    <strong>Early development</strong>
-    <span>Windows and Android previews are available for manual download. Read the known issues before trying them.</span>
+    <strong>Latest release</strong>
+    <span>Windows x64 <code>0.11.24.11</code> and Android <code>0.19.4-aex.169</code> are available via GitHub Releases and the stable update feed. Check the release notes for verification limits.</span>
     <a href="./getting-started.html">Get started →</a>
   </div>
   <div class="home-story">

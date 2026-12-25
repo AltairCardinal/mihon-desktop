@@ -42,6 +42,33 @@
       "versionCode": 124,
       "applicationId": "app.mihon.desktop.fork",
       "certificateSha256": "bd8e3af75921fc4356deacabd44a3d491fda8439ffbc7d073c363974a648cae3"
+    },
+    {
+      "channel": "stable",
+      "platform": "windows",
+      "arch": "x86_64",
+      "packageType": "zip",
+      "version": "0.11.24.11.45afa3b",
+      "releaseUrl": "https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169",
+      "downloadUrl": "https://github.com/AltairCardinal/mihon-desktop/releases/download/v0.11.24.11-aex.169/Mihon-Desktop-0.11.24.11.45afa3b-windows.zip",
+      "sha256": "852f5d3f18f58f1a860d8c78633111fdb1f413dad1a40a993e85d47c5a5f2d97",
+      "sizeBytes": 209750777,
+      "notes": "Mihon Desktop 0.11.24.11.45afa3b & Android 0.19.4-aex.169 (vc187)\n\nHighlights / 主要更新:\n- Source built-in browser and encrypted cross-device source session sync.\n- Sync progress, immediate pause/resume, auto recovery, favorite date sync, and missing-repo creation entry.\n- Sync fixes: preserve HTTP status on >2 MiB body-limit exceeded for recursive tree fallback, and remove raw initCause from response body exceptions to avoid leaking sensitive details.\n- Reader & UI: Android two-page empty slots, Huawei cutout fallback, initial loading feedback, swipe fixes; Windows wheel page-turn without animation, double-click zoom, direct-image retry, window drag from main navigation; chapter range selection with single-step undo.\n\nInstallation / 安装:\n- Windows x64: exit the app, extract the entire ZIP keeping app/ and runtime/, then run Mihon Desktop.exe.\n- Android 8.0+: formal app.mihon.desktop.fork package (versionCode 187), same release certificate, R8 enabled.\n- macOS package is not included in this release.\n\nVerification & limits / 验证与边界:\n- Passed: full spotlessCheck, 80/80 focused data migration and sync regressions, Windows extension runtime acceptance, and Android signed R8 verification.\n- Limits: full test suites are not all green (Desktop 97 failing, domain 6 failing, data 4 remaining failing, Android unit tests timed out after 60m with 40 logged failures). No automated physical-device upgrade acceptance was run in this release.\n"
+    },
+    {
+      "channel": "stable",
+      "platform": "android",
+      "arch": "universal",
+      "packageType": "apk",
+      "version": "0.19.4-aex.169",
+      "releaseUrl": "https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169",
+      "downloadUrl": "https://github.com/AltairCardinal/mihon-desktop/releases/download/v0.11.24.11-aex.169/Mihon-Fork-0.19.4-aex.169-vc187-release-universal.apk",
+      "sha256": "15a60228193aee481c573724cdf6be9fc57d59c6a68bc5d1658d6120d6fe08a4",
+      "sizeBytes": 70834625,
+      "notes": "Mihon Desktop 0.11.24.11.45afa3b & Android 0.19.4-aex.169 (vc187)\n\nHighlights / 主要更新:\n- Source built-in browser and encrypted cross-device source session sync.\n- Sync progress, immediate pause/resume, auto recovery, favorite date sync, and missing-repo creation entry.\n- Sync fixes: preserve HTTP status on >2 MiB body-limit exceeded for recursive tree fallback, and remove raw initCause from response body exceptions to avoid leaking sensitive details.\n- Reader & UI: Android two-page empty slots, Huawei cutout fallback, initial loading feedback, swipe fixes; Windows wheel page-turn without animation, double-click zoom, direct-image retry, window drag from main navigation; chapter range selection with single-step undo.\n\nInstallation / 安装:\n- Windows x64: exit the app, extract the entire ZIP keeping app/ and runtime/, then run Mihon Desktop.exe.\n- Android 8.0+: formal app.mihon.desktop.fork package (versionCode 187), same release certificate, R8 enabled.\n- macOS package is not included in this release.\n\nVerification & limits / 验证与边界:\n- Passed: full spotlessCheck, 80/80 focused data migration and sync regressions, Windows extension runtime acceptance, and Android signed R8 verification.\n- Limits: full test suites are not all green (Desktop 97 failing, domain 6 failing, data 4 remaining failing, Android unit tests timed out after 60m with 40 logged failures). No automated physical-device upgrade acceptance was run in this release.\n",
+      "versionCode": 187,
+      "applicationId": "app.mihon.desktop.fork",
+      "certificateSha256": "bd8e3af75921fc4356deacabd44a3d491fda8439ffbc7d073c363974a648cae3"
     }
   ]
 }

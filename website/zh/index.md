@@ -13,7 +13,7 @@ hero:
       text: 了解功能
       link: /zh/features
     - theme: alt
-      text: 下载或构建体验版
+      text: 下载或构建
       link: /zh/getting-started
 features:
   - title: 更宽广的阅读体验
@@ -32,8 +32,8 @@ features:
 
 <div class="home-body">
   <div class="home-status">
-    <strong>早期开发阶段</strong>
-    <span>已提供 Windows 与 Android 预发布下载。手动安装前请先阅读已知问题与验证边界。</span>
+    <strong>最新正式版</strong>
+    <span>已发布 Windows x64 <code>0.11.24.11</code> 与 Android <code>0.19.4-aex.169</code>（同步写入 <code>stable</code> 应用内更新源）。安装前请查看验证范围与已知测试边界。</span>
     <a href="./getting-started.html">开始体验 →</a>
   </div>
   <div class="home-story">

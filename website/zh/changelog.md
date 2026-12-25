@@ -5,6 +5,14 @@ description: 公开功能说明的演进记录，与唯一的当前功能说明�
 
 # 变更历史
 
+## 2026 年 12 月 25 日 — 发布 Windows 0.11.24.11.45afa3b 与 Android 0.19.4-aex.169（vc187）
+
+已公开发布 [Windows x64 ZIP 与 Android 正式签名通用 APK](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)（Latest），并同步写入应用内 `stable` 自动更新源（`updates/v1.json`）。源码提交：`45afa3bc8eb89a937621081b05939e9c3d66abb8`（版本分配提交 `d0880bc728`）。
+
+- **主要内容与修复：** 合入图源内置浏览器与跨端加密登录态同步、同步进度/自动恢复/收藏日期补同步、缺仓创建入口、章节区间多选与单步撤销、Android 双页空槽与华为刘海避让、Windows 关闭翻页动画滚轮直切、双击缩放、直链图源在线重试及主导航栏拖动窗口。`45afa3bc8e` 修复 2 个同步高风险缺陷：`SyncHttpBodyLimitExceeded` 透传 HTTP 状态码以恢复 >2 MiB 递归树降级遍历，移除响应体异常分支原始 `initCause(error)` 防止敏感内容随异常栈外泄；同时完成全仓格式清零并更新 2 个过时的迁移反向删表测试夹具（生产迁移脚本无冲突）。
+- **已通过验证：** 全仓 `spotlessCheck`（0 违例）、`:data:jvmTest` 7 组 80/80 定向迁移与同步回归（含 v16→v52 与 v41→v52）、Windows 正式打包/CDS 归档（`classes.jsa` 36.5 MB）及生产扩展运行时验收、Android 正式签名 R8 构建与 `verify` 校验（`app.mihon.desktop.fork`、vc187、v2/v3 证书、4 个 ABI）。
+- **已知边界：** 在 `d0880bc728` 上执行的全量测试门禁未全绿（`:app-desktop:jvmTest` 4537 通过 / 23 跳过 / 97 失败；`:domain:jvmTest` 1136 通过 / 6 失败；`:data:jvmTest` 1198 通过 / 1 跳过 / 8 失败，其中 4 项已在 `45afa3bc8e` 修复、剩余 4 项；`:app:testReleaseUnitTest` 运行满 60 分钟超时，日志已记录 961 通过 / 40 失败）。本次不含 macOS 包，也未执行实体设备自动化安装升级验收。
+
 ## 2026 年 12 月 20 日 — Windows 主导航栏拖动窗口验收通过
 
 项目所有者于 2026 年 12 月 20 日验收通过 Windows 预览版 `0.11.24.10.12cdb6c` 的窗口拖动功能（主干提交 `98a67415b2`）。标题栏移出屏幕时，可拖动左侧或底部主导航栏把窗口移回，拖动时不会切换标签页。此操作仅适用于未最大化、未全屏的窗口。

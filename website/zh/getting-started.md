@@ -5,11 +5,11 @@ description: 从源码构建本地体验版，走通一条阅读流程。
 
 # 开始体验
 
-Mihon Desktop 处于早期开发阶段。可下载 [Windows x64 与 Android 阅读设置预发布](https://github.com/AltairCardinal/mihon-desktop/releases/tag/reader-settings-preview-20261112)，也可按下文从源码构建。此包不是稳定版：完整 Desktop 测试尚未完成，发布说明列有未关闭的测试问题。本次安装包未加入应用内自动更新源。
+Mihon Desktop 持续迭代中。可下载最新正式版 [Windows x64 `0.11.24.11.45afa3b` 与 Android `0.19.4-aex.169`（vc187）](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)，也可按下文从源码构建。两个安装包已同步写入应用内 `stable` 自动更新源（`updates/v1.json`）。本次发布不含 macOS 包，完整测试边界见发布说明。
 
-- **Windows x64：** 下载预览 ZIP，完整解压后运行目录内的 `Mihon Desktop.exe`，保留全部应用文件及运行时。
-- **Android 8.0+：** 安装签名的 `0.19.4-aex.136` / versionCode 154 通用 APK，沿用本 fork 原应用身份和证书。
-- 可使用发布页的 `SHA256SUMS.txt` 核对下载。此次复用已验收的 `787f06b` 原始安装包，不含后续 `14c7ba5aa1` 的测试计时修复。
+- **Windows x64：** 退出正在运行的应用后，下载 `Mihon-Desktop-0.11.24.11.45afa3b-windows.zip`，完整解压并运行目录内的 `Mihon Desktop.exe`，保留全部应用文件及 `runtime/`。
+- **Android 8.0+：** 安装签名的 `Mihon-Fork-0.19.4-aex.169-vc187-release-universal.apk`（正式包名 `app.mihon.desktop.fork`，versionCode 187，沿用原 v2/v3 正式证书，已开启 R8 与资源压缩）。
+- 可使用发布页的 `SHA256SUMS.txt` 核对文件完整性（Android 构建元数据见 `android-release-metadata.json`）。源码提交：`45afa3bc8eb89a937621081b05939e9c3d66abb8`。
 
 ## 选择平台
 

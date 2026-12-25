@@ -5,6 +5,14 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## 2026-12-25 — Windows 0.11.24.11.45afa3b and Android 0.19.4-aex.169 (vc187) released
+
+[Windows x64 ZIP and signed Android universal APK](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169) are published as the latest release and added to the in-app `stable` update feed (`updates/v1.json`). Source commit: `45afa3bc8eb89a937621081b05939e9c3d66abb8` (version allocation `d0880bc728`).
+
+- **Included fixes & highlights:** built-in source browser and encrypted cross-device session sync, sync progress/recovery/favorite-date sync, missing-repository creation entry, chapter range selection with single-step undo, Android two-page empty slots and Huawei cutout fallback, Windows wheel page-turn without animation, double-click zoom, direct-image retry, and window drag from main navigation. Two sync fixes landed in `45afa3bc8e`: `SyncHttpBodyLimitExceeded` now preserves the HTTP status code so >2 MiB recursive trees fall back to bounded direct traversal, and raw `initCause(error)` was removed from response-body exceptions so sensitive content cannot leak through exception stacks. Full-repository formatting violations were cleared and two stale migration test fixtures were updated (no production schema migration conflict).
+- **Verification passed:** full `spotlessCheck` (0 violations), 80/80 focused `:data:jvmTest` migration and sync regressions (including v16→v52 and v41→v52), Windows formal packaging with CDS archive (`classes.jsa`, 36.5 MB) and production extension runtime check, and Android signed R8 build verification (`app.mihon.desktop.fork`, vc187, v2/v3 cert, 4 ABIs).
+- **Known limits:** the pre-release full test run on `d0880bc728` was not all green (`:app-desktop:jvmTest`: 4537 passed / 23 skipped / 97 failed; `:domain:jvmTest`: 1136 passed / 6 failed; `:data:jvmTest`: 1198 passed / 1 skipped / 8 failed, 4 fixed in `45afa3bc8e` and 4 remaining; `:app:testReleaseUnitTest`: timed out after 60 minutes with 961 passed / 40 failed logged). No macOS package and no automated physical-device upgrade acceptance are included in this release.
+
 ## 2026-12-20 — Moving the window from the main navigation on Windows
 
 The project owner accepted this change in Windows preview `0.11.24.10.12cdb6c` on December 20, 2026 (main commit `98a67415b2`). Dragging the navigation rail or bottom bar brings an off-screen title bar back into reach without switching tabs. This applies to windows that are neither maximized nor full-screen.

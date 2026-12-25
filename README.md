@@ -33,7 +33,7 @@ Mihon Desktop is an independently maintained, open-source project based on [Miho
 
 Windows is the primary desktop target. This repository also includes macOS builds and its own Android app, with shared Kotlin code across platforms.
 
-> **Early development:** This is a development project, not a stable release. [Windows and Android preview downloads](https://github.com/AltairCardinal/mihon-desktop/releases/tag/reader-settings-preview-20261112) are available for manual installation; see the release notes for known issues and validation limits. Source builds, early feedback, and contributions remain welcome.
+> **Latest release:** [Windows x64 `0.11.24.11.45afa3b` and Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169) are available for download and published to the in-app `stable` update feed. See the release notes for verification scope, full-suite test limits, and checksums. No macOS package is included.
 
 <a id="features"></a>
 
@@ -57,7 +57,7 @@ The [feature guide](https://altaircardinal.github.io/mihon-desktop/features.html
 
 ### Release status
 
-Download the [reader-settings preview for Windows x64 and Android](https://github.com/AltairCardinal/mihon-desktop/releases/tag/reader-settings-preview-20261112), or build from source below. This is a prerelease with known test failures, not a stable release, and it is not added to the in-app update feed. Extract the entire Windows ZIP before running the EXE; Android uses the signed aex.136 / versionCode 154 APK.
+Download the latest release [Windows x64 `0.11.24.11.45afa3b` and Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169), or build from source below. Both packages are published to the in-app `stable` update feed (`updates/v1.json`). Extract the entire Windows ZIP before running `Mihon Desktop.exe`; Android uses the signed `0.19.4-aex.169` / versionCode 187 APK. See the release notes for known test-suite limits; no macOS package is included.
 
 | Platform | Current scope |
 | --- | --- |
