@@ -387,7 +387,8 @@ fun WebViewScreenContent(
                                                             if (returnedSession.requiresRestart) {
                                                                 MR.strings.requires_app_restart
                                                             } else {
-                                                                SourceSessionMR.strings.desktop_source_browser_return_failed
+                                                                SourceSessionMR.strings
+                                                                    .desktop_source_browser_return_failed
                                                             },
                                                         )
                                                     }

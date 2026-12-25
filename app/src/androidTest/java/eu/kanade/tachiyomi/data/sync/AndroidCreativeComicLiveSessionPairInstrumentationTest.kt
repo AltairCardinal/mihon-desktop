@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -51,7 +52,6 @@ import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
-import kotlinx.coroutines.suspendCancellableCoroutine
 
 @RunWith(AndroidJUnit4::class)
 class AndroidCreativeComicLiveSessionPairInstrumentationTest {
@@ -66,15 +66,20 @@ class AndroidCreativeComicLiveSessionPairInstrumentationTest {
             profile.replacement(original)
             profile.verifyOriginalImage(proofs.firstToken, proofs)
             profile.checkNeighbor()
-            check(profile.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putInt("originalPid", Process.myPid()).commit())
+            check(
+                profile.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putInt("originalPid", Process.myPid()).commit(),
+            )
         }
     }
 
     @Test
     fun reopenReceivedAccessBeforePublisherRefresh() = runBlocking<Unit> {
         withProfile("reopen", install = false) { profile, proofs ->
-            val originalPid = profile.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("originalPid", -1)
+            val originalPid = profile.context.getSharedPreferences(
+                PREFS,
+                Context.MODE_PRIVATE,
+            ).getInt("originalPid", -1)
             check(originalPid > 0 && originalPid != Process.myPid())
             profile.verifyOriginalImage(proofs.firstToken, proofs)
             profile.checkNeighbor()
@@ -101,12 +106,14 @@ class AndroidCreativeComicLiveSessionPairInstrumentationTest {
                 val record = AndroidCreativeComicReturnStorage.encodeManaged(
                     CreativeComicVerifiedAccess(input.access, verified.accountId, verified.expiresAtMillis),
                 )
-                check(manager.replaceCreativeComicAfterReturn(
-                    original,
-                    input.access,
-                    canCommit = { pinned() && verified.expiresAtMillis > System.currentTimeMillis() },
-                    persist = { store.compareAndSet(AndroidCreativeComicReturnStorage.KEY, before, record) },
-                ))
+                check(
+                    manager.replaceCreativeComicAfterReturn(
+                        original,
+                        input.access,
+                        canCommit = { pinned() && verified.expiresAtMillis > System.currentTimeMillis() },
+                        persist = { store.compareAndSet(AndroidCreativeComicReturnStorage.KEY, before, record) },
+                    ),
+                )
                 check(gate.reopen())
             }
             profile.replacement(original)
@@ -150,7 +157,9 @@ class AndroidCreativeComicLiveSessionPairInstrumentationTest {
         withTimeout(15_000) {
             while (network.sessions.status != AndroidCookieSessionStatus.Ready ||
                 CreativeComicAndroidClient.clearAdmissionStatus != CreativeComicAndroidClient.ClearAdmissionStatus.Ready
-            ) delay(25)
+            ) {
+                delay(25)
+            }
         }
         val gitClient = network.client
         val restoreRoutes = routeSource(network)
@@ -165,7 +174,10 @@ class AndroidCreativeComicLiveSessionPairInstrumentationTest {
             if (install) {
                 val apk = File(checkNotNull(context.externalCacheDir), APK_NAME)
                 check(apk.length() == 65_455L && sha256(apk.readBytes()) == APK_SHA256)
-                check(ExtensionLoader.getExtensionPackageInfoFromPkgName(context, CreativeComicAccessContract.PACKAGE) == null)
+                check(
+                    ExtensionLoader.getExtensionPackageInfoFromPkgName(context, CreativeComicAccessContract.PACKAGE) ==
+                        null,
+                )
                 Injekt.get<TrustExtension>().trust(
                     CreativeComicAccessContract.PACKAGE,
                     CreativeComicAccessContract.VERSION_CODE,
@@ -198,7 +210,9 @@ class AndroidCreativeComicLiveSessionPairInstrumentationTest {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
-            error("CCC pair failed during $phase (${failure.javaClass.simpleName}) at ${failure.stackTrace.firstOrNull()}")
+            error(
+                "CCC pair failed during $phase (${failure.javaClass.simpleName}) at ${failure.stackTrace.firstOrNull()}",
+            )
         } finally {
             proofs.close()
             restoreRoutes()
@@ -228,8 +242,12 @@ class AndroidCreativeComicLiveSessionPairInstrumentationTest {
         }
 
         suspend fun verify(token: String, proofs: Proofs): CreativeComicAccountProof.Result.Verified {
-            val account = CreativeComicAccountProof().verify(network.clientForSource(CreativeComicAccessContract.SOURCE_ID), token)
-                as? CreativeComicAccountProof.Result.Verified ?: error("CCC member proof was rejected")
+            val account =
+                CreativeComicAccountProof().verify(
+                    network.clientForSource(CreativeComicAccessContract.SOURCE_ID),
+                    token,
+                )
+                    as? CreativeComicAccountProof.Result.Verified ?: error("CCC member proof was rejected")
             check(proofs.matches(proofs.account, "account", account.accountId))
             return account
         }
@@ -282,7 +300,10 @@ class AndroidCreativeComicLiveSessionPairInstrumentationTest {
             Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
                 .doFinal("$kind:$value".encodeToByteArray())
 
-        fun matches(expected: ByteArray, kind: String, value: String) = MessageDigest.isEqual(expected, sign(kind, value))
+        fun matches(expected: ByteArray, kind: String, value: String) = MessageDigest.isEqual(
+            expected,
+            sign(kind, value),
+        )
 
         override fun close() {
             all.fill(0)

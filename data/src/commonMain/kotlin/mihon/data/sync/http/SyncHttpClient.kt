@@ -148,7 +148,8 @@ data class SyncHttpBodyWork(val key: String)
 /** Per-request cap applied by the streaming reader, including unknown-length responses. */
 internal data class SyncHttpBodyLimit(val bytes: Long)
 
-internal class SyncHttpBodyLimitExceeded : SyncHttpException(message = "sync response exceeds limit")
+internal class SyncHttpBodyLimitExceeded(code: Int? = null) :
+    SyncHttpException(code = code, message = "sync response exceeds limit")
 
 /** In-memory observations of application HTTP bodies, never headers or TLS traffic. */
 interface SyncHttpBodyObserver {
@@ -358,7 +359,7 @@ class SyncHttpClient(
                                             SyncHttpFailureClass.UNKNOWN
                                         },
                                         networkPhase = SyncNetworkFailurePhase.HTTP_BODY,
-                                    ).apply { initCause(error) }
+                                    )
                                 },
                             )
                         }
@@ -379,7 +380,7 @@ class SyncHttpClient(
         val limit = min(maxBodyBytes, response.request.tag(SyncHttpBodyLimit::class.java)?.bytes ?: maxBodyBytes)
         val length = response.body.contentLength()
         if (length > limit) {
-            throw SyncHttpBodyLimitExceeded()
+            throw SyncHttpBodyLimitExceeded(response.code)
         }
         var successful = false
         val body = try {
@@ -391,7 +392,7 @@ class SyncHttpClient(
                     if (read == -1L) break
                     total += read
                     if (total > limit) {
-                        throw SyncHttpBodyLimitExceeded()
+                        throw SyncHttpBodyLimitExceeded(response.code)
                     }
                     runCatching {
                         bodyObserver?.onBodyWorkBytes(

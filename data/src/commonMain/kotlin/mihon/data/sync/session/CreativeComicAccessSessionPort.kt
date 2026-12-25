@@ -51,7 +51,8 @@ object CreativeComicAccessContract {
     }
 
     internal fun owns(trust: SourceSessionSourceTrust): Boolean = trust.trusted && trust.versionCode == VERSION_CODE &&
-        trust.identity.sourceId == SOURCE_ID && trust.identity.ownerPackage == PACKAGE && trust.identity.signerSha256 == SIGNER
+        trust.identity.sourceId == SOURCE_ID && trust.identity.ownerPackage == PACKAGE &&
+        trust.identity.signerSha256 == SIGNER
 }
 
 class CreativeComicAccessSnapshot(val token: String?, val generation: Long) {
@@ -177,7 +178,8 @@ class CreativeComicAccessSessionPort(
         val snapshot = authority.snapshot() ?: return PlatformSessionApplyOutcome.NeedsAdapter
         val token = snapshot.token
         val expected = token?.let { claims(it)?.material(it) ?: return PlatformSessionApplyOutcome.NeedsAdapter }
-        if (snapshot.generation != preimage.localOperationGeneration || listOfNotNull(expected) != preimage.extraMaterials ||
+        if (snapshot.generation != preimage.localOperationGeneration ||
+            listOfNotNull(expected) != preimage.extraMaterials ||
             permit?.stillAllowed() == false
         ) {
             return PlatformSessionApplyOutcome.LocalNewerOrConflict

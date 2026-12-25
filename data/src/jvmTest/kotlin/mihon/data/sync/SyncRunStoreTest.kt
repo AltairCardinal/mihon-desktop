@@ -70,6 +70,11 @@ class SyncRunStoreTest {
         database.sync_runtimeQueries.insertRuntimeConfirmation(legacy.runId, "PLAN", "round", 0, "PLANNED")
         store.pause(counting.runId)
         // Reconstruct the previous schema, then run the real generated migration.
+        driver.execute(null, "DROP TABLE sync_auth_inbox", 0)
+        driver.execute(null, "DROP TABLE sync_auth_outbox", 0)
+        driver.execute(null, "DROP TABLE sync_auth_scopes", 0)
+        driver.execute(null, "DROP TABLE sync_upload_groups", 0)
+        driver.execute(null, "DROP TABLE sync_favorite_date_imports", 0)
         driver.execute(null, "DROP TABLE sync_repair_failures", 0)
         driver.execute(null, "DROP TABLE chapter_pairing_pairs", 0)
         driver.execute(null, "ALTER TABLE chapter_pairings DROP COLUMN opening_mode", 0)

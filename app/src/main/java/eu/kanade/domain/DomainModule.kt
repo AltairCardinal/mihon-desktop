@@ -173,17 +173,26 @@ class DomainModule : InjektModule {
                 },
                 creativeComic = mihon.data.sync.session.CreativeComicAccessSessionPort(
                     registration = {
-                        (sources.get(mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID)
-                            as? eu.kanade.tachiyomi.source.online.HttpSource)?.let { source ->
+                        (
+                            sources.get(mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID)
+                                as? eu.kanade.tachiyomi.source.online.HttpSource
+                            )?.let { source ->
                             eu.kanade.tachiyomi.data.sync.AndroidCreativeComicAccessAuthority.registration(
-                                get<Application>(), source, extensions, get(),
+                                get<Application>(),
+                                source,
+                                extensions,
+                                get(),
                             )
                         }
                     },
                     client = {
-                        (sources.get(mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID)
-                            as? eu.kanade.tachiyomi.source.online.HttpSource)?.client
-                            ?: get<NetworkHelper>().clientForSource(mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID)
+                        (
+                            sources.get(mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID)
+                                as? eu.kanade.tachiyomi.source.online.HttpSource
+                            )?.client
+                            ?: get<NetworkHelper>().clientForSource(
+                                mihon.data.sync.session.CreativeComicAccessContract.SOURCE_ID,
+                            )
                     },
                     changes = eu.kanade.tachiyomi.data.sync.AndroidCreativeComicAccessAuthority.localChanges,
                     clock = System::currentTimeMillis,

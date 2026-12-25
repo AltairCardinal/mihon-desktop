@@ -12,8 +12,8 @@ import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
 import eu.kanade.tachiyomi.extension.util.ExtensionLoader
-import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
 import eu.kanade.tachiyomi.network.AndroidCookieExportResult
+import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
 import eu.kanade.tachiyomi.network.CookieScope
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.model.SManga
@@ -25,15 +25,15 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mihon.data.sync.session.CreativeComicAccountProof
-import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.data.sync.session.PlatformSessionApplyOutcome
+import mihon.data.sync.session.SourceSessionPlatformAdapter
 import mihon.domain.sync.security.SyncSecureStore
 import mihon.domain.sync.session.SourceSessionMaterialKind
 import okhttp3.Authenticator
 import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -113,8 +113,10 @@ class AndroidCreativeComicLiveSmokeInstrumentationTest {
                         val imageMagic = (prefix[0] == 0xff.toByte() && prefix[1] == 0xd8.toByte()) ||
                             prefix.copyOfRange(0, 8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)) ||
                             prefix.copyOfRange(0, 3).toString(Charsets.US_ASCII) == "GIF" ||
-                            (prefix.copyOfRange(0, 4).toString(Charsets.US_ASCII) == "RIFF" &&
-                                prefix.copyOfRange(8, 12).toString(Charsets.US_ASCII) == "WEBP")
+                            (
+                                prefix.copyOfRange(0, 4).toString(Charsets.US_ASCII) == "RIFF" &&
+                                    prefix.copyOfRange(8, 12).toString(Charsets.US_ASCII) == "WEBP"
+                                )
                         check(imageMagic)
                         println("CCC_SMOKE imageDecoded=true imagePrefixBytes=${prefix.size}")
                     }
@@ -159,7 +161,11 @@ class AndroidCreativeComicLiveSmokeInstrumentationTest {
         val secure = Injekt.get<SyncSecureStore>()
         val key = AndroidCreativeComicReturnStorage.KEY
         check(secure.read(key) == null)
-        val legacy = AndroidCreativeComicReturnStorage.encode("offline-legacy-access", "offline-account", 4_102_444_800_000)
+        val legacy = AndroidCreativeComicReturnStorage.encode(
+            "offline-legacy-access",
+            "offline-account",
+            4_102_444_800_000,
+        )
         check(secure.compareAndSet(key, null, legacy))
         try {
             awaitReady(Injekt.get())
@@ -260,7 +266,10 @@ class AndroidCreativeComicLiveSmokeInstrumentationTest {
                     check(!entry.session.lease.hasOnlyNonAccountCookies(contract))
                     setCookie("_ga=; Domain=creative-comic.tw; Path=/book; Max-Age=0", candidate)
                     check(entry.session.lease.hasOnlyNonAccountCookies(contract))
-                    setCookie("_ga=candidate-fixture; Domain=creative-comic.tw; Path=/; Max-Age=3600; Secure", candidate)
+                    setCookie(
+                        "_ga=candidate-fixture; Domain=creative-comic.tw; Path=/; Max-Age=3600; Secure",
+                        candidate,
+                    )
                     check(!entry.session.lease.hasOnlyNonAccountCookies(contract))
                     check(cookies().toSet() == beforeCookies)
                 } finally {
@@ -273,7 +282,9 @@ class AndroidCreativeComicLiveSmokeInstrumentationTest {
                 check(rejected.relevant && rejected.preparationFailed && rejected.session == null) {
                     "An unobserved Cookie attribute entered the token-only return"
                 }
-                check(CookieManager.getInstance().getCookie(neighbor).orEmpty().contains("ccc-neighbor-fixture=retained"))
+                check(
+                    CookieManager.getInstance().getCookie(neighbor).orEmpty().contains("ccc-neighbor-fixture=retained"),
+                )
             }
         } finally {
             definitions.forEach { (name, domain) -> setCookie("$name=; Domain=$domain; Path=/; Max-Age=0") }
@@ -284,7 +295,9 @@ class AndroidCreativeComicLiveSmokeInstrumentationTest {
 
     private suspend fun awaitReady(network: NetworkHelper) = withTimeout(15_000) {
         while (network.sessions.status != AndroidCookieSessionStatus.Ready) delay(20)
-        while (CreativeComicAndroidClient.clearAdmissionStatus != CreativeComicAndroidClient.ClearAdmissionStatus.Ready) {
+        while (CreativeComicAndroidClient.clearAdmissionStatus !=
+            CreativeComicAndroidClient.ClearAdmissionStatus.Ready
+        ) {
             delay(20)
         }
     }
@@ -316,7 +329,9 @@ class AndroidCreativeComicLiveSmokeInstrumentationTest {
                     if (current != null && manager.installedExtensionsFlow.value.any { extension ->
                             extension.pkgName == PACKAGE && extension.sources.any { it === current }
                         }
-                    ) return@withTimeout current
+                    ) {
+                        return@withTimeout current
+                    }
                     delay(20)
                 }
                 @Suppress("UNREACHABLE_CODE")
@@ -359,7 +374,10 @@ class AndroidCreativeComicLiveSmokeInstrumentationTest {
     }
 
     private fun verifyAnonymousDenial(client: OkHttpClient) {
-        val plain = client.newBuilder().apply { interceptors().clear(); networkInterceptors().clear() }
+        val plain = client.newBuilder().apply {
+            interceptors().clear()
+            networkInterceptors().clear()
+        }
             .cookieJar(CookieJar.NO_COOKIES).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
             .followRedirects(false).followSslRedirects(false).cache(null).build()
         plain.newCall(

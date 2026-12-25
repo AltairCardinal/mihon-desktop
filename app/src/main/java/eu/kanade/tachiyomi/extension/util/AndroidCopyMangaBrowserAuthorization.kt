@@ -195,7 +195,9 @@ internal class AndroidCopyMangaBrowserAuthorization private constructor(
             val manual = screen.findPreference<EditTextPreference>(MANUAL_LOGIN) ?: return
             val original = login.onPreferenceChangeListener ?: return
             val originalSummary = login.summary
-            val websiteSummary = SourceSessionMR.strings.source_session_copy_manga_website_login.getString(screen.context)
+            val websiteSummary = SourceSessionMR.strings.source_session_copy_manga_website_login.getString(
+                screen.context,
+            )
             fun supportsWebsite() = runCatching { bridge.isWebsiteConfigured() }.getOrDefault(false)
             fun isCurrent() = runCatching { bridge.isCurrent() }.getOrDefault(false)
             if (supportsWebsite() && isCurrent()) login.summary = websiteSummary
@@ -220,7 +222,8 @@ internal class AndroidCopyMangaBrowserAuthorization private constructor(
                     SwitchPreferenceCompat(screen.context).apply {
                         key = WEBSITE_ACCOUNT
                         title = SourceSessionMR.strings.source_session_copy_manga_website_account.getString(context)
-                        summary = SourceSessionMR.strings.source_session_copy_manga_website_account_summary.getString(context)
+                        summary =
+                            SourceSessionMR.strings.source_session_copy_manga_website_account_summary.getString(context)
                         setDefaultValue(false)
                         setOnPreferenceChangeListener { _, _ -> supportsWebsite() && isCurrent() }
                     },

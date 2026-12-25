@@ -26,7 +26,9 @@ class AndroidCreativeComicAccessDrainInstrumentationTest {
     @Test
     fun timedOutReplacementKeepsTheUnchangedOriginalPluginUsable() = runBlocking {
         AndroidCreativeComicStorageContractInstrumentationTest().exerciseSignedFixture(pendingClear = null) {
-                source, _ ->
+                source,
+                _,
+            ->
             withContext(Dispatchers.IO) {
                 val context = InstrumentationRegistry.getInstrumentation().targetContext
                 val manager = Injekt.get<ExtensionManager>()
@@ -57,7 +59,9 @@ class AndroidCreativeComicAccessDrainInstrumentationTest {
                             while (runCatching {
                                     CreativeComicAndroidClient.requestGate.enter { true }.close()
                                 }.isSuccess
-                            ) delay(10)
+                            ) {
+                                delay(10)
+                            }
                         }
                         cancelled.cancelAndJoin()
                         check(cancelled.isCancelled)
@@ -71,7 +75,9 @@ class AndroidCreativeComicAccessDrainInstrumentationTest {
                 } finally {
                     // This test never mutates authority. Restore only its own temporary closed admission
                     // so the existing fixture can retire the real plugin after a failing assertion.
-                    if (secure.read(key) == beforeRecord && manager.pinCreativeComicPublication(source)?.invoke() == true) {
+                    if (secure.read(key) == beforeRecord &&
+                        manager.pinCreativeComicPublication(source)?.invoke() == true
+                    ) {
                         CreativeComicAndroidClient.requestGate.resumeUnchanged()
                     }
                 }

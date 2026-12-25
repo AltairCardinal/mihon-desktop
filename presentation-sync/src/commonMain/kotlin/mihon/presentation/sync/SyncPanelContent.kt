@@ -2021,7 +2021,10 @@ private fun SettingsPage(
                         Modifier.testTag("sync-source-sessions-none-banner"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Action("sync-source-sessions-switch-space", SourceSessionMR.strings.sync_source_sessions_switch_protected) {
+                    Action(
+                        "sync-source-sessions-switch-space",
+                        SourceSessionMR.strings.sync_source_sessions_switch_protected,
+                    ) {
                         dispatch(SyncPanelAction.Ask(SyncPanelQuestion.SWITCH_SPACE))
                     }
                 }
@@ -2148,7 +2151,13 @@ private fun SourceSessionSummaryRow(
                         onClick = { onUseRemote(option.recordId) },
                         enabled = !busy,
                         modifier = Modifier.testTag("sync-session-use-remote-${session.sourceId}-${option.recordId}"),
-                    ) { Text("${syncString(SourceSessionMR.strings.sync_source_sessions_use_remote)} (${option.actorId.take(8)})") }
+                    ) {
+                        Text(
+                            "${syncString(
+                                SourceSessionMR.strings.sync_source_sessions_use_remote,
+                            )} (${option.actorId.take(8)})",
+                        )
+                    }
                 }
             }
         }

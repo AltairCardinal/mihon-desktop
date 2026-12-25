@@ -218,7 +218,9 @@ class AndroidCreativeComicBrowserReturnInstrumentationTest {
                     compose.waitUntil(15_000) {
                         peer.get() != null || compose.onAllNodes(
                             androidx.compose.ui.test.hasText(
-                                compose.activity.getString(SourceSessionMR.strings.source_session_ccc_prepare_failed.resourceId),
+                                compose.activity.getString(
+                                    SourceSessionMR.strings.source_session_ccc_prepare_failed.resourceId,
+                                ),
                             ),
                         ).fetchSemanticsNodes().isNotEmpty()
                     }
@@ -236,7 +238,9 @@ class AndroidCreativeComicBrowserReturnInstrumentationTest {
                         fixture.accountFixture.requests.last().headers["Authorization"],
                     )
                     compose.onNodeWithText(
-                        compose.activity.getString(SourceSessionMR.strings.source_session_ccc_prepare_failed.resourceId),
+                        compose.activity.getString(
+                            SourceSessionMR.strings.source_session_ccc_prepare_failed.resourceId,
+                        ),
                     ).assertIsDisplayed()
                     Injekt.addFactory<SyncSecureStore> { store }
                     if (retry) {
@@ -316,7 +320,9 @@ class AndroidCreativeComicBrowserReturnInstrumentationTest {
                         withContext(Dispatchers.Main) { WebViewCompat.getProfile(peer.get()!!).name },
                     )
                     compose.onNodeWithText(
-                        compose.activity.getString(SourceSessionMR.strings.source_session_ccc_return_limited.resourceId),
+                        compose.activity.getString(
+                            SourceSessionMR.strings.source_session_ccc_return_limited.resourceId,
+                        ),
                     ).assertIsDisplayed()
                 } finally {
                     compose.runOnIdle { compose.activity.setContentView(android.widget.FrameLayout(compose.activity)) }
@@ -459,7 +465,9 @@ class AndroidCreativeComicBrowserReturnInstrumentationTest {
                             }
                         }
                         compose.onNodeWithText(
-                            compose.activity.getString(SourceSessionMR.strings.desktop_source_browser_return.resourceId),
+                            compose.activity.getString(
+                                SourceSessionMR.strings.desktop_source_browser_return.resourceId,
+                            ),
                         ).performClick()
                         if (outcome == Outcome.Return) {
                             compose.waitUntil(15_000) { returned.value }

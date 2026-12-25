@@ -3,8 +3,8 @@ package eu.kanade.tachiyomi.data.sync
 import android.content.Context
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.CreativeComicAndroidClient
-import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.AndroidCookieSessionStatus
+import eu.kanade.tachiyomi.network.AndroidCookieSessions
 import eu.kanade.tachiyomi.network.LocalCookieChanges
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
@@ -58,7 +58,13 @@ internal class AndroidCreativeComicAccessAuthority private constructor(
         // An already initialized original plugin may still own a different native account.
         val initialized = source.javaClass.getDeclaredField("g").getBoolean(source)
         if (initialized && source.javaClass.getDeclaredField("f").get(source) != token) return null
-        return if (publication() && store.read(AndroidCreativeComicReturnStorage.KEY) == null) snapshot(null, token) else null
+        return if (publication() &&
+            store.read(AndroidCreativeComicReturnStorage.KEY) == null
+        ) {
+            snapshot(null, token)
+        } else {
+            null
+        }
     }
 
     private fun snapshot(raw: String?, token: String?): CreativeComicAccessSnapshot {
@@ -99,7 +105,9 @@ internal class AndroidCreativeComicAccessAuthority private constructor(
                 }
                 if (before.generation != expected.generation || before.token != expected.token ||
                     !publication() || !current()
-                ) return@withLock PlatformSessionApplyOutcome.LocalNewerOrConflict
+                ) {
+                    return@withLock PlatformSessionApplyOutcome.LocalNewerOrConflict
+                }
                 val after = AndroidCreativeComicReturnStorage.encodeManaged(target)
                 val committed = withContext(NonCancellable) {
                     extensions.replaceCreativeComicAfterReturn(
@@ -108,7 +116,10 @@ internal class AndroidCreativeComicAccessAuthority private constructor(
                         canCommit = { publication() && current() },
                         persist = {
                             try {
-                                store.compareAndSet(AndroidCreativeComicReturnStorage.KEY, raw, after).also { changed = it }
+                                store.compareAndSet(AndroidCreativeComicReturnStorage.KEY, raw, after).also {
+                                    changed =
+                                        it
+                                }
                             } catch (error: Exception) {
                                 when (store.read(AndroidCreativeComicReturnStorage.KEY)) {
                                     after -> true.also { changed = true }
@@ -118,7 +129,9 @@ internal class AndroidCreativeComicAccessAuthority private constructor(
                             }
                         },
                         authorizeCommit = { submit ->
-                            if (permit != null) permit.authorizeNativeWrite(submit) else {
+                            if (permit != null) {
+                                permit.authorizeNativeWrite(submit)
+                            } else {
                                 if (!publication() || !current()) false else true.also { submit() }
                             }
                         },
@@ -126,7 +139,10 @@ internal class AndroidCreativeComicAccessAuthority private constructor(
                 }
                 if (committed) {
                     gate.reopen()
-                    PlatformSessionApplyOutcome.Applied("ccc-local-replacement", snapshot(after, target?.token).generation)
+                    PlatformSessionApplyOutcome.Applied(
+                        "ccc-local-replacement",
+                        snapshot(after, target?.token).generation,
+                    )
                 } else {
                     PlatformSessionApplyOutcome.LocalNewerOrConflict
                 }
@@ -141,7 +157,8 @@ internal class AndroidCreativeComicAccessAuthority private constructor(
                     // Reopen only the same ready publication; an attempted uncertain read stays closed.
                     if (!readAttempted && publication() &&
                         AndroidCookieSessions.status == AndroidCookieSessionStatus.Ready &&
-                        CreativeComicAndroidClient.clearAdmissionStatus == CreativeComicAndroidClient.ClearAdmissionStatus.Ready
+                        CreativeComicAndroidClient.clearAdmissionStatus ==
+                        CreativeComicAndroidClient.ClearAdmissionStatus.Ready
                     ) {
                         gate.resumeUnchanged()
                     } else if (readBefore && !changed && publication()) {
@@ -164,9 +181,17 @@ internal class AndroidCreativeComicAccessAuthority private constructor(
             if (source.id != CreativeComicAccessContract.SOURCE_ID ||
                 AndroidCookieSessions.status != AndroidCookieSessionStatus.Ready ||
                 CreativeComicAndroidClient.clearAdmissionStatus != CreativeComicAndroidClient.ClearAdmissionStatus.Ready
-            ) return null
+            ) {
+                return null
+            }
             val publication = extensions.pinCreativeComicPublication(source) ?: return null
-            return AndroidCreativeComicAccessAuthority(context.applicationContext, source, extensions, store, publication)
+            return AndroidCreativeComicAccessAuthority(
+                context.applicationContext,
+                source,
+                extensions,
+                store,
+                publication,
+            )
         }
     }
 }

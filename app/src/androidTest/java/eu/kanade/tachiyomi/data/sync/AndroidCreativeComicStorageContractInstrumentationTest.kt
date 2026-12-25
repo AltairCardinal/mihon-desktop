@@ -835,7 +835,9 @@ class AndroidCreativeComicClearMenuInstrumentationTest {
                 compose.waitUntil(10_000) {
                     compose.onAllNodes(
                         hasText(HOME) or
-                            hasText(context.getString(SourceSessionMR.strings.source_session_recovery_pending.resourceId)),
+                            hasText(
+                                context.getString(SourceSessionMR.strings.source_session_recovery_pending.resourceId),
+                            ),
                     )
                         .fetchSemanticsNodes().isNotEmpty()
                 }
@@ -1036,7 +1038,9 @@ class AndroidCreativeComicPendingBrowserInstrumentationTest {
                 )
             }
         }
-        compose.onNodeWithText(compose.activity.getString(SourceSessionMR.strings.source_session_recovery_pending.resourceId))
+        compose.onNodeWithText(
+            compose.activity.getString(SourceSessionMR.strings.source_session_recovery_pending.resourceId),
+        )
             .assertIsDisplayed()
     }
 }

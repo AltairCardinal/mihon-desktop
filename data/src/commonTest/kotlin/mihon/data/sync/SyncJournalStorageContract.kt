@@ -417,6 +417,7 @@ abstract class SyncJournalStorageContract {
 internal fun removeSyncJournalSchema(driver: SqlDriver) {
     driver.execute(null, "DROP TRIGGER IF EXISTS sync_runtime_pause_transition", 0)
     listOf(
+        "sync_auth_inbox", "sync_auth_outbox", "sync_auth_scopes", "sync_metadata_imports",
         "sync_repair_failures", "sync_upload_groups", "sync_favorite_date_imports",
         "sync_snapshot_manifest_entries", "sync_snapshot_manifest_batches", "sync_snapshot_manifests",
         "sync_http_account_gates",

@@ -278,7 +278,9 @@ class SourceSessionExchangeStage(
         try {
             if (localOnly) {
                 if (lease.canTransfer(SourceSessionDirection.APPLY)) port.recoverLocal(material, admitted, lease)
-            } else if (port.reconcile(admitted, decision.stamp, lease) && lease.canTransfer(SourceSessionDirection.PUBLISH)) {
+            } else if (port.reconcile(admitted, decision.stamp, lease) &&
+                lease.canTransfer(SourceSessionDirection.PUBLISH)
+            ) {
                 port.exchange(admitted, lease)
             }
         } finally {
@@ -314,7 +316,11 @@ class SourceSessionExchangeStage(
         // this lock cannot be renewed from the old run, and the new lease rechecks later changes.
         return preferences.withCommittedPolicy {
             val old = evaluateSnapshot(
-                learned.copy(scope = originalProjection), descriptor, connected, SourceSessionDirection.PUBLISH, null,
+                learned.copy(scope = originalProjection),
+                descriptor,
+                connected,
+                SourceSessionDirection.PUBLISH,
+                null,
             )
             if (old != initial) return@withCommittedPolicy null
             val fresh = evaluateSnapshot(learned, descriptor, connected, SourceSessionDirection.PUBLISH, null)

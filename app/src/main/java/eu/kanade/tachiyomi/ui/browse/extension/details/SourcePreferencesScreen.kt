@@ -357,11 +357,14 @@ open class SourcePreferencesFragment : PreferenceFragmentCompat() {
                                             if (result is AndroidSourceLogoutResult.Verified) {
                                                 when (syncRuntime.enqueueSourceLogout(candidate, result.proof)) {
                                                     is SourceLogoutEnqueueResult.Queued ->
-                                                        SourceSessionMR.strings.source_session_site_logout_queued.getString(ctx)
+                                                        SourceSessionMR.strings.source_session_site_logout_queued
+                                                            .getString(ctx)
                                                     SourceLogoutEnqueueResult.StorageFailure ->
-                                                        SourceSessionMR.strings.source_session_site_logout_retry.getString(ctx)
+                                                        SourceSessionMR.strings.source_session_site_logout_retry
+                                                            .getString(ctx)
                                                     SourceLogoutEnqueueResult.Stale ->
-                                                        SourceSessionMR.strings.source_session_site_logout_failed.getString(ctx)
+                                                        SourceSessionMR.strings.source_session_site_logout_failed
+                                                            .getString(ctx)
                                                 }
                                             } else {
                                                 syncRuntime.authSourceSessionPort?.cancelSourceLogout(ticket)
