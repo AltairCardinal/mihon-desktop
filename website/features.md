@@ -59,6 +59,8 @@ Mihon’s reading and library experience gains a desktop home. Use the desktop i
 
 **Manga details and chapter list:** The chapter list provides native dynamic scrollbars in both dual-pane and single-pane layouts, highlighting on scroll or hover. When the floating "Continue" action button is visible in the bottom-right corner, the list automatically maintains an 88dp bottom clearance so the final chapter row remains completely clear of the button when scrolled to the end.
 
+**Opening a work in the browser on Windows** — On the details page, use the right arrow in the action row to find **Open in browser**. This opens the source’s page for the work in your default browser. It also works with sources such as BookLive that use the work’s metadata to generate the link. If the source cannot provide a URL, the row hides the link actions.
+
 **Android manga detail buttons:** Swipe the action row to browse buttons. When you release, the row slows to a stop with the next button fully visible. A quick flick can reveal several buttons. Long-press and drag a button to move it, or tap **Sort** at the end of the row to open the edit panel.
 
 **Chapter action feedback:** On Windows, successful or skipped chapter actions on the manga detail page no longer show the success/skip/failure count snackbar. Failure feedback and the optional Add to library action remain available.
