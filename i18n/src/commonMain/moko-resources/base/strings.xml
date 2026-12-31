@@ -927,6 +927,8 @@
     <string name="copied_to_clipboard_plain">Copied to clipboard</string>
     <string name="copied_to_clipboard">Copied to clipboard:\n%1$s</string>
     <string name="clipboard_copy_error">Failed to copy to clipboard</string>
+    <string name="desktop_source_search_paste">Paste search text</string>
+    <string name="desktop_source_search_paste_error">Couldn’t read text from the clipboard. Copy the search text and try again.</string>
     <string name="source_not_installed">Source not installed: %1$s</string>
     <string name="snack_add_to_library">Add to library?</string>
     <string name="description_placeholder">No description</string>

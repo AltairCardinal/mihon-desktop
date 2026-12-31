@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
@@ -61,6 +62,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
@@ -539,6 +541,7 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
             Column(modifier = Modifier.fillMaxSize().padding(padding)) {
                 // Search bar (shown when active)
                 if (searchActive) {
+                    val clipboard = LocalClipboardManager.current
                     if (focusSearchOnOpen) {
                         LaunchedEffect(Unit) {
                             searchFocus.requestFocus()
@@ -551,6 +554,28 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
                                 query = searchQuery,
                                 modifier = Modifier.focusRequester(searchFocus),
                                 onQueryChange = { searchQuery = it },
+                                trailingIcon = {
+                                    if (searchQuery.isEmpty()) {
+                                        IconButton(
+                                            modifier = Modifier.testTag("source-search-paste"),
+                                            onClick = {
+                                                val text = runCatching { clipboard.getText()?.text }.getOrNull()
+                                                if (text.isNullOrBlank()) {
+                                                    scope.launch {
+                                                        browserSnackbar.showSnackbar(
+                                                            MR.strings.desktop_source_search_paste_error.localized(),
+                                                        )
+                                                    }
+                                                } else {
+                                                    searchQuery = text.trim().replace(Regex("[\\r\\n]+"), " ")
+                                                }
+                                                searchFocus.requestFocus()
+                                            },
+                                        ) {
+                                            Icon(Icons.Default.ContentPaste, MR.strings.desktop_source_search_paste.localized())
+                                        }
+                                    }
+                                },
                                 onSearch = { q ->
                                     searchActive = false
                                     val filters = (listingQuery as? SourceQuery.Search)?.filters

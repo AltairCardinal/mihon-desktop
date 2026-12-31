@@ -595,6 +595,8 @@
     <string name="action_show_errors">点击查看详情</string>
     <string name="update_check_eol">应用不再支持此 Android 版本</string>
     <string name="clipboard_copy_error">复制到剪贴板失败</string>
+    <string name="desktop_source_search_paste">粘贴搜索词</string>
+    <string name="desktop_source_search_paste_error">未能读取剪贴板文字，请复制搜索词后重试。</string>
     <string name="rotation_landscape">横屏</string>
     <string name="rotation_portrait">竖屏</string>
     <string name="pref_create_folder_per_manga_summary">根据作品标题创建文件夹</string>

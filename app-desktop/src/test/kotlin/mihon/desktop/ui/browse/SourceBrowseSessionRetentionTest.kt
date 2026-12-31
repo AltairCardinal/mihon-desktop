@@ -9,12 +9,18 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerButtons
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.CurrentScreen
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -49,15 +55,41 @@ import tachiyomi.domain.source.service.SourceMangaSearchService
 import tachiyomi.domain.source.service.SourceQuery
 import tachiyomi.i18n.MR
 import java.awt.datatransfer.StringSelection
-import java.awt.event.KeyEvent as AwtKeyEvent
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
+import java.awt.event.KeyEvent as AwtKeyEvent
 
 @OptIn(ExperimentalComposeUiApi::class)
 class SourceBrowseSessionRetentionTest {
 
     @Test
-    fun `opening source search accepts paste immediately without a second click`() = runBlocking {
+    fun `opening source search accepts paste immediately without a second click`() = verifyPaste(false)
+
+    @Test
+    fun `source search accepts paste after clicking the field`() = verifyPaste(true)
+
+    @Test
+    fun `paste button fills empty search without submitting or replacing existing text`() = runBlocking {
+        val fixture = Fixture()
+        val screen = SourceBrowseScreen(fixture.source.id)
+        screen.session.searchActive.value = true
+        val scene = fixture.mount(screen, coroutineContext)
+        try {
+            awaitText(scene, "retained title")
+            val paste = nodes(scene).single {
+                it.config.getOrElse(SemanticsProperties.TestTag) { "" } == "source-search-paste"
+            }
+            requireNotNull(paste.config[SemanticsActions.OnClick].action).invoke()
+            scene.render()
+            assertEquals("漫画タイトル", screen.session.searchQuery.value)
+            assertTrue(screen.session.searchActive.value)
+            assertFalse(text(scene).contains("source-search-paste"))
+        } finally {
+            scene.close()
+        }
+    }
+
+    private fun verifyPaste(clickField: Boolean) = runBlocking {
         val fixture = Fixture()
         val screen = SourceBrowseScreen(fixture.source.id)
         val scene = fixture.mount(screen, coroutineContext)
@@ -71,6 +103,24 @@ class SourceBrowseSessionRetentionTest {
             scene.render()
             yield()
             scene.render()
+            if (clickField) {
+                val center = nodes(scene).single { it.config.contains(SemanticsActions.SetText) }.boundsInWindow.center
+                scene.sendPointerEvent(
+                    PointerEventType.Press,
+                    center,
+                    buttons = PointerButtons(isPrimaryPressed = true),
+                    button = PointerButton.Primary,
+                )
+                scene.sendPointerEvent(
+                    PointerEventType.Release,
+                    center,
+                    buttons = PointerButtons(),
+                    button = PointerButton.Primary,
+                )
+                scene.render()
+            }
+            val field = nodes(scene).single { it.config.contains(SemanticsActions.SetText) }
+            assertTrue(field.config[SemanticsProperties.Focused])
             val event = AwtKeyEvent(
                 java.awt.Canvas(),
                 AwtKeyEvent.KEY_PRESSED,
@@ -201,6 +251,9 @@ class SourceBrowseSessionRetentionTest {
     }
 
     private class Fixture {
+        private val plainClipboard = mockk<ClipboardManager> {
+            every { getText() } returns AnnotatedString("漫画タイトル")
+        }
         private val clipboard = mockk<Clipboard> {
             coEvery { getClipEntry() } returns ClipEntry(StringSelection("漫画タイトル"))
         }
@@ -251,6 +304,7 @@ class SourceBrowseSessionRetentionTest {
                     CompositionLocalProvider(
                         LocalDesktopUiDependencies provides dependencies,
                         LocalClipboard provides clipboard,
+                        LocalClipboardManager provides plainClipboard,
                         LocalMangaDetailScreenModelFactory provides { mangaId ->
                             MangaDetailScreenModel(mangaId = mangaId)
                         },
