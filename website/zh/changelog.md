@@ -5,6 +5,10 @@ description: 公开功能说明的演进记录，与唯一的当前功能说明�
 
 # 变更历史
 
+## 2026 年 12 月 31 日 — Windows 全局搜索来源验证
+
+用户于当日验收通过 Windows 体验包 `0.11.24.11.ca979fd`。修复了同一扩展的多个语言图源共用网站时，验证提示反复弹出、点击「打开网站」失败的问题。验证仍仅在浏览器窗口内生效。
+
 ## 2026 年 12 月 25 日 — 发布 Windows 0.11.24.11.45afa3b 与 Android 0.19.4-aex.169（vc187）
 
 已公开发布 [Windows x64 ZIP 与 Android 正式签名通用 APK](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)（Latest），并同步写入应用内 `stable` 自动更新源（`updates/v1.json`）。源码提交：`45afa3bc8eb89a937621081b05939e9c3d66abb8`（版本分配提交 `d0880bc728`）。

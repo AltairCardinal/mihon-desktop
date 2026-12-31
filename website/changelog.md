@@ -5,6 +5,10 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## 2026-12-31 — Windows global search verification
+
+The user accepted Windows preview `0.11.24.11.ca979fd` on December 31. Fixed repeated prompts and **Open website** failures when several language sources in one extension share a site. Verification remains limited to the browser window.
+
 ## 2026-12-25 — Windows 0.11.24.11.45afa3b and Android 0.19.4-aex.169 (vc187) released
 
 [Windows x64 ZIP and signed Android universal APK](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169) are published as the latest release and added to the in-app `stable` update feed (`updates/v1.json`). Source commit: `45afa3bc8eb89a937621081b05939e9c3d66abb8` (version allocation `d0880bc728`).
