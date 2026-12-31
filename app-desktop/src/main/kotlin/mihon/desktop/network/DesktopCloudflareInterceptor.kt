@@ -38,6 +38,7 @@ class CloudflareInterceptor(
             ),
             verificationUrl,
             requestingExtension,
+            SourceQueryVerification.owner(chain.call().request()),
         ) ?: throw SourceVerificationChallengeException()
         when (challenge.awaitTerminal()) {
             ChallengeRecoveryTerminal.Recovered -> Unit

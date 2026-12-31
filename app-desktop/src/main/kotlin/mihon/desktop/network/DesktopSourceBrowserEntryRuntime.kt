@@ -50,8 +50,14 @@ class DesktopSourceBrowserEntryRuntime(
                     it.scheme == target.scheme && it.host == target.host && it.port == target.port
                 } == true
             }
-            val source = sameSite.singleOrNull() ?: candidates.singleOrNull()
-                ?.takeIf { challenge.requestingExtension != null } ?: return@withContext unavailable
+            // A query can disambiguate languages on the same site, never authorize another extension or mirror.
+            val owner = challenge.requestingSource
+            val source = if (owner != null && challenge.requestingExtension != null && sameSite.isNotEmpty()) {
+                sameSite.singleOrNull { it === owner.get() }
+            } else {
+                sameSite.singleOrNull() ?: candidates.singleOrNull()?.takeIf { challenge.requestingExtension != null }
+            } ?: return@withContext unavailable
+            if (owner != null && owner.get() !== source) return@withContext unavailable
             val network = helper.browserNetworkContext(
                 source.id,
                 source.client,

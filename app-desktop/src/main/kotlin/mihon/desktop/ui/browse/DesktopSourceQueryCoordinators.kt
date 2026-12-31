@@ -29,6 +29,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import mihon.desktop.extension.InstalledExtension
+import mihon.desktop.network.SearchVerificationPrompts
+import mihon.desktop.network.SourceQueryVerification
 import mihon.domain.error.AppError
 import tachiyomi.domain.source.service.GlobalSearchSourceFilter
 import tachiyomi.domain.source.service.SOURCE_COMPATIBILITY_LOG_TAG
@@ -242,7 +244,7 @@ class SourceBrowseQueryCoordinator(
             SourcePageResult.Failure(request, preparationError, preparationError.sourceRecoveryAction())
         } else {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                service.loadPageResult(source, request)
+                SourceQueryVerification.during(source) { service.loadPageResult(source, request) }
             }
         }
         val result = if (loaded is SourcePageResult.Failure) {
@@ -647,6 +649,7 @@ class DesktopGlobalSearchCoordinator(
                 }
             }
             coroutineScope {
+                val verificationPrompts = SearchVerificationPrompts()
                 prepared.mapNotNull { snapshot ->
                     val source = snapshot.source
                     val sourceId = snapshot.sourceId ?: return@mapNotNull null
@@ -656,7 +659,7 @@ class DesktopGlobalSearchCoordinator(
                             aggregate(started.generation, sourceId, child, candidate)?.let { publish(it, session) }
                         }
                     }
-                    async(start = CoroutineStart.LAZY) {
+                    async(verificationPrompts, start = CoroutineStart.LAZY) {
                         if (sourceId in started.queryStates) return@async
                         val completed = sourceLoadPermits.withPermit {
                             loadSource(child, source, query) { candidate ->

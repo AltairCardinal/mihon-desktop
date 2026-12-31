@@ -1,5 +1,6 @@
 package mihon.desktop.network
 
+import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -8,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import okhttp3.HttpUrl
 import tachiyomi.domain.source.service.AuthenticatedSession
 import tachiyomi.domain.source.service.SourceLoginRequest
+import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -66,7 +68,9 @@ class CloudflareChallenge internal constructor(
     private val afterCancelDecisionObserved: () -> Unit = {},
     verificationUrl: HttpUrl = request.url,
     internal val requestingExtension: String? = null,
+    requestingSource: HttpSource? = null,
 ) {
+    internal val requestingSource = requestingSource?.let(::WeakReference)
     val url: String = request.url.toString()
     val verificationSite: HttpUrl = verificationUrl.newBuilder()
         .username("")

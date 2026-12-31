@@ -26,6 +26,7 @@ import mihon.desktop.network.DesktopPluginNetworkSupport
 import mihon.desktop.network.DesktopRequestingExtension
 import mihon.desktop.network.DesktopRouteObservation
 import mihon.desktop.network.SourceBrowserClientMode
+import mihon.desktop.network.SourceQueryVerification
 import mihon.desktop.network.validateCloudflareCookieInput
 import mihon.desktop.settings.DesktopAppPreferences
 import mihon.desktop.settings.DesktopProxyRuntimeConfig
@@ -365,7 +366,10 @@ class DesktopNetworkHelper(
                 .connectionPool(connectionPool)
                 .addInterceptor(PluginPolicyRefreshInterceptor(policy, connectionPool))
                 .addNetworkInterceptor(PluginDomainObservationInterceptor(packageName, preferences))
-                .eventListenerFactory { routeMonitor.listener(packageName, cookieObservation) }
+                .eventListenerFactory { call ->
+                    SourceQueryVerification.track(call.request())
+                    routeMonitor.listener(packageName, cookieObservation)
+                }
                 .build()
         }
     }

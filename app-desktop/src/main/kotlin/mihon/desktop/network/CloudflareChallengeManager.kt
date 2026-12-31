@@ -212,17 +212,20 @@ class CloudflareChallengeManager(
         request: SourceLoginRequest,
         verificationUrl: HttpUrl,
         requestingExtension: String?,
+        query: SourceQueryVerification? = null,
     ): CloudflareChallenge? = synchronized(verificationPromptLock) {
-        val opened = recentInternalPage
-        if (opened != null &&
-            opened.requestingExtension == requestingExtension &&
-            opened.site.scheme == verificationUrl.scheme &&
-            opened.site.host == verificationUrl.host &&
-            opened.site.port == verificationUrl.port
+        val challenge = CloudflareChallenge(
+            request,
+            verificationUrl = verificationUrl,
+            requestingExtension = requestingExtension,
+            requestingSource = query?.source,
+        )
+        if (recentInternalPage == OpenedVerificationPage(challenge.verificationSite, requestingExtension) ||
+            query?.prompts?.claim(requestingExtension, challenge.verificationSite) == false
         ) {
             null
         } else {
-            publish(request, verificationUrl, requestingExtension)
+            challenge.also(::emit)
         }
     }
 
