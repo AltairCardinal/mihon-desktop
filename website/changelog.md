@@ -5,6 +5,10 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## 2027-01-01 — Windows source search and extension repository refresh
+
+[Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) is available on the stable channel. On January 1, the user confirmed the source search paste fix in preview `0.11.24.11.ebd2a88`. Opening search focuses the field, and an empty field offers a paste button. This release also restores refresh for repositories that retired their default manifest and includes the global search verification fix described below. The Android version is unchanged.
+
 ## 2026-12-31 — Windows global search verification
 
 The user accepted Windows preview `0.11.24.11.ca979fd` on December 31. Fixed repeated prompts and **Open website** failures when several language sources in one extension share a site. Verification remains limited to the browser window.

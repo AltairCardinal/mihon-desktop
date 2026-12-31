@@ -5,11 +5,11 @@ description: Build a local preview and try the reading workflow.
 
 # Get started
 
-Mihon Desktop is actively maintained. Download the latest release [Windows x64 `0.11.24.11.45afa3b` and Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169), or build a local preview below. Both packages have been added to the in-app `stable` update feed (`updates/v1.json`). No macOS package is included in this release; see the release notes for full test-suite limits.
+Download [Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) and [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169) or build from source below. Both versions are available through the in-app `stable` update channel.
 
-- **Windows x64:** exit any running instance, download `Mihon-Desktop-0.11.24.11.45afa3b-windows.zip`, extract the entire directory, and run `Mihon Desktop.exe` inside it. Keep the bundled application files and `runtime/` together.
+- **Windows x64:** exit any running instance, download `Mihon-Desktop-0.11.24.12.829037c-windows.zip`, extract the entire directory, and run `Mihon Desktop.exe` inside it. Keep the bundled application files and `runtime/` together.
 - **Android 8.0+:** install the signed `Mihon-Fork-0.19.4-aex.169-vc187-release-universal.apk` (`app.mihon.desktop.fork`, versionCode 187, v2/v3 release certificate, R8 and resource shrinking enabled).
-- Verify downloads against `SHA256SUMS.txt` on the release page (`android-release-metadata.json` records the Android build metadata). Source commit: `45afa3bc8eb89a937621081b05939e9c3d66abb8`.
+- Check each download against its release’s `SHA256SUMS.txt`. Windows was built from `829037cffc78a5e05839836f4d4a26e84d7d7c56`. The Android release includes `android-release-metadata.json`.
 
 ## Choose a platform
 

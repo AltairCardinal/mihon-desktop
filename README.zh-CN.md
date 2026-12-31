@@ -33,7 +33,7 @@ Mihon Desktop 是基于 [Mihon](https://github.com/mihonapp/mihon) 独立维护�
 
 Windows 是主要桌面目标平台。仓库同时维护 macOS 构建和本项目的 Android 应用，并通过 Kotlin 共享部分业务逻辑。
 
-> **最新正式版：** [Windows x64 `0.11.24.11.45afa3b` 与 Android `0.19.4-aex.169`（vc187）](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169) 已发布并同步写入应用内 `stable` 自动更新源。验证范围、未全绿测试边界及校验值见发布说明；本次不含 macOS 包。
+> **最新稳定版**　[Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) 和 [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)。发布页提供校验值和已知限制。
 
 <a id="features"></a>
 
@@ -57,7 +57,7 @@ Windows 是主要桌面目标平台。仓库同时维护 macOS 构建和本项�
 
 ### 发布状态
 
-可下载最新正式版 [Windows x64 `0.11.24.11.45afa3b` 与 Android `0.19.4-aex.169`（vc187）](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)，或按下述步骤从源码构建。两个安装包已写入应用内 `stable` 自动更新源（`updates/v1.json`）。Windows 须完整解压 ZIP 后运行 `Mihon Desktop.exe`；Android 使用签名的 `0.19.4-aex.169` / versionCode 187 APK。已知测试边界见发布说明；本次不含 macOS 包。
+下载 [Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) 和 [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)，或按下文从源码构建。两个版本都可通过应用内 `stable` 渠道检查更新。 Windows 请完整解压 ZIP 后运行 `Mihon Desktop.exe`。
 
 | 平台 | 当前范围 |
 | --- | --- |

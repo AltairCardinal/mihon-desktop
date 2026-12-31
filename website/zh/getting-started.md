@@ -5,11 +5,11 @@ description: 从源码构建本地体验版，走通一条阅读流程。
 
 # 开始体验
 
-Mihon Desktop 持续迭代中。可下载最新正式版 [Windows x64 `0.11.24.11.45afa3b` 与 Android `0.19.4-aex.169`（vc187）](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)，也可按下文从源码构建。两个安装包已同步写入应用内 `stable` 自动更新源（`updates/v1.json`）。本次发布不含 macOS 包，完整测试边界见发布说明。
+下载 [Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) 和 [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)，或按下文从源码构建。两个版本都可通过应用内 `stable` 渠道检查更新。
 
-- **Windows x64：** 退出正在运行的应用后，下载 `Mihon-Desktop-0.11.24.11.45afa3b-windows.zip`，完整解压并运行目录内的 `Mihon Desktop.exe`，保留全部应用文件及 `runtime/`。
+- **Windows x64：** 退出正在运行的应用后，下载 `Mihon-Desktop-0.11.24.12.829037c-windows.zip`，完整解压并运行目录内的 `Mihon Desktop.exe`，保留全部应用文件及 `runtime/`。
 - **Android 8.0+：** 安装签名的 `Mihon-Fork-0.19.4-aex.169-vc187-release-universal.apk`（正式包名 `app.mihon.desktop.fork`，versionCode 187，沿用原 v2/v3 正式证书，已开启 R8 与资源压缩）。
-- 可使用发布页的 `SHA256SUMS.txt` 核对文件完整性（Android 构建元数据见 `android-release-metadata.json`）。源码提交：`45afa3bc8eb89a937621081b05939e9c3d66abb8`。
+- 请用各发布页的 `SHA256SUMS.txt` 核对下载文件。Windows 源码提交为 `829037cffc78a5e05839836f4d4a26e84d7d7c56`，Android 构建信息见原发布页的 `android-release-metadata.json`。
 
 ## 选择平台
 

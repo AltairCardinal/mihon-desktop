@@ -69,6 +69,18 @@
       "versionCode": 187,
       "applicationId": "app.mihon.desktop.fork",
       "certificateSha256": "bd8e3af75921fc4356deacabd44a3d491fda8439ffbc7d073c363974a648cae3"
+    },
+    {
+      "channel": "stable",
+      "platform": "windows",
+      "arch": "x86_64",
+      "packageType": "zip",
+      "version": "0.11.24.12.829037c",
+      "releaseUrl": "https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12",
+      "downloadUrl": "https://github.com/AltairCardinal/mihon-desktop/releases/download/v0.11.24.12/Mihon-Desktop-0.11.24.12.829037c-windows.zip",
+      "sha256": "7b3283c0402b464cb94251ed355953023fedec47133bfc8ec7b6563153a8a4be",
+      "sizeBytes": 210647532,
+      "notes": "## Windows x64 · 0.11.24.12.829037c\n\n- 在图源页面点击放大镜后，可直接按 Ctrl+V。空搜索框右侧也提供粘贴按钮，读不到文字时会提示重试。按回车提交搜索。\n- 修复部分旧插件仓库停用默认清单后刷新失败的问题。保留原有签名指纹校验，已添加的仓库可以直接刷新。\n- 全局搜索时，同一扩展的多个语言图源共用网站，每轮只提示一次站点验证。「打开网站」会打开对应站点，验证后需自行重试搜索。\n\n退出 Mihon Desktop，下载并完整解压 Windows ZIP，保留随包运行时，再启动 Mihon Desktop.exe。可用 SHA256SUMS.txt 核对文件。本次仅更新 Windows。[Android 0.19.4-aex.169 仍可在原发布页下载](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)。\n\n### 验证范围\n\n用户确认了 Windows 体验版的搜索粘贴修复。正式包通过版本和插件运行时校验。Desktop JVM 测试共 4,664 项，4,546 项通过，95 项失败，23 项跳过。失败包括架构检查、插件更新按钮、书架、详情、阅读器和设置等用例。图源搜索会话 7 项、桌面插件目录 22 项、网络错误契约 10 项及另行运行的共享仓库解析 13 项均通过。\n\n## Windows x64 release\n\nOpen search in a source and press Ctrl+V or use the paste button in the empty field. Press Enter to search. Previously saved repositories can refresh after retirement of their default manifest, with signing fingerprint checks preserved. Global search groups site verification prompts for language sources sharing a site in one extension. Retry the search after verification.\n\nExit the app, extract the entire Windows ZIP and launch Mihon Desktop.exe with the bundled runtime. Check the archive against SHA256SUMS.txt. Android is unchanged.\n\nThe packaged version and extension runtime checks passed. Desktop JVM results were 4,546 passed, 95 failed and 23 skipped. Failures included architecture checks, extension update actions, library, details, reader and settings tests. Source search session, desktop catalog, network error and shared catalog contract tests passed.\n\nSource commit `829037cffc78a5e05839836f4d4a26e84d7d7c56`."
     }
   ]
 }

@@ -31,6 +31,8 @@ The initial guide carries forward the repository’s already-public README and g
 
 **Retrying online pages on Windows:** If an image fails to load, select **Retry** on that page. For sources that provide only a direct image URL, the reader uses that original URL to request the image again. This behavior was verified with the Windows preview and the Jinman Tiantang source.
 
+**Searching within a source on Windows.** Open a source and select the magnifying glass, then press `Ctrl+V`. An empty field also offers a paste button. If the clipboard has no readable text, the app prompts you to try again. Press Enter to search.
+
 **Site verification in Windows global search.** When several language sources in one extension use the same site, you’ll see at most one verification prompt for that site per search, even if you cancel. Choose **Open website** to open the site for the source that requested verification. Verification applies only in that browser window and does not automatically retry the search.
 
 **Windows global search:** Opening global search focuses the text field. Entering with a work title or another keyword places the caret at the end without opening search history, so typing appends to the keyword. Clicking the field explicitly can open history; entering with an empty query opens existing history. Manual caret positions and selections survive refocusing and returning from a work's details, and result updates do not reclaim focus. Choosing a history entry places the caret at the end of the replacement text. Acceptance covers Windows only.
