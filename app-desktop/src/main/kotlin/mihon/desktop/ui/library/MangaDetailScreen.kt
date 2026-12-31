@@ -385,15 +385,11 @@ data class MangaDetailScreen(val mangaId: Long) : Screen {
                 listedManga = currentManga.toSourceMangaForRefresh(),
             )
         }
-        val mangaUrl = remember(manga?.url, source) {
+        val mangaUrl = remember(manga, source) {
             val m = manga
             val httpSource = source as? eu.kanade.tachiyomi.source.online.HttpSource
             if (m != null && httpSource != null) {
-                runCatching {
-                    httpSource.getMangaUrl(
-                        eu.kanade.tachiyomi.source.model.SManga.create().apply { url = m.url },
-                    )
-                }.getOrNull()
+                runCatching { httpSource.getMangaUrl(m.toSourceManga()) }.getOrNull()
             } else {
                 null
             }

@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import java.awt.image.BufferedImage
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
@@ -31,6 +32,7 @@ import kotlinx.coroutines.withTimeout
 import mihon.desktop.DesktopUiDependencies
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.domain.DesktopNotificationService
+import mihon.desktop.download.DesktopDownloadPreferences
 import mihon.desktop.reader.DesktopReaderImageAsset
 import mihon.desktop.reader.PageSaveHelper
 import mihon.desktop.platform.DesktopClipboardPort
@@ -49,8 +51,14 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
+import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.InjektScope
+import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.registry.default.DefaultRegistrar
 import io.mockk.every
 import io.mockk.mockk
 
@@ -86,8 +94,12 @@ class MangaShareWiringTest {
         }
         val scene = ImageComposeScene(1_200, 300, coroutineContext = coroutineContext) {}
         val safetyRelease = Executors.newSingleThreadScheduledExecutor()
-
+        val previous = Injekt
+        Injekt = InjektScope(DefaultRegistrar())
         try {
+            val preferences = InMemoryPreferenceStore()
+            Injekt.addSingleton<PreferenceStore>(preferences)
+            Injekt.addSingleton(DesktopDownloadPreferences(preferences))
             scene.setContent {
                 CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
                     MangaDetailActionRow(
@@ -102,16 +114,18 @@ class MangaShareWiringTest {
                 }
             }
             scene.render()
+            click(scene, "manga-action-page-next")
+            scene.render()
             val fallback = safetyRelease.schedule(nativePort::releaseReady, 2, TimeUnit.SECONDS)
             val startedAt = System.nanoTime()
-            click(scene, "Share link")
+            click(scene, "manga-action-SHARE")
             val clickMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
             assertTrue(clickMillis < 500, "share click blocked the scene for ${clickMillis}ms")
             assertTrue(nativePort.awaitShareCall())
             assertTrue(nativePort.sessions.isEmpty())
 
             scene.render()
-            click(scene, "Copy link")
+            click(scene, "manga-action-COPY_LINK")
             assertEquals("https://example.com/manga", copied)
 
             val feedback = async(start = CoroutineStart.UNDISPATCHED) {
@@ -125,7 +139,7 @@ class MangaShareWiringTest {
                 DesktopNativeShareTerminal.Failed,
             )
             terminals.forEachIndexed { index, terminal ->
-                if (index > 0) click(scene, "Share link")
+                if (index > 0) click(scene, "manga-action-SHARE")
                 withTimeout(5_000) {
                     while (nativePort.sessions.size <= index) delay(10)
                 }
@@ -143,6 +157,7 @@ class MangaShareWiringTest {
             nativePort.releaseReady()
             safetyRelease.shutdownNow()
             scene.close()
+            Injekt = previous
         }
 
         assertEquals("https://example.com/manga", copied)
@@ -300,13 +315,8 @@ class MangaShareWiringTest {
         fun releaseReady() = ready.countDown()
     }
 
-    private fun click(scene: ImageComposeScene, label: String) {
-        val node = nodes(scene).first { candidate ->
-            candidate.config.contains(SemanticsActions.OnClick) && flatten(candidate).any {
-                it.config.contains(SemanticsProperties.ContentDescription) &&
-                    label in it.config[SemanticsProperties.ContentDescription]
-            }
-        }
+    private fun click(scene: ImageComposeScene, tag: String) {
+        val node = nodes(scene).single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
         assertTrue(requireNotNull(node.config[SemanticsActions.OnClick].action).invoke())
     }
 

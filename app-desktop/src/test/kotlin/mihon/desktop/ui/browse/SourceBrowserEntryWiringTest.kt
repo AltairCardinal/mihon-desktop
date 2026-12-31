@@ -51,6 +51,7 @@ import okhttp3.Response
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -71,6 +72,7 @@ import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.registry.default.DefaultRegistrar
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
 
 @OptIn(ExperimentalComposeUiApi::class)
 class SourceBrowserEntryWiringTest {
@@ -145,21 +147,67 @@ class SourceBrowserEntryWiringTest {
     @Test
     fun `real manga detail pointer opens its exact URL and retains the external browser entry`() = runBlocking {
         val source = EntrySource("https://entry.example")
-        assertEquals(
-            "https://entry.example/exact-manga",
-            source.getMangaUrl(
-                SManga.create().apply {
-                    url =
-                        "/exact-manga"
-                },
-            ),
-        )
+        withMangaDetail(source) { scene, _, opened, external ->
+            tap(scene, requireNotNull(tag(scene, "manga-action-WEB")))
+            renderUntil(scene) { opened.size == 1 }
+            assertEquals(source.id, opened.single().id)
+            assertSame(source, opened.single().source)
+            assertEquals("https://entry.example/exact-manga", opened.single().url)
+            assertTrue(external.isEmpty())
+
+            openInBrowser(scene)
+            assertEquals(listOf("https://entry.example/exact-manga"), external)
+        }
+    }
+
+    @Test
+    fun `detail passes current manga metadata to sources that build their own website URL`() = runBlocking {
+        val source = object : EntrySource("https://catalog.example") {
+            override fun getMangaUrl(manga: SManga): String {
+                // BookLive reads the title when converting SManga, even for a URL-only lookup.
+                require(manga.title.isNotBlank() && manga.initialized)
+                return "https://books.example/${requireNotNull(manga.author)}${manga.url}"
+            }
+        }
+        withMangaDetail(source) { scene, model, opened, external ->
+            assertNotNull(tag(scene, "manga-action-WEB"), "A source that reads the title must retain its links")
+            tap(scene, requireNotNull(tag(scene, "manga-action-WEB")))
+            renderUntil(scene) { opened.size == 1 }
+            assertEquals("https://books.example/author/exact-manga", opened.single().url)
+
+            val manga = requireNotNull(model.state.value.manga)
+            model.setManga(manga.copy(author = null))
+            renderUntil(scene) { tag(scene, "manga-action-WEB") == null }
+            assertNotNull(tag(scene, "manga-action-TRACKING"))
+            assertNull(tag(scene, "manga-action-OPEN_BROWSER"))
+            assertTrue(external.isEmpty())
+
+            model.setManga(manga.copy(author = "updated"))
+            renderUntil(scene) { tag(scene, "manga-action-WEB") != null }
+            openInBrowser(scene)
+            assertNotNull(tag(scene, "manga-action-COPY_LINK"))
+            assertNotNull(tag(scene, "manga-action-SHARE"))
+            assertEquals(listOf("https://books.example/updated/exact-manga"), external)
+        }
+    }
+
+    private suspend fun openInBrowser(scene: ImageComposeScene) {
+        tap(scene, requireNotNull(tag(scene, "manga-action-page-next")))
+        renderUntil(scene) { tag(scene, "manga-action-OPEN_BROWSER") != null }
+        tap(scene, requireNotNull(tag(scene, "manga-action-OPEN_BROWSER")))
+    }
+
+    private suspend fun withMangaDetail(
+        source: EntrySource,
+        block: suspend (ImageComposeScene, MangaDetailScreenModel, List<Opened>, List<String>) -> Unit,
+    ) {
         val mangas = FakeMangaRepository()
         val manga = Manga.create().copy(
             id = 48,
             source = source.id,
             url = "/exact-manga",
             title = "Browser entry fixture",
+            author = "author",
             initialized = true,
         )
         mangas.seed(manga)
@@ -207,21 +255,8 @@ class SourceBrowserEntryWiringTest {
                     }
                 }
             }
-            renderUntil(scene) { tag(scene, "manga-action-WEB") != null }
-            assertNotNull(tag(scene, "manga-action-TRACKING"))
-            tap(scene, requireNotNull(tag(scene, "manga-action-WEB")))
-            renderUntil(scene) { opened.size == 1 }
-            assertEquals(source.id, opened.single().id)
-            assertSame(source, opened.single().source)
-            val exactUrl = "${source.baseUrl}${manga.url}"
-            assertEquals(exactUrl, opened.single().url)
-            assertTrue(openedExternally.isEmpty())
-
-            tap(scene, requireNotNull(tag(scene, "manga-action-page-next")))
-            renderUntil(scene) { tag(scene, "manga-action-OPEN_BROWSER") != null }
-            tap(scene, requireNotNull(tag(scene, "manga-action-OPEN_BROWSER")))
-            renderUntil(scene) { openedExternally.size == 1 }
-            assertEquals(exactUrl, openedExternally.single())
+            renderUntil(scene) { tag(scene, "manga-action-TRACKING") != null }
+            block(scene, model, opened, openedExternally)
         } finally {
             scene.close()
             Injekt = previous
@@ -265,7 +300,7 @@ class SourceBrowserEntryWiringTest {
         scene.render()
     }
 
-    private class EntrySource(override val baseUrl: String) : HttpSource() {
+    private open class EntrySource(override val baseUrl: String) : HttpSource() {
         override val id = 9432L
         override val name = "Browser source"
         override val lang = "en"
