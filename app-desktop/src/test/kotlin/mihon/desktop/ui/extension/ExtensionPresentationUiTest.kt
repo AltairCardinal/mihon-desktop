@@ -27,9 +27,11 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
 import mihon.desktop.DesktopUiDependencies
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.LocalExtensionScreenModel
+import mihon.desktop.domain.fakes.FakeExtensionRepoRepository
 import mihon.desktop.extension.DesktopAvailableExtension
 import mihon.desktop.extension.DesktopAvailableSource
 import mihon.desktop.extension.DesktopExtensionApi
@@ -54,6 +56,9 @@ import mihon.domain.extension.service.ExtensionInstallArbiter
 import mihon.domain.extension.service.ExtensionInstallState
 import mihon.domain.extension.suggestion.ExtensionSuggestionBatchController
 import mihon.domain.extensionrepo.model.ExtensionRepo
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
@@ -70,6 +75,69 @@ import java.util.UUID
 import java.util.prefs.Preferences
 
 class ExtensionPresentationUiTest {
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `missing catalog shows HTTP status and retry restores the filtered available list`() = runBlocking {
+        MockWebServer().also { it.start() }.use { server ->
+            val root = server.url("/extensions/repo").toString()
+            val repositories = FakeExtensionRepoRepository()
+            repositories.insertRepo(root, "Keiyoushi", "KEI", root, "trusted")
+            repeat(3) { server.enqueue(MockResponse(code = 404)) }
+            server.enqueue(
+                MockResponse(
+                    body = """
+                        {"name":"Keiyoushi","badgeLabel":"KEI","signingKey":"trusted","contact":{"website":"$root"},
+                         "extensionList":{"extensions":[{
+                           "name":"BookLive","packageName":"eu.kanade.tachiyomi.extension.ja.booklive",
+                           "resources":{"apkUrl":"$root/booklive.apk","jarUrl":"$root/booklive.jar","iconUrl":""},
+                           "extensionLib":"1.6","versionCode":3,"versionName":"1.6.3","contentWarning":"MIXED",
+                           "sources":[{"id":1,"name":"BookLive","language":"ja"}]
+                         }]}}
+                    """.trimIndent(),
+                ),
+            )
+            val api = DesktopExtensionApi(OkHttpClient(), Json, repositories)
+            val manager = mockk<DesktopExtensionManager>(relaxed = true)
+            val model = ExtensionsScreenModel(
+                DesktopExtensionPresentationPort(api, manager, MutableStateFlow(emptyList())),
+                this,
+                ExtensionPresentationOptions(true, setOf("ja")),
+            )
+            val dependencies = mockk<DesktopUiDependencies> {
+                every { extensionApi } returns api
+                every { extensionManager } returns manager
+            }
+            val scene = ImageComposeScene(900, 900, coroutineContext = coroutineContext) {}
+            try {
+                scene.setContent {
+                    CompositionLocalProvider(LocalDesktopUiDependencies provides dependencies) {
+                        ExtensionListContent(model, initialTab = 1)
+                    }
+                }
+                awaitText(scene, extensionListCopy().repositoryFailure)
+                setText(scene, "booklive")
+                scene.render()
+                val rendered = nodes(scene).joinToString { it.config.toString() }
+                assertTrue("HTTP 404" in rendered)
+                assertFalse("cause=" in rendered || extensionListCopy().emptyAvailable in rendered)
+                click(scene, extensionListCopy().retry)
+                awaitExtensionNames(scene, visible = "BookLive", hidden = extensionListCopy().repositoryFailure)
+                assertEquals("booklive", model.state.value.searchQuery)
+                val item = model.state.value.toExtensionListUiProjection("booklive").available.single()
+                assertEquals("$root/booklive.jar", item.available?.jarUrl)
+                assertEquals(root, item.available?.repoUrl)
+                assertEquals(4, server.requestCount)
+                assertEquals(
+                    List(2) { listOf("/extensions/repo/repo.json", "/extensions/repo/index.pb") }.flatten(),
+                    List(4) { server.takeRequest().url.encodedPath },
+                )
+            } finally {
+                scene.close()
+                model.closeAndJoin()
+            }
+        }
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun `failed-only page keeps newer catalog update in the real installation pipeline`(

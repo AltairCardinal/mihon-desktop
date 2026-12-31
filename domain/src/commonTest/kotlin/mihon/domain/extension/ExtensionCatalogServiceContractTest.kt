@@ -1,5 +1,6 @@
 package mihon.domain.extension
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -8,6 +9,8 @@ import kotlinx.serialization.protobuf.ProtoNumber
 import mihon.domain.extension.model.ExtensionCompatibility
 import mihon.domain.extensionrepo.model.ExtensionRepo
 import mihon.domain.extensionrepo.service.ExtensionStoreCatalogDecoder
+import mihon.domain.network.AppErrorException
+import mihon.domain.network.requireSuccessfulHttpResponse
 import okio.Buffer
 import okio.GzipSink
 import okio.buffer
@@ -19,6 +22,49 @@ import org.junit.jupiter.api.Test
 
 @OptIn(ExperimentalSerializationApi::class)
 class ExtensionCatalogServiceContractTest {
+
+    @Test
+    fun `only a missing implicit manifest permits the sibling v2 index with the saved identity`() = runBlocking {
+        val root = "https://repo.example/extensions/repo"
+        val repository = ExtensionRepo(root, "Store", null, root, "trusted-fingerprint")
+        val requested = mutableListOf<String>()
+        suspend fun load(repo: ExtensionRepo, status: Int = 404, index: String = V2_STORE_JSON) =
+            ExtensionStoreCatalogDecoder.load(repo, Json, fetch = { url ->
+                requested += url
+                if (url == "$root/index.pb") {
+                    index.encodeToByteArray()
+                } else {
+                    requireSuccessfulHttpResponse(status, "").encodeToByteArray()
+                }
+            })
+
+        val catalog = load(repository)
+        assertEquals(listOf("$root/repo.json", "$root/index.pb"), requested)
+        assertEquals(root, catalog.entries.single().artifact.repository.baseUrl)
+        assertFalse(catalog.store.isLegacy)
+
+        for (status in listOf(401, 403, 429, 500)) {
+            requested.clear()
+            assertTrue(runCatching { load(repository, status) }.exceptionOrNull() is AppErrorException)
+            assertEquals(listOf("$root/repo.json"), requested)
+        }
+        requested.clear()
+        val explicit = repository.copy(indexUrl = "$root/custom.json")
+        assertTrue(runCatching { load(explicit) }.exceptionOrNull() is AppErrorException)
+        assertEquals(listOf(explicit.indexUrl), requested)
+
+        requested.clear()
+        val untrusted = repository.copy(signingKeyFingerprint = "different-key")
+        assertTrue(runCatching { load(untrusted) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(listOf("$root/repo.json", "$root/index.pb"), requested)
+        requested.clear()
+        val remote = V2_STORE_JSON.replace(
+            "\"extensionList\":",
+            "\"extensionListUrl\": \"$root/list.pb\", \"extensionList\":",
+        )
+        assertTrue(runCatching { load(repository, index = remote) }.exceptionOrNull() is AppErrorException)
+        assertEquals(listOf("$root/repo.json", "$root/index.pb", "$root/list.pb"), requested)
+    }
 
     @Test
     fun `protobuf name lengths cannot be mistaken for JSON delimiters`() {

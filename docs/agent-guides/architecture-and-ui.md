@@ -242,3 +242,9 @@ Desktop 调度器通过 Runtime 的持久可恢复状态及 deadline 安排唤�
 `SaveSourceMangaForDetails` 在开始刷新时固定完整请求 URL。详情返回值只提供元数据，不能通过返回不同 URL 将入库目标切换到另一条作品；该语义与 Android 按本地作品 ID 更新远端元数据一致。URL 绑定使用宿主投影，不改写插件对象的 URL，复制投影也保留请求 URL。不得统一删除查询参数，不同查询参数可能代表不同作品。
 
 持久化前仍校验本地作品 ID、source 和 URL 与原快照一致；目录校验、事务、下载归属及异常分类沿用现有链路。真实网络或插件字段异常仍失败并保留重试反馈；成功后清除原请求键上的错误状态。回归由 `SaveSourceMangaForDetailsTest` 的 HTTP→图源解析→SQL 入库用例覆盖参数省略、查询参数作品隔离及失败后重试。
+
+### 已保存插件仓库的索引兼容
+
+部分旧仓库停用了 `repo.json`，此前保存的记录可能只有仓库根地址。Android 与 Desktop 刷新插件清单时共用 `ExtensionStoreCatalogDecoder.load`。仅当未保存独立索引地址且首次请求默认 `repo.json` 返回 HTTP 404 时，才尝试同目录的 `index.pb` 一次。显式索引、后续清单、访问受限、网络失败和解析错误都不触发这个尝试。
+
+候选索引必须是 v2 仓库，沿用已保存的签名指纹、URL 校验和请求跳数上限。成功后仍以原仓库地址匹配已安装的插件，不改写仓库记录。失败时保留同一仓库身份最近成功的清单，Desktop 在插件页显示错误和重试入口，刷新失败且无匹配结果时不显示空列表结论。回归入口为 `ExtensionCatalogServiceContractTest`、`ExtensionApiSharedCatalogTest` 和 `ExtensionPresentationUiTest`。

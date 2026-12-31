@@ -219,6 +219,18 @@ class ExtensionApiSharedCatalogTest {
     }
 
     @Test
+    fun `Android missing legacy manifest uses the v2 index and keeps APK selection`() = runBlocking {
+        withServer(MockResponse(code = 404), MockResponse(body = V2_STORE_JSON)) { server ->
+            val repository = repository(server, "trusted")
+            val available = api(listOf(repository)).findExtensions().single()
+
+            assertEquals("https://repo.example/apk/example.apk", available.downloadUrl)
+            assertEquals(repository.baseUrl, available.repoUrl)
+            assertEquals(listOf("/repo.json", "/index.pb"), List(2) { server.takeRequest().url.encodedPath })
+        }
+    }
+
+    @Test
     fun `Android production API reads v2 store and retains APK choice`() = runBlocking {
         withServer(MockResponse(body = V2_STORE_JSON)) { server ->
             val repository = repository(server, "v2").copy(signingKeyFingerprint = "trusted-fingerprint")
@@ -262,7 +274,7 @@ class ExtensionApiSharedCatalogTest {
     @Test
     fun `Android production API maps malformed and HTTP repository failures`() = runBlocking {
         assertFailure(MockResponse(body = "not-json"), AppError.MalformedData::class.java)
-        assertFailure(MockResponse(code = 403, body = "forbidden"), AppError.Authentication::class.java)
+        assertFailure(MockResponse(code = 403, body = "forbidden"), AppError.Forbidden::class.java)
         assertFailure(MockResponse(code = 429, body = "slow down"), AppError.RateLimited::class.java)
         assertFailure(MockResponse(code = 500, body = "server error"), AppError.Server::class.java)
         Unit
@@ -275,7 +287,7 @@ class ExtensionApiSharedCatalogTest {
             every { requireSuccessfulHttpResponse(any(), any(), any()) } answers { callOriginal() }
 
             assertFailure(MockResponse(code = 401, body = "login required"), AppError.Authentication::class.java)
-            assertFailure(MockResponse(code = 403, body = "forbidden"), AppError.Authentication::class.java)
+            assertFailure(MockResponse(code = 403, body = "forbidden"), AppError.Forbidden::class.java)
             val rateLimited = assertFailure(
                 MockResponse(
                     code = 429,

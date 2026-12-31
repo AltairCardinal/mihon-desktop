@@ -1,5 +1,6 @@
 package mihon.domain.extensionrepo.service
 
+import eu.kanade.tachiyomi.network.HttpException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -15,6 +16,7 @@ import mihon.domain.extension.model.ExtensionStore
 import mihon.domain.extension.model.toIdentity
 import mihon.domain.extensionrepo.model.ExtensionRepo
 import mihon.domain.extensionrepo.model.normalizedSigningKeyFingerprint
+import mihon.domain.network.AppErrorException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okio.Buffer
 import okio.GzipSource
@@ -32,9 +34,8 @@ data class ExtensionStoreCatalog(
  * Decodes the wire formats used by old repositories and the v2 store.
  *
  * Network clients remain platform-owned so HTTP status, retry headers and
- * cancellation stay on their production adapters. This class only consumes
- * the raw successful response bytes and therefore is shared by Android and
- * Desktop without duplicating protocol decisions.
+ * cancellation stay on their production adapters. Both platforms use the
+ * same index discovery and signing-key checks for saved repositories.
  */
 @OptIn(ExperimentalSerializationApi::class)
 object ExtensionStoreCatalogDecoder {
@@ -48,19 +49,33 @@ object ExtensionStoreCatalogDecoder {
         fetch: suspend (String) -> ByteArray,
         parse: (() -> ExtensionStoreCatalog) -> ExtensionStoreCatalog = { it() },
     ): ExtensionStoreCatalog {
-        var url = repository.indexUrl ?: "${repository.baseUrl.trimEnd('/')}/repo.json"
+        val root = repository.baseUrl.trimEnd('/')
+        var url = repository.indexUrl ?: "$root/repo.json"
         val visited = mutableSetOf<String>()
         var remoteStore: ExtensionStore? = null
-        repeat(4) {
+        var recoveringLegacyRoot = false
+        repeat(4) { hop ->
             requireUnvisitedCatalogUrl(visited, url)
             visited += url
-            val bytes = fetch(url)
+            val bytes = try {
+                fetch(url)
+            } catch (error: AppErrorException) {
+                // Some stores retired repo.json after moving to a standalone v2 index.
+                if (hop != 0 || repository.indexUrl != null || (error.error.cause as? HttpException)?.code != 404) {
+                    throw error
+                }
+                recoveringLegacyRoot = true
+                url = "$root/index.pb"
+                return@repeat
+            }
             val store = remoteStore
             val result = parse {
                 if (store != null) {
                     decodeExtensionList(bytes, url, repository, json).copy(store = store)
                 } else {
-                    decode(bytes, url, repository, json)
+                    decode(bytes, url, repository, json).also {
+                        require(!recoveringLegacyRoot || !it.store.isLegacy) { "Expected a v2 repository index" }
+                    }
                 }
             }
             val next = result.nextUrl ?: return result

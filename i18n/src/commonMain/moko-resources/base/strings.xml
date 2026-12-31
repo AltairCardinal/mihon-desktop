@@ -508,6 +508,7 @@
     <string name="desktop_extension_source_settings">Settings for %s</string>
     <string name="desktop_extension_open_source_website">Open %s website</string>
     <string name="desktop_extension_repository_error">%1$s: %2$s</string>
+    <string name="desktop_extension_catalog_not_found">Repository index not found (HTTP 404). Check the repository URL.</string>
     <string name="desktop_extension_source_language">%1$s (%2$s)</string>
     <string name="desktop_extension_language_version">%1$s – v%2$s</string>
     <string name="ext_info_version">Version</string>

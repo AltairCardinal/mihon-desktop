@@ -714,6 +714,7 @@
     <string name="desktop_extension_source_settings">%s 的设置</string>
     <string name="desktop_extension_open_source_website">打开 %s 的网站</string>
     <string name="desktop_extension_repository_error">%1$s：%2$s</string>
+    <string name="desktop_extension_catalog_not_found">未找到仓库索引（HTTP 404），请检查仓库地址。</string>
     <string name="desktop_extension_source_language">%1$s（%2$s）</string>
     <string name="desktop_extension_language_version">%1$s – v%2$s</string>
     <string name="privacy_policy">隐私声明</string>

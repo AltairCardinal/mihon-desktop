@@ -64,6 +64,7 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.tachiyomi.network.HttpException
 import kotlinx.coroutines.launch
 import mihon.desktop.LocalDesktopUiDependencies
 import mihon.desktop.LocalExtensionScreenModel
@@ -398,7 +399,7 @@ internal fun ExtensionListContent(
                                     it.repository.name.ifBlank {
                                         it.repository.baseUrl
                                     },
-                                    it.error.toString(),
+                                    catalogErrorMessage(it.error),
                                 ),
                             )
                         }
@@ -503,6 +504,13 @@ internal fun ExtensionListContent(
     }
 }
 
+private fun catalogErrorMessage(error: AppError): String = when {
+    (error.cause as? HttpException)?.code == 404 -> MR.strings.desktop_extension_catalog_not_found.localized()
+    error is AppError.MalformedData -> MR.strings.desktop_extension_repo_invalid_metadata.localized()
+    error is AppError.Network -> MR.strings.desktop_extension_repo_unavailable.localized()
+    else -> desktopSourceErrorMessage(error)
+}
+
 internal enum class AvailableExtensionLoadState {
     Loading,
     NoRepositories,
@@ -516,8 +524,8 @@ internal fun DesktopExtensionsState.availableExtensionLoadState(
 ): AvailableExtensionLoadState = when {
     configuredRepositoryCount == 0 -> AvailableExtensionLoadState.NoRepositories
     !hasLoadedCatalog && refreshError == null -> AvailableExtensionLoadState.Loading
-    !hasLoadedCatalog -> AvailableExtensionLoadState.Failed
     hasContent -> AvailableExtensionLoadState.Content
+    refreshError != null || !projection?.failures.isNullOrEmpty() -> AvailableExtensionLoadState.Failed
     else -> AvailableExtensionLoadState.Empty
 }
 
@@ -591,9 +599,8 @@ private fun AvailableTab(
                 }
             }
         }
-        AvailableExtensionLoadState.Failed,
-        AvailableExtensionLoadState.Empty,
-        -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AvailableExtensionLoadState.Failed -> Unit // The repository error and retry action are already visible.
+        AvailableExtensionLoadState.Empty -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
                 emptyCopy.emptyAvailable,
                 style = MaterialTheme.typography.bodyMedium,
