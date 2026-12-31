@@ -321,6 +321,8 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
         var listingQuery by listingQueryState
         var searchQuery by session.searchQuery
         var searchActive by session.searchActive
+        val searchFocus = remember { FocusRequester() }
+        var focusSearchOnOpen by remember { mutableStateOf(false) }
         var resultFilter by session.resultFilter
 
         LaunchedEffect(queryState) {
@@ -523,7 +525,10 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
                                 Icon(Icons.Default.Language, MR.strings.action_open_in_web_view.localized())
                             }
                         }
-                        IconButton(onClick = { searchActive = true }) {
+                        IconButton(onClick = {
+                            searchActive = true
+                            focusSearchOnOpen = true
+                        }) {
                             Icon(Icons.Default.Search, MR.strings.action_search.localized())
                         }
                     },
@@ -534,10 +539,17 @@ data class SourceBrowseScreen(val sourceId: Long, val initialQuery: String? = nu
             Column(modifier = Modifier.fillMaxSize().padding(padding)) {
                 // Search bar (shown when active)
                 if (searchActive) {
+                    if (focusSearchOnOpen) {
+                        LaunchedEffect(Unit) {
+                            searchFocus.requestFocus()
+                            focusSearchOnOpen = false
+                        }
+                    }
                     SearchBar(
                         inputField = {
                             SearchBarDefaults.InputField(
                                 query = searchQuery,
+                                modifier = Modifier.focusRequester(searchFocus),
                                 onQueryChange = { searchQuery = it },
                                 onSearch = { q ->
                                     searchActive = false

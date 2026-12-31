@@ -8,6 +8,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -43,11 +47,50 @@ import org.junit.jupiter.api.Test
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.source.service.SourceMangaSearchService
 import tachiyomi.domain.source.service.SourceQuery
+import tachiyomi.i18n.MR
+import java.awt.datatransfer.StringSelection
+import java.awt.event.KeyEvent as AwtKeyEvent
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalComposeUiApi::class)
 class SourceBrowseSessionRetentionTest {
+
+    @Test
+    fun `opening source search accepts paste immediately without a second click`() = runBlocking {
+        val fixture = Fixture()
+        val screen = SourceBrowseScreen(fixture.source.id)
+        val scene = fixture.mount(screen, coroutineContext)
+        try {
+            awaitText(scene, "retained title")
+            val search = nodes(scene).first {
+                it.config.contains(SemanticsActions.OnClick) &&
+                    it.config.toString().contains(MR.strings.action_search.localized())
+            }
+            requireNotNull(search.config[SemanticsActions.OnClick].action).invoke()
+            scene.render()
+            yield()
+            scene.render()
+            val event = AwtKeyEvent(
+                java.awt.Canvas(),
+                AwtKeyEvent.KEY_PRESSED,
+                0L,
+                AwtKeyEvent.CTRL_DOWN_MASK,
+                AwtKeyEvent.VK_V,
+                'v',
+            )
+            val composeEvent = Class.forName("androidx.compose.ui.input.key.KeyEvent_desktopKt")
+                .getMethod("toComposeEvent", AwtKeyEvent::class.java)
+                .invoke(null, event)
+            scene.sendKeyEvent(KeyEvent(composeEvent))
+            yield()
+            scene.render()
+            assertEquals("漫画タイトル", screen.session.searchQuery.value)
+            assertTrue(screen.session.searchActive.value)
+        } finally {
+            scene.close()
+        }
+    }
 
     private class DetailScreen : Screen {
         @Composable
@@ -158,6 +201,9 @@ class SourceBrowseSessionRetentionTest {
     }
 
     private class Fixture {
+        private val clipboard = mockk<Clipboard> {
+            coEvery { getClipEntry() } returns ClipEntry(StringSelection("漫画タイトル"))
+        }
         val popularCalls = AtomicInteger()
         val preparedCalls = AtomicInteger()
         val source: Source = mockk {
@@ -204,6 +250,7 @@ class SourceBrowseSessionRetentionTest {
                 scene.setContent {
                     CompositionLocalProvider(
                         LocalDesktopUiDependencies provides dependencies,
+                        LocalClipboard provides clipboard,
                         LocalMangaDetailScreenModelFactory provides { mangaId ->
                             MangaDetailScreenModel(mangaId = mangaId)
                         },
