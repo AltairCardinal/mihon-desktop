@@ -61,11 +61,18 @@ class SinglePagePresentationIdentityTest {
             val identity = loadingNode.config[ReaderDisplayUnitCompositionIdentityKey]
             assertEquals(ReaderPageLoadState.Queued, loadingNode.config[ReaderDisplayUnitLoadStateKey])
 
+            kotlinx.coroutines.delay(8_100)
+            scene.render()
+            val slowRetry = nodes(scene).single { it.config.contains(SemanticsActions.OnClick) }
+            assertTrue(requireNotNull(slowRetry.config[SemanticsActions.OnClick].action).invoke())
+            assertEquals(1, retries)
+
             unit = unit(ReaderPageLoadState.Ready, imageUrl = "https://example.test/page.jpg")
             scene.render()
             val readyNode = displayUnitNode(scene)
             assertSame(identity, readyNode.config[ReaderDisplayUnitCompositionIdentityKey])
             assertEquals(ReaderPageLoadState.Ready, readyNode.config[ReaderDisplayUnitLoadStateKey])
+            assertTrue(nodes(scene).none { it.config.contains(SemanticsActions.OnClick) })
 
             unit = unit(ReaderPageLoadState.Error(AppError.Network()))
             scene.render()
@@ -77,9 +84,54 @@ class SinglePagePresentationIdentityTest {
                 .config[SemanticsActions.OnClick]
                 .action
             assertTrue(requireNotNull(retryAction).invoke())
-            assertEquals(1, retries)
+            assertEquals(2, retries)
         } finally {
             scene.close()
+        }
+    }
+
+    @Test
+    fun `offscreen pager slots do not time out while the visible page loads`() = runTest {
+        val chapter = readerChapterSession(chapterId.value, 11, pageCount = 3) { ReaderPageLoadState.Queued }
+        val scene = ImageComposeScene(640, 480, coroutineContext = currentCoroutineContext()) {}
+        val imageOwner = PresentationImageOwnerFixture(this)
+        var current by mutableStateOf(0)
+        fun retries() = nodes(scene).filter { it.config.contains(SemanticsActions.OnClick) }
+        suspend fun frames() = repeat(6) {
+            scene.render().close()
+            kotlinx.coroutines.delay(16)
+        }
+        try {
+            scene.setContent {
+                MaterialTheme {
+                    ZoomablePagerViewer(
+                        chapter = chapter,
+                        currentPage = current,
+                        isRtl = false,
+                        isDualPage = false,
+                        zoomState = ZoomState(),
+                        navigationMode = NavigationMode.RightAndLeft,
+                        presentationImageOwner = imageOwner.owner,
+                        onPageChange = {},
+                        onZoomChange = {},
+                        pageTurnAnimation = false,
+                    )
+                }
+            }
+            frames()
+            assertTrue(nodes(scene).count { it.config.contains(ReaderDisplayUnitIdKey) } > 1)
+            kotlinx.coroutines.delay(8_100)
+            frames()
+            assertEquals(1, retries().size)
+            current = 1
+            frames()
+            assertTrue(retries().isEmpty())
+            kotlinx.coroutines.delay(8_100)
+            frames()
+            assertEquals(1, retries().size)
+        } finally {
+            scene.close()
+            imageOwner.close()
         }
     }
 

@@ -12,7 +12,6 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -145,6 +144,7 @@ internal fun StartupSinglePageViewport(
                     onPagePrepared = { width, height -> native.prepare(slot.id, ready, width, height) },
                     onPageDrawn = { native.drawn(slot.id) },
                     presentationImage = image, renderedImage = rendered,
+                    showLoadingIndicator = ready.loadState == ReaderPageLoadState.Ready,
                     pageLabel = MR.strings.desktop_ui_page_number.localized(
                         Locale.getDefault(),
                         ready.id.sourcePageIndex + 1,
@@ -382,6 +382,7 @@ internal fun SinglePagePagerViewer(
             SinglePageDisplayUnitContainer(
                 unit = unit,
                 onRetry = onRetryPage,
+                visible = unit.id == selectedUnit.id,
             ) { readySlot ->
                 val readyPage = requireNotNull(readySlot.page)
                 ReaderPageImageContent(
@@ -503,6 +504,7 @@ internal fun SinglePageDisplayUnitContainer(
     unit: DisplayUnit,
     onRetry: (ReaderPageId) -> Unit,
     mountWhileLoading: Boolean = false,
+    visible: Boolean = true,
     readyContent: @Composable (DisplaySlot) -> Unit,
 ) {
     if (unit.transitionDirection != null) {
@@ -537,7 +539,10 @@ internal fun SinglePageDisplayUnitContainer(
             ReaderPageLoadState.Queued,
             ReaderPageLoadState.ResolvingImage,
             is ReaderPageLoadState.Downloading,
-            -> if (mountWhileLoading) readyContent(slot) else CircularProgressIndicator(color = Color.White)
+            -> {
+                if (mountWhileLoading) readyContent(slot)
+                ReaderPageLoadingContent(page, onRetry, visible = visible)
+            }
 
             ReaderPageLoadState.Ready -> readyContent(slot)
             is ReaderPageLoadState.Error -> Column(horizontalAlignment = Alignment.CenterHorizontally) {

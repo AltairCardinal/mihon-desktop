@@ -1,10 +1,14 @@
 package mihon.desktop.reader
 
 import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.online.ImageCallObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import mihon.desktop.extension.resolveSourceImageResponse
 import mihon.desktop.extension.resolveSourceImageUrl
@@ -13,6 +17,7 @@ import mihon.desktop.extension.sourceHeadersOrNull
 import mihon.domain.error.AppError
 import mihon.domain.network.AppErrorException
 import mihon.domain.reader.ReaderDualPageFactReadPermit
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.buffer
@@ -95,28 +100,39 @@ class SourcePageFetcher(
         }
         record(DiagnosticStage.START)
         return try {
-            withContext(Dispatchers.IO) {
+            var imageCall: Call? = null
+            withContext(Dispatchers.IO + ImageCallObserver { imageCall = it }) {
                 val response = resolveSourceImageResponse(source, page) ?: run {
                     val request = Request.Builder().url(imageUrl).apply {
                         source.sourceHeadersOrNull()?.let { headers(it) }
                     }.build()
-                    client.newCall(request).execute()
+                    client.newCall(request).also { imageCall = it }.await()
                 }
                 response.use {
                     record(DiagnosticStage.HTTP, response.code)
                     if (!response.isSuccessful) throw HttpException(response.code)
-                    destFile.outputStream().buffered().use { out ->
-                        if (factReadPermit == null) {
-                            response.body.byteStream().copyTo(out)
-                        } else {
-                            factReadPermit.bound(
-                                DesktopReaderFactBodySource.unbuffered(response.body.source()),
-                                System::nanoTime,
-                            )
-                                .buffer().use { input ->
-                                    input.inputStream().copyTo(out)
-                                }
+                    // await() only owns cancellation up to the response headers. A leaf job
+                    // is cancelled immediately even if this IO thread is blocked in read().
+                    val bodyRead = Job(coroutineContext.job)
+                    bodyRead.invokeOnCompletion { cause ->
+                        if (cause is CancellationException) imageCall?.cancel()
+                    }
+                    try {
+                        destFile.outputStream().buffered().use { out ->
+                            if (factReadPermit == null) {
+                                response.body.byteStream().copyTo(out)
+                            } else {
+                                factReadPermit.bound(
+                                    DesktopReaderFactBodySource.unbuffered(response.body.source()),
+                                    System::nanoTime,
+                                )
+                                    .buffer().use { input ->
+                                        input.inputStream().copyTo(out)
+                                    }
+                            }
                         }
+                    } finally {
+                        bodyRead.complete()
                     }
                     check(destFile.isDecodableImage()) {
                         "Page ${page.index + 1} response is not a decodable image"

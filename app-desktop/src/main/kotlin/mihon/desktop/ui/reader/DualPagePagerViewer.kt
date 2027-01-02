@@ -27,10 +27,10 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asSkiaBitmap
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -110,6 +110,7 @@ internal fun DualPageDisplayUnitFrame(
     onRetry: (ReaderPageId) -> Unit,
     mountIdentity: Any = unit.id,
     foregroundSlots: Set<DisplaySlotId> = emptySet(),
+    visible: Boolean = true,
     blankContent: @Composable (DisplaySlot, Modifier) -> Unit = { slot, modifier ->
         ReaderBlankPaper(modifier, left = unit.slots.indexOf(slot) == 0)
     },
@@ -141,6 +142,7 @@ internal fun DualPageDisplayUnitFrame(
             DualPageSlotContainer(
                 slot = unit.slots.single(),
                 physicalSlot = DualPagePhysicalSlot.FULL,
+                visible = visible,
                 showLoadingIndicator = true,
                 onRetry = onRetry,
                 modifier = Modifier.fillMaxSize(),
@@ -154,6 +156,7 @@ internal fun DualPageDisplayUnitFrame(
             DualPageSlotContainer(
                 slot = unit.slots[0],
                 physicalSlot = DualPagePhysicalSlot.LEFT,
+                visible = visible,
                 showLoadingIndicator = placement == DualPageLoadingIndicatorPlacement.LeftHalfCenter,
                 onRetry = onRetry,
                 modifier = Modifier
@@ -167,6 +170,7 @@ internal fun DualPageDisplayUnitFrame(
             DualPageSlotContainer(
                 slot = unit.slots[1],
                 physicalSlot = DualPagePhysicalSlot.RIGHT,
+                visible = visible,
                 showLoadingIndicator = placement == DualPageLoadingIndicatorPlacement.RightHalfCenter,
                 onRetry = onRetry,
                 modifier = Modifier
@@ -188,6 +192,7 @@ internal fun DualPageDisplayUnitFrame(
 private fun DualPageSlotContainer(
     slot: DisplaySlot,
     physicalSlot: DualPagePhysicalSlot,
+    visible: Boolean,
     showLoadingIndicator: Boolean,
     onRetry: (ReaderPageId) -> Unit,
     modifier: Modifier,
@@ -209,7 +214,7 @@ private fun DualPageSlotContainer(
             ReaderPageLoadState.Queued,
             ReaderPageLoadState.ResolvingImage,
             is ReaderPageLoadState.Downloading,
-            -> if (showLoadingIndicator) CircularProgressIndicator(color = Color.White)
+            -> ReaderPageLoadingContent(page, onRetry, showIndicator = showLoadingIndicator, visible = visible)
 
             ReaderPageLoadState.Ready -> readyContent(slot, Modifier.fillMaxSize())
             is ReaderPageLoadState.Error -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -491,6 +496,7 @@ internal fun DualPagePagerViewer(
                 unit = unit,
                 onRetry = onRetryPage,
                 mountIdentity = nativePresentation,
+                visible = selected,
                 foregroundSlots = feedbackSlots.filterValues { it }.keys,
                 blankContent = { _, modifier ->
                     val left = blankSlotIndex == 0
@@ -686,7 +692,13 @@ internal fun Modifier.readerPrimaryTapInput(
     }
     val latestTap by rememberUpdatedState(onTap)
     return pointerInput(
-        zoomScale, effectiveNavigationMode, isRtl, allowZoomedNavigation, isVertical, inversion, waitForDoubleTap,
+        zoomScale,
+        effectiveNavigationMode,
+        isRtl,
+        allowZoomedNavigation,
+        isVertical,
+        inversion,
+        waitForDoubleTap,
     ) {
         coroutineScope {
             var pendingTap: Job? = null

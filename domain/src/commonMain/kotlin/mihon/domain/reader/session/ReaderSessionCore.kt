@@ -146,7 +146,7 @@ class ReaderSessionCore(
                 generation = snapshot.generation,
             ),
         ).snapshot
-        val schedulePlan = requestScheduler.retry(
+        val schedulePlan = requestScheduler.retryInBusyWindow(pageId) ?: requestScheduler.retry(
             pageId,
             pageIndicesInOrder = chapter.pages.map { page -> page.id.sourcePageIndex },
         )

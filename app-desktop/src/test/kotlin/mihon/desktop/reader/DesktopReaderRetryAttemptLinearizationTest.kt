@@ -49,6 +49,46 @@ class DesktopReaderRetryAttemptLinearizationTest {
     lateinit var tempDir: File
 
     @Test
+    fun `retrying a slow visible page leaves the other in-flight page running`() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val fetches = mutableListOf<Pair<Int, Long>>()
+        val pages = List(2) { ReaderPageDescriptor(it, imageUrl = "https://example.test/$it") }
+        val session = session(
+            pages = pages,
+            parentScope = this,
+            concurrency = 3,
+            pageFetchPortFactory = DesktopReaderPageFetchPortFactory { _, descriptor ->
+                object : ReaderPageFetchPort by inertPort(descriptor) {
+                    override suspend fun fetchEncodedPage(request: ReaderPageFetchRequest): EncodedPageRef {
+                        fetches += request.pageId.sourcePageIndex to request.attemptGeneration
+                        if (request.attemptGeneration == 0L) release.await()
+                        return FRESH_REF
+                    }
+                }
+            },
+        )
+        try {
+            session.start()
+            runCurrent()
+            val visible = session.state.value.snapshot.activeChapter.pages.map { it.id }
+            session.scheduleViewportWithoutProgress(visible.toSet(), visible.last())
+            runCurrent()
+            assertEquals(listOf(0 to 0L, 1 to 0L), fetches)
+            session.retryPage(visible.last())
+            runCurrent()
+            assertEquals(listOf(0 to 0L, 1 to 0L, 1 to 1L), fetches)
+            assertEquals(ReaderPageLoadState.Ready, session.state.value.snapshot.activeChapter.pages.last().loadState)
+            release.complete(Unit)
+            advanceUntilIdle()
+            val completed = session.state.value.snapshot.activeChapter.pages
+            assertTrue(completed.all { it.loadState == ReaderPageLoadState.Ready })
+        } finally {
+            release.complete(Unit)
+            session.close()
+        }
+    }
+
+    @Test
     fun `Retry immediately queues and clears only the failed target before forced P0 materialize`() = runTest {
         val allowFetch = CompletableDeferred<Unit>()
         val fetchStarted = CompletableDeferred<Unit>()
@@ -218,13 +258,14 @@ class DesktopReaderRetryAttemptLinearizationTest {
         parentScope: CoroutineScope,
         pageFetchPortFactory: DesktopReaderPageFetchPortFactory,
         materializeExecutor: ReaderMaterializeExecutor = CanonicalReaderMaterializeExecutor,
+        concurrency: Int = 1,
     ) = DesktopReaderSession(
         initialContext = context(),
         core = ReaderSessionCore(
             initialChapterId = CHAPTER_ID,
             sessionId = "retry-attempt-linearization",
             requestScheduler = ReaderRequestScheduler(
-                ReaderSchedulerPolicy(nearbyForward = 1, nearbyBackward = 0, maxConcurrentRequests = 1),
+                ReaderSchedulerPolicy(nearbyForward = 1, nearbyBackward = 0, maxConcurrentRequests = concurrency),
             ),
         ),
         encodedPageStore = DesktopReaderEncodedPageStore(tempDir.resolve("encoded-${tempDir.list().orEmpty().size}")),

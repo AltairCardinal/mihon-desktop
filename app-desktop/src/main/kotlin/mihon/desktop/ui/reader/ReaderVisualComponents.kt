@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import mihon.desktop.reader.DesktopReaderChapterContext
 import mihon.desktop.reader.DesktopReaderPresentationImageOwner
 import mihon.desktop.reader.ReaderColorFilter
@@ -65,6 +67,7 @@ import mihon.domain.reader.ReaderDirection
 import mihon.domain.reader.ReaderTransitionDirection
 import mihon.domain.reader.session.ReaderChapterSession
 import mihon.domain.reader.session.ReaderPageId
+import mihon.domain.reader.session.ReaderPageSession
 import tachiyomi.i18n.MR
 import java.util.Locale
 
@@ -398,6 +401,42 @@ internal fun WebtoonPresentationViewer(
         onTapCenter = onTapCenter,
         generation = chapter.generation,
     )
+}
+
+@Composable
+internal fun ReaderPageLoadingContent(
+    page: ReaderPageSession,
+    onRetry: (ReaderPageId) -> Unit,
+    showIndicator: Boolean = true,
+    visible: Boolean = true,
+) {
+    if (!visible) {
+        if (showIndicator) CircularProgressIndicator(color = Color.White)
+        return
+    }
+    var slow by remember(page.id, page.attemptGeneration) { mutableStateOf(false) }
+    LaunchedEffect(page.id, page.attemptGeneration) {
+        delay(8_000)
+        slow = true
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (showIndicator) CircularProgressIndicator(color = Color.White)
+        if (slow) {
+            val number = MR.strings.desktop_ui_page_number.localized(Locale.getDefault(), page.id.sourcePageIndex + 1)
+            Text(
+                "$number · ${MR.strings.loading.localized()}",
+                color = Color.White,
+                modifier = Modifier.padding(top = 12.dp),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(
+                onClick = { onRetry(page.id) },
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                Text(MR.strings.action_retry.localized())
+            }
+        }
+    }
 }
 
 @Composable

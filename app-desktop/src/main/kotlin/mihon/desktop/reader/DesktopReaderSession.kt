@@ -44,6 +44,7 @@ import mihon.domain.reader.scheduler.ReaderPageMaterializeRunnerPort
 import mihon.domain.reader.scheduler.ReaderPageMaterializeRunnerSnapshot
 import mihon.domain.reader.scheduler.ReaderPageMaterializeWork
 import mihon.domain.reader.scheduler.ReaderRequestCancellation
+import mihon.domain.reader.scheduler.ReaderRequestPriority
 import mihon.domain.reader.scheduler.ReaderSchedulePlan
 import mihon.domain.reader.scheduler.ReaderScheduledRequest
 import mihon.domain.reader.session.ReaderChapterId
@@ -740,6 +741,19 @@ class DesktopReaderSession(
 
     private fun pumpPageRequests() = pageRunner.pump()
 
+    private suspend fun awaitVisibleRequests(request: ReaderScheduledRequest) {
+        requestRevision.first {
+            synchronized(lock) {
+                if (closed || !core.acceptsPageRequest(request.jobKey)) {
+                    throw CancellationException("Reader prefetch superseded")
+                }
+                val schedule = core.schedulerSnapshot()
+                schedule.activeRequests.none { it.priority == ReaderRequestPriority.P0_INTERACTIVE } &&
+                    schedule.pendingRequests.none { it.priority == ReaderRequestPriority.P0_INTERACTIVE }
+            }
+        }
+    }
+
     private inner class DesktopPageMaterializeRunnerPort :
         ReaderPageMaterializeRunnerPort<DesktopReaderScheduledPage> {
 
@@ -787,6 +801,11 @@ class DesktopReaderSession(
                             scheduledPage.context,
                             scheduledPage.descriptor,
                         ).also { port ->
+                            if (port is DesktopReaderPageFetchPort &&
+                                request.priority != ReaderRequestPriority.P0_INTERACTIVE
+                            ) {
+                                port.awaitSourceAccess = { awaitVisibleRequests(request) }
+                            }
                             if (ReaderStartupTrace.enabled) {
                                 (port as? DesktopReaderStartupContextReceiver)?.bindStartupContext(
                                     DesktopReaderStartupContext(startupObservationToken, request.jobKey.requestId),

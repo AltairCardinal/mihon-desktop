@@ -340,6 +340,7 @@ internal fun WebtoonDisplayUnitList(
             ) {
                 WebtoonDisplayUnitContainer(
                     unit = unit,
+                    visible = unit.id in regionViewports,
                     sidePadding = sidePadding,
                     onMeasured = { itemSize ->
                         if (measuredItemSizes[unit.id] != itemSize) measuredItemSizes[unit.id] = itemSize
@@ -393,6 +394,7 @@ private fun WebtoonSettledViewportReporter(
 @Composable
 internal fun WebtoonDisplayUnitContainer(
     unit: DisplayUnit,
+    visible: Boolean = true,
     sidePadding: WebtoonSidePadding,
     onMeasured: (Int) -> Unit = {},
     onRetry: (ReaderPageId) -> Unit,
@@ -456,7 +458,7 @@ internal fun WebtoonDisplayUnitContainer(
             modifier = itemModifier.aspectRatio(2f / 3f),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator(color = Color.White)
+            ReaderPageLoadingContent(page, onRetry, visible = visible)
         }
         ReaderPageLoadState.Ready -> readyContent(slot, itemModifier)
         is ReaderPageLoadState.Error -> Box(

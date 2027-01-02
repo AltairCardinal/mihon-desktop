@@ -886,6 +886,28 @@ class SharedDualPageNativeStablePresentationTest {
     }
 
     @Test
+    fun `slow partner retry click preserves the current pixels and does not turn the page`() = runTest {
+        Fixture(this).use { fixture ->
+            fixture.pump()
+            val rectangle = fixture.redRectangle()
+            val frame = fixture.sharedFrame()
+            fixture.setPartnerState(ReaderPageLoadState.Downloading())
+            repeat(4) {
+                fixture.frame()
+                runCurrent()
+            }
+            advanceTimeBy(8_100)
+            runCurrent()
+            fixture.frame()
+            fixture.retryPartnerButton()
+            fixture.frame()
+            assertEquals(listOf(2), fixture.retries)
+            assertEquals(rectangle, fixture.redRectangle())
+            assertEquals(frame, fixture.sharedFrame())
+        }
+    }
+
+    @Test
     fun `partner error and actual retry button retain the current pixels transform mount and frame`() = runTest {
         Fixture(this).use { fixture ->
             fixture.pump()
@@ -897,7 +919,7 @@ class SharedDualPageNativeStablePresentationTest {
             val rectangle = fixture.redRectangle()
             val mount = fixture.mount()
             val frame = fixture.sharedFrame()
-            fixture.errorPartner()
+            fixture.setPartnerState(ReaderPageLoadState.Error(AppError.Network()))
             repeat(8) {
                 fixture.frame()
                 runCurrent()
@@ -1771,7 +1793,7 @@ class SharedDualPageNativeStablePresentationTest {
                 ),
             )
         }
-        fun errorPartner() {
+        fun setPartnerState(loadState: ReaderPageLoadState) {
             val state = model.state.value
             val chapter = state.session.activeChapter
             model.acceptSessionState(
@@ -1783,7 +1805,7 @@ class SharedDualPageNativeStablePresentationTest {
                                 if (it.id.sourcePageIndex ==
                                     2
                                 ) {
-                                    it.copy(loadState = ReaderPageLoadState.Error(AppError.Network()))
+                                    it.copy(loadState = loadState)
                                 } else {
                                     it
                                 }

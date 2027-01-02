@@ -187,6 +187,33 @@ class ReaderRequestScheduler(
         retryPageId = null,
     )
 
+    /** Restart one page without revoking another visible page's in-flight publication authority. */
+    internal fun retryInBusyWindow(pageId: ReaderPageId): ReaderSchedulePlan? {
+        if (pageId !in previousKeep ||
+            active.values.none { it.request.priority == ReaderRequestPriority.P0_INTERACTIVE }
+        ) {
+            return null
+        }
+        val old = currentRequestByPage.remove(pageId)
+        val cancelled = old?.takeIf { active.remove(it) != null }
+        val discarded = old?.takeIf { pending.remove(it) != null }
+        // A failed page may have already yielded its slot to speculative work. Preempt that
+        // work through the normal requeue path, but never displace another visible page.
+        val retry = if (active.values.any { it.request.priority != ReaderRequestPriority.P0_INTERACTIVE }) {
+            enqueue(pageId, ReaderRequestKind.EXPLICIT_RETRY, forceRefresh = true)
+        } else {
+            ReaderEnqueueResult(addPending(pageId, ReaderRequestKind.EXPLICIT_RETRY, forceRefresh = true))
+        }
+        return ReaderSchedulePlan(
+            generation = generation,
+            requests = listOf(requireNotNull(retry.request)),
+            keepPageIds = previousKeep,
+            cancelRequests = retry.cancelRequests + setOfNotNull(cancelled),
+            discardRequests = setOfNotNull(discarded),
+            evictPageIds = emptySet(),
+        )
+    }
+
     fun retry(pageId: ReaderPageId, pageCount: Int = lastPageCount): ReaderSchedulePlan {
         val pageIndex = pageId.sourcePageIndex
         val effectivePageCount = maxOf(pageCount, pageIndex + 1)

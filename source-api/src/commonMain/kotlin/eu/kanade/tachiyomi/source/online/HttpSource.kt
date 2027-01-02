@@ -26,6 +26,14 @@ import uy.kohesive.injekt.injectLazy
 import java.net.URI
 import java.net.URISyntaxException
 import java.security.MessageDigest
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
+
+/** Opt-in access to the image call while its owner is still streaming the response body. */
+class ImageCallObserver(val onCall: (Call) -> Unit) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ImageCallObserver>
+}
 
 /**
  * A simple implementation for sources from a website.
@@ -409,8 +417,9 @@ abstract class HttpSource : CatalogueSource {
     private suspend fun getImageResponse(page: Page, existingSize: Long): Response {
         val sourceClient = guardSourceOperation(SourceOperationPhase.IMAGE_REQUEST) { client }
         val request = guardSourceOperation(SourceOperationPhase.IMAGE_REQUEST) { imageRequest(page) }
-        return sourceClient.newCachelessCallWithProgress(request, page, existingSize)
-            .awaitSuccess()
+        val call = sourceClient.newCachelessCallWithProgress(request, page, existingSize)
+        coroutineContext[ImageCallObserver]?.onCall?.invoke(call)
+        return call.awaitSuccess()
     }
 
     private inline fun sourceCall(phase: SourceOperationPhase, request: () -> Request): Call {

@@ -184,7 +184,12 @@ class DesktopReaderChapterContentPort(
 
     private fun downloadDescriptors(match: DownloadArtifactMatch): List<ReaderPageDescriptor> {
         val artifact = File(match.opaqueLocation)
-        contentAdapter.retainDownloadArtifact(context.chapterId, leaseGeneration, artifact, downloadProvider.artifactUsage)
+        contentAdapter.retainDownloadArtifact(
+            context.chapterId,
+            leaseGeneration,
+            artifact,
+            downloadProvider.artifactUsage,
+        )
         return when (match.candidate.kind) {
             DownloadArtifactKind.DIRECTORY -> contentAdapter.directoryDescriptors(
                 artifact,
@@ -273,10 +278,14 @@ internal class DesktopReaderPageFetchPort(
     private val partialCandidatesByRef = mutableMapOf<EncodedPageRef, PartialReaderPageCandidate>()
     private val sourceImageUrlsByRef = mutableMapOf<EncodedPageRef, String>()
 
+    // Bound only for speculative work. Cache, archive and partial reads never wait on the network.
+    internal var awaitSourceAccess: suspend () -> Unit = {}
+
     override suspend fun resolveImageUrl(request: ReaderPageFetchRequest): String {
         descriptor.encodedPageRef?.let { return it.value }
         if (contentAdapter.owns(descriptor)) return archiveImageIdentity(request)
         preferredPartialCandidate()?.let { return partialImageIdentity(it) }
+        awaitSourceAccess()
         return sourceFetcher().resolveImageUrl(sourcePage(request))
     }
 
@@ -299,7 +308,7 @@ internal class DesktopReaderPageFetchPort(
         request.imageUrl
             ?.takeIf { imageUrl -> !isPartialImageIdentity(imageUrl) }
             ?.let { imageUrl ->
-                val sourceRef = cacheRef(request, imageUrl)
+                val sourceRef = encodedPageStore.sourceCacheRef(context, request.pageId, imageUrl)
                 if (encodedPageStore.contains(sourceRef)) {
                     sourceImageUrlsByRef[sourceRef] = imageUrl
                     return sourceRef
@@ -418,9 +427,11 @@ internal class DesktopReaderPageFetchPort(
     }
 
     private suspend fun fetchSourcePage(request: ReaderPageFetchRequest): EncodedPageRef {
+        // Never wait for the viewport while holding the encoded file's single-writer gate.
+        awaitSourceAccess()
         val imageUrl = sourceImageUrl(request)
         val resolvedRequest = request.copy(imageUrl = imageUrl)
-        val ref = cacheRef(resolvedRequest, imageUrl)
+        val ref = encodedPageStore.sourceCacheRef(context, request.pageId, imageUrl)
         val writer: suspend () -> Long = {
             val page = sourcePage(resolvedRequest).apply { this.imageUrl = imageUrl }
             when (

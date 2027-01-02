@@ -22,6 +22,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -50,6 +51,7 @@ import mihon.domain.reader.ReaderDirection
 import mihon.domain.reader.ReaderPageDecodeKey
 import mihon.domain.reader.content.ReaderPageContentOpenRequest
 import mihon.domain.reader.materialize.CanonicalReaderMaterializeExecutor
+import mihon.domain.reader.materialize.ReaderChapterContentPort
 import mihon.domain.reader.materialize.ReaderChapterContentRequest
 import mihon.domain.reader.materialize.ReaderChapterMaterializeResult
 import mihon.domain.reader.materialize.ReaderPageFetchRequest
@@ -64,6 +66,7 @@ import mihon.domain.reader.scheduler.ReaderRequestScheduler
 import mihon.domain.reader.scheduler.ReaderSchedulerPolicy
 import mihon.domain.reader.session.ReaderChapterId
 import mihon.domain.reader.session.ReaderChapterLoadState
+import mihon.domain.reader.session.ReaderPageDescriptor
 import mihon.domain.reader.session.ReaderPageId
 import mihon.domain.reader.session.ReaderPageLoadState
 import mihon.domain.reader.session.ReaderSessionCore
@@ -90,6 +93,8 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 import java.util.zip.ZipEntry
@@ -690,6 +695,211 @@ class DesktopReaderMaterializePortsIntegrationTest {
     }
 
     @Test
+    fun `rotating photo CDN reuses the same file but refresh still uses the current source URL`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val firstBytes = pngBytes(Color.BLUE)
+            val refreshed = pngBytes(Color.RED)
+            listOf(firstBytes, refreshed, refreshed).forEach {
+                server.enqueue(MockResponse.Builder().body(Buffer().write(it)).build())
+            }
+            val urls = CopyOnWriteArrayList<String>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                urls.add(chain.request().url.toString())
+                chain.proceed(chain.request().newBuilder().url(server.url("/image")).build())
+            }.build()
+            val source = PageSource(emptyList(), client, id = 6286738698187452081L)
+            val manager = FakeDesktopSourceManager(listOf(source))
+            val context = context(sourceId = source.id).copy(chapterUrl = "/photo/1234567/")
+            val directory = tempDir.resolve("rotating")
+            val pageId = ReaderPageId(ReaderChapterId(context.chapterId), 26)
+            val first = "https://cdn-msp3.jmdanjonproxy.vip/media/photos/1234567/00027.webp?t=1799012345"
+            val next = first.replace("cdn-msp3.jmdanjonproxy.vip", "cdn-msp.jmapiproxy3.cc")
+            suspend fun read(url: String, refresh: Boolean = false): ByteArray? {
+                val store = DesktopReaderEncodedPageStore(directory)
+                store.beginSessionFast(emptySet())
+                try {
+                    val descriptor = ReaderPageDescriptor(26, imageUrl = url)
+                    val port = DesktopReaderPageFetchPort(context, descriptor, manager, NetworkHelper(client), store)
+                    val ready = CanonicalReaderMaterializeExecutor.materializePage(
+                        ReaderPageFetchRequest(pageId, 1L, descriptor.url, url),
+                        port,
+                        forceRefresh = refresh,
+                        publish = { true },
+                    ) as ReaderPageMaterializeResult.Ready
+                    assertEquals(url, ready.imageUrl)
+                    return store.read(ready.encodedPageRef)
+                } finally {
+                    store.endSession()
+                }
+            }
+            assertArrayEquals(firstBytes, read(first))
+            assertArrayEquals(firstBytes, read(next))
+            assertArrayEquals(refreshed, read(next, refresh = true))
+            assertArrayEquals(refreshed, read(first))
+            assertEquals(listOf(first, next), urls)
+            assertEquals(2, server.requestCount)
+            assertEquals(1, directory.listFiles().orEmpty().size)
+        }
+    }
+
+    @Test
+    fun `old photo cache survives mirror changes only for the same unsigned page and version`() = runTest {
+        val original = "https://cdn-msp2.jmdanjonproxy.vip/media/photos/1234567/00013.webp?t=1799012345"
+        val next = original.replace("cdn-msp2.jmdanjonproxy.vip", "cdn-msp.jmdanjonproxy.xyz")
+        val pageId = ReaderPageId(ReaderChapterId(1L), 12)
+        val store = DesktopReaderEncodedPageStore(tempDir.resolve("old-cache"))
+        store.beginSession(emptySet())
+        val legacy = store.cacheRef(pageId, original)
+        store.store(legacy) {
+            store.destinationFile(legacy).apply { writeBytes(pngBytes(Color.GREEN)) }.length()
+        }
+        val context = context(sourceId = 6286738698187452081L).copy(chapterUrl = "/photo/1234567/")
+        suspend fun lookup(url: String, chapter: DesktopReaderChapterContext = context) =
+            DesktopReaderPageFetchPort(
+                chapter,
+                ReaderPageDescriptor(12, imageUrl = url),
+                FakeDesktopSourceManager(emptyList()),
+                NetworkHelper(OkHttpClient()),
+                store,
+            ).findEncodedPage(ReaderPageFetchRequest(pageId, 1L, "", url))
+        assertEquals(legacy, lookup(next))
+        assertNull(lookup(next, context.copy(sourceId = 42L)))
+        assertNull(lookup(next, context.copy(chapterUrl = "/photo/7654321/")))
+        assertNull(lookup(next.replace("xyz", "xyz.example")))
+        assertNull(lookup(next.replace("https:", "http:")))
+        assertNull(lookup(next.replace("00013", "00014")))
+        assertNull(lookup(next.replace("1799012345", "1799012346")))
+        assertNull(lookup("$next&quality=low"))
+        assertNull(lookup("$next&signature=expired"))
+        store.endSession()
+    }
+
+    @Test
+    fun `retry starts before a stalled response body releases the same cache writer`() = runBlocking {
+        MockWebServer().use { server ->
+            val reading = CompletableDeferred<Unit>()
+            val bytes = pngBytes(Color.BLUE)
+            server.enqueue(
+                MockResponse.Builder().body(Buffer().write(bytes)).throttleBody(60, 5, TimeUnit.SECONDS).build(),
+            )
+            server.enqueue(MockResponse.Builder().body(Buffer().write(bytes)).build())
+            server.start()
+            val client = OkHttpClient.Builder().eventListener(object : okhttp3.EventListener() {
+                override fun responseBodyStart(call: okhttp3.Call) {
+                    reading.complete(Unit)
+                }
+            }).build()
+            val source = ImageRequestHttpSource(server.url("/").toString(), client)
+            val manager = FakeDesktopSourceManager(listOf(source))
+            val page = ReaderPageDescriptor(0, imageUrl = server.url("/slow").toString())
+            val store = DesktopReaderEncodedPageStore(tempDir.resolve("retry-body"))
+            val session = DesktopReaderSession(
+                context(sourceId = source.id),
+                ReaderSessionCore(ReaderChapterId(1L), "retry-body"),
+                store,
+                DesktopReaderChapterContentPortFactory { _, _ -> ReaderChapterContentPort { listOf(page) } },
+                DesktopReaderPageFetchPortFactory { context, descriptor ->
+                    DesktopReaderPageFetchPort(context, descriptor, manager, NetworkHelper(client), store)
+                },
+                DesktopReaderProgressPort { _, _ -> },
+                parentScope = this,
+            )
+            try {
+                session.start()
+                withTimeout(8_000) {
+                    val id = session.state.first { it.snapshot.activeChapter.pages.isNotEmpty() }
+                        .snapshot.activeChapter.pages.single().id
+                    session.scheduleViewportWithoutProgress(setOf(id), id)
+                    reading.await()
+                    session.retryPage(id)
+                    val ready = withTimeout(2_000) {
+                        session.state.first {
+                            it.snapshot.activeChapter.pages.single().loadState == ReaderPageLoadState.Ready
+                        }
+                    }.snapshot.activeChapter.pages.single()
+                    assertEquals(1L, ready.attemptGeneration)
+                    assertEquals(2, server.requestCount)
+                    assertArrayEquals(bytes, store.read(requireNotNull(ready.encodedPageRef)))
+                }
+            } finally {
+                session.close()
+            }
+        }
+    }
+
+    @Test
+    fun `nearby network waits for both visible pages while nearby cache can complete`() = runBlocking {
+        val release = CountDownLatch(1)
+        val paths = CopyOnWriteArrayList<String>()
+        val bytes = pngBytes(Color.BLUE)
+        MockWebServer().use { server ->
+            server.dispatcher = object : mockwebserver3.Dispatcher() {
+                override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                    val path = request.url.encodedPath
+                    paths.add(path)
+                    if (path == "/1") check(release.await(10, TimeUnit.SECONDS))
+                    return MockResponse.Builder().body(Buffer().write(bytes)).build()
+                }
+            }
+            server.start()
+            val client = OkHttpClient()
+            val source = ImageRequestHttpSource(server.url("/").toString(), client)
+            val manager = FakeDesktopSourceManager(listOf(source))
+            val pages = List(4) { ReaderPageDescriptor(it, imageUrl = server.url("/$it").toString()) }
+            val store = DesktopReaderEncodedPageStore(tempDir.resolve("nearby"))
+            val chapterId = ReaderChapterId(1L)
+            val cached = store.cacheRef(ReaderPageId(chapterId, 2), requireNotNull(pages[2].imageUrl))
+            store.beginSession(emptySet())
+            store.store(cached) { store.destinationFile(cached).apply { writeBytes(bytes) }.length() }
+            store.endSession()
+            val session = DesktopReaderSession(
+                context(sourceId = source.id),
+                ReaderSessionCore(
+                    chapterId,
+                    "nearby",
+                    ReaderRequestScheduler(ReaderSchedulerPolicy(nearbyForward = 2, maxConcurrentRequests = 3)),
+                ),
+                store,
+                DesktopReaderChapterContentPortFactory { _, _ -> ReaderChapterContentPort { pages } },
+                DesktopReaderPageFetchPortFactory { context, descriptor ->
+                    DesktopReaderPageFetchPort(context, descriptor, manager, NetworkHelper(client), store)
+                },
+                DesktopReaderProgressPort { _, _ -> },
+                parentScope = this,
+            )
+            try {
+                session.start()
+                withTimeout(8_000) {
+                    val visible = session.state.first { it.snapshot.activeChapter.pages.size == 4 }
+                        .snapshot.activeChapter.pages.take(2).map { it.id }
+                    session.scheduleViewportWithoutProgress(visible.toSet(), visible.last())
+                    session.state.first { state ->
+                        val current = state.snapshot.activeChapter.pages
+                        current[0].loadState == ReaderPageLoadState.Ready && current[2].encodedPageRef == cached
+                    }
+                    while ("/1" !in paths) kotlinx.coroutines.delay(5)
+                    assertNull(
+                        kotlinx.coroutines.withTimeoutOrNull(500) {
+                            while ("/3" !in paths) kotlinx.coroutines.delay(5)
+                            paths.toList()
+                        },
+                        "prefetch reached HTTP before the slow visible page finished",
+                    )
+                    release.countDown()
+                    session.state.first { state ->
+                        state.snapshot.activeChapter.pages.all { it.loadState == ReaderPageLoadState.Ready }
+                    }
+                    assertEquals(listOf("/0", "/1", "/3"), paths.sorted())
+                }
+            } finally {
+                release.countDown()
+                session.close()
+            }
+        }
+    }
+
+    @Test
     fun `online page uses source client and headers then decode reads the same encoded ref`() = runTest {
         MockWebServer().use { server ->
             server.start()
@@ -1233,8 +1443,8 @@ class DesktopReaderMaterializePortsIntegrationTest {
         private val pages: List<Page>,
         val httpClient: OkHttpClient,
         private val failure: Throwable? = null,
+        override val id: Long = 42L,
     ) : CatalogueSource {
-        override val id = 42L
         override val name = "reader-pages"
         override val lang = "en"
         override val supportsLatest = false

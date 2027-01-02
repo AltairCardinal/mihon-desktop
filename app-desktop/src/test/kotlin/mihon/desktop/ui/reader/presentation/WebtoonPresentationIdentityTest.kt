@@ -116,9 +116,16 @@ class WebtoonPresentationIdentityTest {
             val loading = unitNode(scene)
             val identity = loading.config[WebtoonDisplayUnitCompositionIdentityKey]
 
+            kotlinx.coroutines.delay(8_100)
+            scene.render()
+            val slowRetry = nodes(scene).single { it.config.contains(SemanticsActions.OnClick) }
+            assertTrue(requireNotNull(slowRetry.config[SemanticsActions.OnClick].action).invoke())
+            assertEquals(1, retries)
+
             unit = unit(ReaderPageLoadState.Ready, "https://example.test/page.jpg")
             scene.render()
             assertSame(identity, unitNode(scene).config[WebtoonDisplayUnitCompositionIdentityKey])
+            assertTrue(nodes(scene).none { it.config.contains(SemanticsActions.OnClick) })
 
             unit = unit(ReaderPageLoadState.Error(AppError.Network()))
             scene.render()
@@ -129,7 +136,7 @@ class WebtoonPresentationIdentityTest {
                 .config[SemanticsActions.OnClick]
                 .action
             assertTrue(requireNotNull(retry).invoke())
-            assertEquals(1, retries)
+            assertEquals(2, retries)
         } finally {
             scene.close()
         }

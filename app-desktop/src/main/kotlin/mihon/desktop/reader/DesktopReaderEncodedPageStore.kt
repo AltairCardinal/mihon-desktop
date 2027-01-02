@@ -185,12 +185,27 @@ class DesktopReaderEncodedPageStore internal constructor(
         }
     }
 
-    fun cacheRef(pageId: ReaderPageId, discriminator: String): EncodedPageRef {
+    fun cacheRef(pageId: ReaderPageId, discriminator: String): EncodedPageRef =
+        cacheRef(pageId, discriminator, null)
+
+    internal fun cacheRef(
+        pageId: ReaderPageId,
+        discriminator: String,
+        legacyDiscriminators: Sequence<String>?,
+    ): EncodedPageRef {
         sharedState.cacheDirectory.mkdirs()
-        val digest = discriminator.hashCode().toUInt().toString(16)
-        val file = sharedState.cacheDirectory.resolve(
-            "chapter-${pageId.chapterId.value}-page-${pageId.sourcePageIndex}-$digest.encoded",
-        )
+        fun fileFor(key: String): File {
+            val digest = key.hashCode().toUInt().toString(16)
+            return sharedState.cacheDirectory.resolve(
+                "chapter-${pageId.chapterId.value}-page-${pageId.sourcePageIndex}-$digest.encoded",
+            )
+        }
+        val primary = fileFor(discriminator)
+        val file = if (legacyDiscriminators == null || primary.hasEncodedBytes()) {
+            primary
+        } else {
+            legacyDiscriminators.map(::fileFor).firstOrNull { it.hasEncodedBytes() } ?: primary
+        }
         return EncodedPageRef(file.toURI().toString())
     }
 

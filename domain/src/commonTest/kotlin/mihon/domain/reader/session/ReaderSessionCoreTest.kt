@@ -214,6 +214,53 @@ class ReaderSessionCoreTest {
     }
 
     @Test
+    fun `retry of a failed visible page can start when two speculative slots are waiting on its partner`() {
+        val chapter = ReaderChapterId(38)
+        val core = loadedCore(chapter, pageCount = 4, concurrency = 3)
+        val left = ReaderPageId(chapter, 0)
+        val right = ReaderPageId(chapter, 1)
+        core.settleViewport(setOf(left, right), right, wasRead = false)
+        val failed = requireNotNull(core.pollNextPageRequest())
+        val partner = requireNotNull(core.pollNextPageRequest())
+        val nearby = requireNotNull(core.pollNextPageRequest())
+        core.acceptPageMaterialization(failed, ReaderPageMaterializeEvent.Failed(AppError.Network()))
+        core.completePageRequest(failed.jobKey)
+        val farther = requireNotNull(core.pollNextPageRequest())
+        val plan = requireNotNull(core.retryPage(left).schedulePlan)
+        val retry = requireNotNull(core.pollNextPageRequest()) { "Retry is blocked behind its own prefetch" }
+        assertEquals(left, retry.pageId)
+        assertTrue(retry.forceRefresh)
+        assertEquals(setOf(farther.jobKey), plan.cancelRequests)
+        assertTrue(core.acceptsPageRequest(partner.jobKey))
+        assertTrue(core.acceptsPageRequest(nearby.jobKey))
+        core.completePageRequest(retry.jobKey)
+        assertEquals(farther.pageId, core.pollNextPageRequest()?.pageId)
+    }
+
+    @Test
+    fun `slow retry replaces only its own execution and rejects late data without retiring the other page`() {
+        val chapter = ReaderChapterId(37)
+        val core = loadedCore(chapter, pageCount = 3, concurrency = 3)
+        val left = ReaderPageId(chapter, 0)
+        val right = ReaderPageId(chapter, 1)
+        core.settleViewport(setOf(left, right), right, wasRead = false)
+        val old = requireNotNull(core.pollNextPageRequest())
+        val other = requireNotNull(core.pollNextPageRequest())
+        val nearby = requireNotNull(core.pollNextPageRequest())
+        val plan = requireNotNull(core.retryPage(left).schedulePlan)
+        assertEquals(setOf(old.jobKey), plan.cancelRequests)
+        assertTrue(core.acceptsPageRequest(other.jobKey))
+        assertTrue(core.acceptsPageRequest(nearby.jobKey))
+        assertFalse(core.acceptPageMaterialization(old, ReaderPageMaterializeEvent.Downloading("late")))
+        val replacement = requireNotNull(core.pollNextPageRequest())
+        assertEquals(left, replacement.pageId)
+        assertTrue(replacement.forceRefresh)
+        assertEquals(ReaderRequestKind.EXPLICIT_RETRY, replacement.kind)
+        assertTrue(core.acceptPageMaterialization(other, ReaderPageMaterializeEvent.Downloading("current")))
+        assertNull(core.settleViewport(setOf(left, right), right, wasRead = false).schedulePlan)
+    }
+
+    @Test
     fun `double retry advances only target attempt clears stale content and keeps force-refresh P0 work`() {
         val chapterId = ReaderChapterId(11)
         val pageId = ReaderPageId(chapterId, 0)
@@ -300,8 +347,8 @@ class ReaderSessionCoreTest {
         assertEquals(null, core.pollNextPageRequest())
     }
 
-    private fun loadedCore(chapterId: ReaderChapterId, pageCount: Int): ReaderSessionCore {
-        val core = core(chapterId)
+    private fun loadedCore(chapterId: ReaderChapterId, pageCount: Int, concurrency: Int = 1): ReaderSessionCore {
+        val core = core(chapterId, concurrency)
         val opening = core.openChapter(chapterId)
         val generation = opening.effects.filterIsInstance<ReaderSessionEffect.LoadPageList>().single().generation
         core.acceptChapterMaterialization(
@@ -314,11 +361,11 @@ class ReaderSessionCoreTest {
         return core
     }
 
-    private fun core(chapterId: ReaderChapterId) = ReaderSessionCore(
+    private fun core(chapterId: ReaderChapterId, concurrency: Int = 1) = ReaderSessionCore(
         initialChapterId = chapterId,
         sessionId = "reader-session-test",
         requestScheduler = ReaderRequestScheduler(
-            ReaderSchedulerPolicy(nearbyForward = 2, nearbyBackward = 0, maxConcurrentRequests = 1),
+            ReaderSchedulerPolicy(nearbyForward = 2, nearbyBackward = 0, maxConcurrentRequests = concurrency),
         ),
     )
 }

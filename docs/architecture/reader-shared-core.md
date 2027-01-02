@@ -233,6 +233,28 @@ Desktop adapter 使用同一条物理边界：图片与章节 page-list material
 metadata 在 page list 尚无稳定 `PageId` 时不伪装成图片请求，而由相邻目标 sequence 管理；它必须先完成才会产生
 P4 图片请求，激活/换目标会取消旧 sequence。后台请求不能饿死可见页。
 
+### Desktop 在线阅读的缓存、预取与单页重试
+
+Desktop 读取在线图片时仍将图源返回的原始地址交给扩展。仅对禁漫天堂的公开图片，
+当来源 ID、已确认的镜像主机、HTTPS、章节路径中的相册号、页序和唯一的十位 `t` 参数均符合
+`DesktopReaderPhotoCache` 的规则时，缓存键才忽略镜像主机。保留完整路径和版本，未知主机、附加参数、
+不同画质或签名地址仍按完整 URL 隔离。先找新键，再按固定顺序查有限的旧键，命中即原位使用，
+不扫描整个目录、不移动租借中的文件、不清理历史重复副本。强制刷新通过当前图源请求原子替换同一文件。
+
+可见页和显式重试仍可并发。附近及后台页可读取缓存、归档和下载中的已提交页面，
+需要图源解析地址或下载时，在进入缓存写锁前等待当前可见请求结束。失败也会解除等待，
+翻页和关闭使旧请求失效。已经发出的请求不会仅因这道检查重启。该规则只限制新请求，
+无法保证图源的首字节或传输时间。
+
+翻页阅读器只给当前画面计时，长条阅读器按可见区域计时。页面连续等待 8 秒后提供页码与重试按钮，
+离开、完成或更换内容尝试时重置。点击才重试。仍有交互请求的窗口内仅撤销目标旧请求，
+名额已满时优先挪出低优先级工作并重新排队，保留另一可见页的请求身份。
+默认 `HttpSource` 通过可选的 `ImageCallObserver` 将本次调用交给 Desktop 取图协程，
+使正文读取期间的取消也能打断网络等待并释放写锁。自带旧版 `HttpSource` 或自行接管网络的扩展
+如果不提供当前调用，正文中断仍依赖扩展自己的取消实现或网络超时。
+Android 继续使用原有调度接口。回归覆盖见 `ReaderSessionCoreTest`、
+`DesktopReaderMaterializePortsIntegrationTest` 及 Desktop 各阅读模式的展示与点击测试。
+
 RD-02 在 Desktop adapter 中实现 `OFF / FIRST_VIEWPORT / FULL_NEXT_CHAPTER` 三档相邻章图片 decorator，默认
 `OFF`。固定原版 canonical metadata 独立读取 shared viewport anchor：进入末五页即可取得下一章 page list，
 不依赖首帧绘制且不获取图片。只有用户显式选择 `FIRST_VIEWPORT` 或 `FULL_NEXT_CHAPTER`，当前 generation 已

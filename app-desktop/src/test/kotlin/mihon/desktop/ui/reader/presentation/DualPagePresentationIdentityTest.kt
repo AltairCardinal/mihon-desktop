@@ -273,6 +273,45 @@ class DualPagePresentationIdentityTest {
         }
 
     @Test
+    fun `slow slots offer retry independently and reset on a new attempt or ready`() = runTest {
+        var unit by mutableStateOf(pairUnit(ReaderPageLoadState.Downloading(), ReaderPageLoadState.ResolvingImage))
+        val retried = mutableListOf<ReaderPageId>()
+        val scene = ImageComposeScene(1_600, 900, coroutineContext = currentCoroutineContext()) {}
+        fun render() = scene.render().close()
+        fun buttons() = nodes(scene).filter { it.config.contains(SemanticsActions.OnClick) }
+        try {
+            scene.setContent {
+                MaterialTheme {
+                    DualPageDisplayUnitFrame(unit, retried::add) { _, modifier -> Box(modifier) }
+                }
+            }
+            render()
+            delay(7_900)
+            render()
+            assertTrue(buttons().isEmpty())
+            delay(200)
+            render()
+            assertEquals(2, buttons().size)
+            unit = pairUnit(ReaderPageLoadState.Downloading(), ReaderPageLoadState.Ready)
+            render()
+            clickSingleRetry(scene)
+            assertEquals(listOf(pageId(1)), retried)
+            val slot = unit.slots.first()
+            val next = slot.copy(page = requireNotNull(slot.page).copy(attemptGeneration = 1))
+            unit = unit.copy(slots = listOf(next, unit.slots.last()))
+            render()
+            assertTrue(buttons().isEmpty())
+            unit = pairUnit(ReaderPageLoadState.Ready, ReaderPageLoadState.Ready)
+            render()
+            delay(8_100)
+            render()
+            assertTrue(buttons().isEmpty())
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
     fun `pair frame identity survives either page loading ready and error changes`() = runTest {
         var unit by mutableStateOf(pairUnit(ReaderPageLoadState.Queued, ReaderPageLoadState.Queued))
         val retriedPageIds = mutableListOf<ReaderPageId>()
@@ -402,9 +441,12 @@ class DualPagePresentationIdentityTest {
             }
             scene.render()
 
-            val unitId = node(scene) { it.config.contains(DualPageDisplayUnitIdKey) }.config[DualPageDisplayUnitIdKey]
+            // The pager also mounts adjacent transitions. Only the on-screen frame owns this page.
+            val unitId = node(scene) {
+                it.config.contains(DualPageDisplayUnitIdKey) && !it.boundsInRoot.isEmpty
+            }.config[DualPageDisplayUnitIdKey]
             assertEquals(ReaderPresentationMode.DUAL_PAGED, unitId.mode)
-            assertEquals(pageId(0), unitId.slots.first().pageId)
+            assertEquals(listOf(pageId(0)), unitId.slots.mapNotNull { it.pageId })
         } finally {
             scene.close()
             imageOwner.close()
