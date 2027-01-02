@@ -1,5 +1,7 @@
 # 第二期白边优先级与平板回放
 
+后续已在华为平板安装正式候选并用原下载核验。见[实际翻页、点击到画面及 P95 追查](tablet/README.md)。下文的原图回放只计到认证帧，旧版直接续读一度可以同屏，必须再检查退回和从 175 顺翻两条路径。
+
 2027-01-02 · [组页规则与限制](../../research/reader-pairing/2027-01-02-seam-matching.md) · [复测命令与维护要求](../../../scripts/reader-seams/README.md) · [窗口及标注理由](../../../domain/src/commonTest/resources/reader/seams/v1/layouts.tsv) · [第一期样本来源与接缝对照](../reader-seams-2027-01-02/README.md)
 
 本次比较本地 `9baf8dd12e` 的原图算法 v2 与本次提交的 v3。所有箭头均从旧版指向新版，表中的 A 为旧版，B 为新版。实测使用相同的 v1 像素和同一套驱动，重新运行两版。两组计时顺序和预热不同，分列展示，未把较好的一组单独当作结论。

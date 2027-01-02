@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Shader
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
@@ -20,6 +21,7 @@ import android.view.animation.LinearInterpolator
 import androidx.viewpager.widget.DirectionalViewPager
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.GestureDetectorWithLongTap
+import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -57,10 +59,27 @@ open class Pager(
         }
     var rippleMode: ReaderPreferences.PageTurnRippleMode = ReaderPreferences.PageTurnRippleMode.SHADOW_LINE
 
-    /**
-     * Tap listener function to execute when a tap is detected.
-     */
-    var tapListener: ((MotionEvent) -> Unit)? = null
+    internal var tapListener: ((NavigationRegion) -> Unit)? = null
+    private var tapConfig: PagerConfig? = null
+    private var turnOnRelease: NavigationRegion? = null
+    private var pendingConfirmation = false
+
+    internal fun bindTapNavigation(config: PagerConfig, listener: (NavigationRegion) -> Unit) {
+        tapConfig = config
+        tapListener = listener
+    }
+
+    private fun tapRegion(config: PagerConfig, event: MotionEvent): NavigationRegion {
+        val screen = IntArray(2)
+        getLocationOnScreen(screen)
+        val window = IntArray(2)
+        getLocationInWindow(window)
+        val pos = PointF(
+            (event.rawX - screen[0] + window[0]) / width,
+            (event.rawY - screen[1] + window[1]) / height,
+        )
+        return config.navigator.getAction(pos)
+    }
 
     /**
      * Long tap listener function to execute when a long tap is detected.
@@ -95,9 +114,19 @@ open class Pager(
      * Gesture listener that implements tap, long tap, and fling gestures.
      */
     private val gestureListener = object : GestureDetectorWithLongTap.Listener() {
-        override fun onSingleTapConfirmed(ev: MotionEvent): Boolean {
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (swipeDispatched) return true
-            tapListener?.invoke(ev)
+            val action = turnOnRelease
+            pendingConfirmation = action == null
+            if (action == null) return false
+            tapListener?.invoke(action)
+            return true
+        }
+
+        override fun onSingleTapConfirmed(ev: MotionEvent): Boolean {
+            pendingConfirmation = false
+            if (swipeDispatched) return true
+            tapConfig?.let { tapListener?.invoke(tapRegion(it, ev)) }
             return true
         }
 
@@ -151,6 +180,29 @@ open class Pager(
      */
     private var isGestureDetectorEnabled = true
 
+    private fun prepareTap(event: MotionEvent) {
+        // Keep the original DOWN coordinates. Only a recognised tap can commit this turn on UP.
+        val config = tapConfig
+        turnOnRelease = if (config != null && !config.doubleTapZoomEnabled) {
+            tapRegion(config, event).takeUnless { it == NavigationRegion.MENU }
+        } else {
+            null
+        }
+        if (turnOnRelease != null && pendingConfirmation) {
+            // Removing a double-tap listener alone leaves the previous menu's TAP message queued.
+            val cancel = MotionEvent.obtain(event)
+            try {
+                cancel.action = MotionEvent.ACTION_CANCEL
+                gestureDetector.onTouchEvent(cancel)
+            } finally {
+                cancel.recycle()
+            }
+        }
+        pendingConfirmation = false
+        // With no double-tap listener Android reports each nearby tap, even within the timeout.
+        gestureDetector.setOnDoubleTapListener(if (turnOnRelease == null) gestureListener else null)
+    }
+
     /**
      * Dispatches a touch event.
      */
@@ -184,7 +236,11 @@ open class Pager(
         }
         val handled = super.dispatchTouchEvent(ev)
         if (isGestureDetectorEnabled) {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) prepareTap(ev)
             gestureDetector.onTouchEvent(ev)
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            turnOnRelease = null
         }
         return handled
     }

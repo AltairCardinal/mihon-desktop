@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -2812,6 +2813,153 @@ class DualPagerPageHolderLayoutTest {
     }
 
     @Test
+    fun `paged zoom off turns each tap on release in single and dual readers`() {
+        val single = R2LPagerViewer(viewer.activity)
+        try {
+            val preference = Injekt.get<ReaderPreferences>().pagedDoubleTapZoomEnabled()
+            preference.set(false)
+            for (pager in listOf(single.pager, viewer.pager)) {
+                measure(pager, 1440, 3120)
+                var taps = 0
+                pager.tapListener = { taps++ }
+                repeat(2) { index ->
+                    val down = SystemClock.uptimeMillis()
+                    touch(pager, down, MotionEvent.ACTION_DOWN)
+                    assertEquals(index, taps)
+                    touch(pager, down, MotionEvent.ACTION_UP, delayMs = 20)
+                    assertEquals("Every release must reach navigation immediately", index + 1, taps)
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
+                }
+                awaitTapConfirmation()
+                assertEquals("No delayed replay", 2, taps)
+            }
+        } finally {
+            single.destroy()
+        }
+    }
+
+    @Test
+    fun `paged zoom off dispatches to the original down region and never replays navigation`() {
+        val (holder) = pair()
+        mountInPager(holder)
+        Injekt.get<ReaderPreferences>().pagedDoubleTapZoomEnabled().set(false)
+        viewer.config.usePageTransitions = false
+        val pager = viewer.pager
+        val down = SystemClock.uptimeMillis()
+        // The finger lifts just across the left navigation boundary, still within touch slop.
+        touch(pager, down, MotionEvent.ACTION_DOWN, x = 474f)
+        touch(pager, down, MotionEvent.ACTION_UP, x = 477f, delayMs = 20)
+        assertEquals(0, pager.currentItem)
+        val back = SystemClock.uptimeMillis()
+        touch(pager, back, MotionEvent.ACTION_DOWN, x = 1280f)
+        touch(pager, back, MotionEvent.ACTION_UP, x = 1280f, delayMs = 20)
+        assertEquals(1, pager.currentItem)
+        awaitTapConfirmation()
+        assertEquals(1, pager.currentItem)
+    }
+
+    @Test
+    fun `paged zoom off keeps menu taps deferred across changes of navigation region`() {
+        Injekt.get<ReaderPreferences>().pagedDoubleTapZoomEnabled().set(false)
+        val pager = viewer.pager
+        measure(pager, 1440, 3120)
+        var taps = 0
+        pager.tapListener = { taps++ }
+        fun tap(x: Float) {
+            val down = SystemClock.uptimeMillis()
+            touch(pager, down, MotionEvent.ACTION_DOWN, x)
+            touch(pager, down, MotionEvent.ACTION_UP, x, 20)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+        }
+        tap(720f)
+        assertEquals(0, taps)
+        tap(160f)
+        assertEquals(1, taps)
+        viewer.config.updateNavigation(5) // Disabled navigation makes the same position a menu tap.
+        tap(160f)
+        assertEquals(1, taps)
+        awaitTapConfirmation()
+        assertEquals("The pending first menu must not replay or swallow the last tap", 2, taps)
+    }
+
+    @Test
+    fun `paged zoom changes retain menu confirmation and double tap cancellation on the mounted reader`() {
+        val (holder) = pair()
+        mountInPager(holder)
+        val preference = Injekt.get<ReaderPreferences>().pagedDoubleTapZoomEnabled()
+        val pager = viewer.pager
+        var taps = 0
+        pager.tapListener = { taps++ }
+        fun tap(x: Float) {
+            val down = SystemClock.uptimeMillis()
+            touch(pager, down, MotionEvent.ACTION_DOWN, x)
+            touch(pager, down, MotionEvent.ACTION_UP, x, 20)
+        }
+        preference.set(false)
+        tap(720f)
+        assertEquals(0, taps)
+        awaitTapConfirmation()
+        assertEquals(1, taps)
+        tap(160f)
+        assertEquals(2, taps)
+        preference.set(true)
+        awaitTapConfirmation()
+        assertEquals(2, taps)
+        doubleTap(pager, SystemClock.uptimeMillis(), x = 160f)
+        advanceGestureAnimation()
+        assertEquals(2f, ReflectionHelpers.getField<Float>(holder, "currentScale"), 0.001f)
+        assertEquals(2, taps)
+        tap(160f)
+        assertEquals(2, taps)
+        awaitTapConfirmation()
+        assertEquals(3, taps)
+    }
+
+    @Test
+    fun `paged zoom off rejects cancellation dragging and long press`() {
+        val (holder) = pair()
+        mountInPager(holder)
+        Injekt.get<ReaderPreferences>().pagedDoubleTapZoomEnabled().set(false)
+        val pager = viewer.pager
+        var taps = 0
+        var holds = 0
+        pager.tapListener = { taps++ }
+        pager.longTapListener = {
+            holds++
+            true
+        }
+        fun press(): Long {
+            awaitTapConfirmation()
+            val down = SystemClock.uptimeMillis()
+            touch(pager, down, MotionEvent.ACTION_DOWN)
+            return down
+        }
+        touch(pager, press(), MotionEvent.ACTION_CANCEL)
+        val drag = press()
+        touch(pager, drag, MotionEvent.ACTION_MOVE, x = 460f, delayMs = 40)
+        touch(pager, drag, MotionEvent.ACTION_UP, x = 460f, delayMs = 40)
+        val hold = press()
+        touch(pager, hold, MotionEvent.ACTION_UP, delayMs = ViewConfiguration.getLongPressTimeout() + 50L)
+        assertEquals(1, holds)
+        awaitTapConfirmation()
+        assertEquals(0, taps)
+    }
+
+    private fun touch(pager: Pager, down: Long, action: Int, x: Float = 160f, delayMs: Long = 0) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(delayMs))
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, 1400f, 0)
+        try {
+            pager.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
+    private fun awaitTapConfirmation() {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getDoubleTapTimeout() + 30L))
+    }
+
+    @Test
     fun `mounted dual reader applies changes to the double tap preference`() {
         val (holder) = pair()
         mountInPager(holder)
@@ -2834,6 +2982,7 @@ class DualPagerPageHolderLayoutTest {
     @Test
     fun `double tap zoom and reset share native cameras without transforming feedback`() = runTest {
         val (holder, right, left) = pair()
+        viewer.imagePreparation.updateWindow(listOf(right, left), setOf(right, left))
         load(holder, right, "RIGHT")
         load(holder, left, "LEFT")
         mountInPager(holder)
@@ -2885,7 +3034,18 @@ class DualPagerPageHolderLayoutTest {
 
     @Test
     fun `continuous two finger pinch zooms the group and late page keeps its transform`() = runTest {
+        verifyPinchZoom()
+    }
+
+    @Test
+    fun `paged zoom off still permits a pinch without turning`() = runTest {
+        Injekt.get<ReaderPreferences>().pagedDoubleTapZoomEnabled().set(false)
+        verifyPinchZoom()
+    }
+
+    private suspend fun verifyPinchZoom() {
         val (holder, right, left) = pair()
+        viewer.imagePreparation.updateWindow(listOf(right, left), setOf(right, left))
         load(holder, right, "RIGHT")
         load(holder, left, "LEFT")
         val originalStream = left.stream
@@ -2893,6 +3053,8 @@ class DualPagerPageHolderLayoutTest {
         load(holder, left, "LEFT")
         left.stream = originalStream
         mountInPager(holder)
+        var taps = 0
+        viewer.pager.tapListener = { taps++ }
         val start = SystemClock.uptimeMillis()
         MotionEvent.obtain(start, start, MotionEvent.ACTION_DOWN, 300f, 1400f, 0).also {
             viewer.pager.dispatchTouchEvent(it)
@@ -2943,6 +3105,8 @@ class DualPagerPageHolderLayoutTest {
             viewer.pager.dispatchTouchEvent(it)
             it.recycle()
         }
+        awaitTapConfirmation()
+        assertEquals(0, taps)
         load(holder, left, "LEFT")
         measure(holder, 1440, 3120)
         assertEquals(previousScale, image.viewportScale, 0.001f)
