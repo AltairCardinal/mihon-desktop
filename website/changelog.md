@@ -5,6 +5,10 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## January 3, 2027 — Windows online reader
+
+The user accepted visible-page priority, single-page retry after 8 seconds and cache reuse across recognized Jinman Tiantang mirrors in Windows preview `0.11.24.12.b701da6` on January 3. Loading time still depends on the source and your connection.
+
 ## 2027-01-01 — Browser links on Windows detail pages
 
 The user accepted Windows preview `0.11.24.11.d82ece6` on January 1. Fixed missing **Open in browser** and related actions when sources such as BookLive needed more information about the work to generate a URL. Acceptance covers the Windows preview only.

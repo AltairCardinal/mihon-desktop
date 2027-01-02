@@ -29,7 +29,9 @@ The initial guide carries forward the repository’s already-public README and g
 
 **Windows mouse wheel page turns.** In the reader's **General** settings, turn off **Animate page transitions** to switch pages without a horizontal slide when using the mouse wheel in a paged reading mode.
 
-**Retrying online pages on Windows:** If an image fails to load, select **Retry** on that page. For sources that provide only a direct image URL, the reader uses that original URL to request the image again. This behavior was verified with the Windows preview and the Jinman Tiantang source.
+**Online reading on Windows.** The reader loads visible pages before starting new background image requests. If a page fails or is still loading after 8 seconds, select **Retry** on that page. The reader uses the original URL when the source provides only a direct image link.
+
+**Reusing cached pages on Windows.** When Jinman Tiantang switches between recognized image hosts, the reader can reuse a cached copy of the same page and image version. A new version or an unfamiliar host may require another download.
 
 **Searching within a source on Windows.** Open a source and select the magnifying glass, then press `Ctrl+V`. An empty field also offers a paste button. If the clipboard has no readable text, the app prompts you to try again. Press Enter to search.
 
@@ -99,7 +101,7 @@ Read adjacent pages side by side, display landscape pages, and adjust pairing ma
 
 **Windows pairing continuity:** in the accepted Windows reader case, reaching the same chapter position by forward or backward turns, jumping, or reopening keeps the same page pairing. Known pairing guides the page layout; background matching preserves the displayed page and its partner. Two-page reading, landscape pages, manual adjustment, zoom, and reading progress remain available. This Windows acceptance does not establish Android or macOS runtime acceptance.
 
-**Windows page-image retry:** use the failed page's **Retry** button. In the accepted online two-page case, a successful retry restores that page's image and clears its error while preserving the normal partner and current reading position. This is separate from reloading saved page-pairing adjustments, and does not guarantee recovery from an unavailable source. Acceptance covers Windows only.
+**Retrying one page in a Windows spread.** Use **Retry** on the slow or failed page. The other page stays in place, and you keep your reading position. A retry still depends on the source and your connection.
 
 **Windows zoomed panning:** after zooming in, drag the comic to inspect its edges. In single-page and two-page reading, extra blank space on any side is limited to one third of the reading viewport's corresponding width or height. Two-page reading uses the whole spread's outer edges. Movement stops at the limit and responds immediately when reversed; changing the zoom or window size recalculates the limit. Unavoidable margins around small images are retained without allowing further outward movement. This acceptance covers Windows desktop reading only.
 
