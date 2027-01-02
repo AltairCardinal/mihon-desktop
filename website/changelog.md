@@ -5,6 +5,10 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## 2027-01-03 — Windows and Android stable release
+
+[Windows 0.11.24.13.f3d3fd4 and Android 0.19.4-aex.173 (191)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173) are available. Windows prioritizes visible pages, reuses cached images across supported mirrors and offers per-page retry. Android improves spread matching and page turns with double-tap zoom off. See the release for installation steps, checksums and test limitations.
+
 ## January 3, 2027 — Android spread matching and tap navigation
 
 The user accepted Android `0.19.4-aex.172` (190) on January 3. The reader now keeps more spreads together when tones differ or margins conflict. With **Double tap to zoom** off, single and double pages turn on finger lift in page-turn zones. Webtoon and menu gestures are unchanged.

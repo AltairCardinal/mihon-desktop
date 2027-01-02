@@ -33,7 +33,7 @@ Mihon Desktop 是基于 [Mihon](https://github.com/mihonapp/mihon) 独立维护�
 
 Windows 是主要桌面目标平台。仓库同时维护 macOS 构建和本项目的 Android 应用，并通过 Kotlin 共享部分业务逻辑。
 
-> **最新稳定版**　[Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) 和 [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)。发布页提供校验值和已知限制。
+> **最新稳定版**　[Windows x64 `0.11.24.13.f3d3fd4`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173) 和 [Android `0.19.4-aex.173` (vc191)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173)。发布页提供校验值和已知限制。
 
 <a id="features"></a>
 
@@ -57,7 +57,7 @@ Windows 是主要桌面目标平台。仓库同时维护 macOS 构建和本项�
 
 ### 发布状态
 
-下载 [Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) 和 [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169)，或按下文从源码构建。两个版本都可通过应用内 `stable` 渠道检查更新。 Windows 请完整解压 ZIP 后运行 `Mihon Desktop.exe`。
+下载 [Windows x64 `0.11.24.13.f3d3fd4`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173) 和 [Android `0.19.4-aex.173` (vc191)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173)，或按下文从源码构建。两个版本都可通过应用内 `stable` 渠道检查更新。 Windows 请完整解压 ZIP 后运行 `Mihon Desktop.exe`。
 
 | 平台 | 当前范围 |
 | --- | --- |

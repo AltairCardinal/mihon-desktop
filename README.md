@@ -33,7 +33,7 @@ Mihon Desktop is an independently maintained, open-source project based on [Miho
 
 Windows is the primary desktop target. This repository also includes macOS builds and its own Android app, with shared Kotlin code across platforms.
 
-> **Stable downloads**　[Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) and [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169). See each release for checksums and known limitations.
+> **Stable downloads**　[Windows x64 `0.11.24.13.f3d3fd4`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173) and [Android `0.19.4-aex.173` (vc191)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173). See the release for checksums and known limitations.
 
 <a id="features"></a>
 
@@ -57,7 +57,7 @@ The [feature guide](https://altaircardinal.github.io/mihon-desktop/features.html
 
 ### Release status
 
-Download [Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) and [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169) or build from source below. Both versions are available through the in-app `stable` update channel. On Windows, extract the entire ZIP before running `Mihon Desktop.exe`.
+Download [Windows x64 `0.11.24.13.f3d3fd4`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173) and [Android `0.19.4-aex.173` (vc191)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173) or build from source below. Both versions are available through the in-app `stable` update channel. On Windows, extract the entire ZIP before running `Mihon Desktop.exe`.
 
 | Platform | Current scope |
 | --- | --- |

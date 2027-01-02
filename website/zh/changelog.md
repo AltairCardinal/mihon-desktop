@@ -5,6 +5,10 @@ description: 公开功能说明的演进记录，与唯一的当前功能说明�
 
 # 变更历史
 
+## 2027-01-03 — Windows 与 Android 稳定版
+
+[Windows 0.11.24.13.f3d3fd4 与 Android 0.19.4-aex.173（191）](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173)已发布。Windows 更新了在线阅读的加载顺序、镜像缓存和单页重试，Android 改进了跨页匹配和关闭双击放大后的点击翻页。发布页列有安装步骤、校验值和测试限制。
+
 ## 2027 年 1 月 3 日 — Android 跨页匹配与点击翻页
 
 用户于当日验收了 Android `0.19.4-aex.172`（190）。修复了部分连续画面因色差或白边方向被拆开的情况。关闭「双击放大」后，单页和双页的翻页区在抬手时响应。条漫和菜单区的操作保持不变。

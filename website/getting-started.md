@@ -5,11 +5,11 @@ description: Build a local preview and try the reading workflow.
 
 # Get started
 
-Download [Windows x64 `0.11.24.12.829037c`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.12) and [Android `0.19.4-aex.169` (vc187)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.11-aex.169) or build from source below. Both versions are available through the in-app `stable` update channel.
+Download [Windows x64 `0.11.24.13.f3d3fd4`](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173) and [Android `0.19.4-aex.173` (vc191)](https://github.com/AltairCardinal/mihon-desktop/releases/tag/v0.11.24.13-aex.173) or build from source below. Both versions are available through the in-app `stable` update channel.
 
-- **Windows x64:** exit any running instance, download `Mihon-Desktop-0.11.24.12.829037c-windows.zip`, extract the entire directory, and run `Mihon Desktop.exe` inside it. Keep the bundled application files and `runtime/` together.
-- **Android 8.0+:** install the signed `Mihon-Fork-0.19.4-aex.169-vc187-release-universal.apk` (`app.mihon.desktop.fork`, versionCode 187, v2/v3 release certificate, R8 and resource shrinking enabled).
-- Check each download against its release’s `SHA256SUMS.txt`. Windows was built from `829037cffc78a5e05839836f4d4a26e84d7d7c56`. The Android release includes `android-release-metadata.json`.
+- **Windows x64:** exit any running instance, download `Mihon-Desktop-0.11.24.13.f3d3fd4-windows.zip`, extract the entire directory, and run `Mihon Desktop.exe` inside it. Keep the bundled application files and `runtime/` together.
+- **Android 8.0+:** install the signed `Mihon-Fork-0.19.4-aex.173-vc191-release-universal.apk` (`app.mihon.desktop.fork`, versionCode 191, v2/v3 release certificate, R8 and resource shrinking enabled).
+- Check each download against its release’s `SHA256SUMS.txt`. Both builds use commit `f3d3fd4aac58f8ce056acf062a3d73ac19c3c379`. The Android release includes `android-release-metadata.json`.
 
 ## Choose a platform
 

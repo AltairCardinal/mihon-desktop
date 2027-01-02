@@ -33,7 +33,7 @@ features:
 <div class="home-body">
   <div class="home-status">
     <strong>最新正式版</strong>
-    <span>已发布 Windows x64 <code>0.11.24.12</code> 与 Android <code>0.19.4-aex.169</code>（同步写入 <code>stable</code> 应用内更新源）。安装前请查看验证范围与已知测试边界。</span>
+    <span>已发布 Windows x64 <code>0.11.24.13</code> 与 Android <code>0.19.4-aex.173</code>（同步写入 <code>stable</code> 应用内更新源）。安装前请查看验证范围与已知测试边界。</span>
     <a href="./getting-started.html">开始体验 →</a>
   </div>
   <div class="home-story">

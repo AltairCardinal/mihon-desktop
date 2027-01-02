@@ -33,7 +33,7 @@ features:
 <div class="home-body">
   <div class="home-status">
     <strong>Latest release</strong>
-    <span>Windows x64 <code>0.11.24.12</code> and Android <code>0.19.4-aex.169</code> are available via GitHub Releases and the stable update feed. Check the release notes for verification limits.</span>
+    <span>Windows x64 <code>0.11.24.13</code> and Android <code>0.19.4-aex.173</code> are available via GitHub Releases and the stable update feed. Check the release notes for verification limits.</span>
     <a href="./getting-started.html">Get started →</a>
   </div>
   <div class="home-story">
