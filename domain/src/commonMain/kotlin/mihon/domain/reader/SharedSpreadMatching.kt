@@ -10,7 +10,15 @@ data class ReaderSpreadSamplingPlan(
 )
 
 /** Samples are straight-alpha sRGB ARGB values before fixed white-background composition. */
-data class ReaderSpreadEdgeSamples(val left: List<Int>, val right: List<Int>) {
+@ConsistentCopyVisibility
+data class ReaderSpreadEdgeSamples internal constructor(
+    val left: List<Int>,
+    val right: List<Int>,
+    internal val leftProfile: ReaderSeamProfile?,
+    internal val rightProfile: ReaderSeamProfile?,
+) {
+    constructor(left: List<Int>, right: List<Int>) : this(left, right, null, null)
+
     init {
         require(left.size == SharedSpreadMatching.SAMPLE_POINTS && right.size == SharedSpreadMatching.SAMPLE_POINTS)
     }
@@ -59,8 +67,17 @@ object SharedSpreadMatching {
             a[index] = x
             b[index] = y
             total += abs(red(x) - red(y)) + abs(green(x) - green(y)) + abs(blue(x) - blue(y))
-            // Unread terms are nonnegative, so crossing the strict threshold is final.
-            if (total >= COLOR_THRESHOLD * SAMPLE_POINTS) return null
+            // Unread terms cannot save the direct score. Only a full original plan has
+            // independent regional evidence, and it must never displace a valid RGB distance.
+            if (total >= COLOR_THRESHOLD * SAMPLE_POINTS) {
+                val firstProfile = if (direction == ReaderDirection.RTL) earlier.leftProfile else earlier.rightProfile
+                val secondProfile = if (direction == ReaderDirection.RTL) later.rightProfile else later.leftProfile
+                if (firstProfile == null || secondProfile == null) return null
+                val agreement = firstProfile.agreement(secondProfile, first, second) ?: return null
+                // The largest accepted integer RGB sum is threshold * N - 1. Keep structural
+                // matches in the unused half-step above it, ordered by decreasing agreement.
+                return COLOR_THRESHOLD - agreement / (2 * SAMPLE_POINTS)
+            }
         }
         val distance = total.toDouble() / SAMPLE_POINTS
         if (bright(a) && bright(b)) return null

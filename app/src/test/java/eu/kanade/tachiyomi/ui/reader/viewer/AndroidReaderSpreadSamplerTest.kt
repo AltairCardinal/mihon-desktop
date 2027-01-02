@@ -13,6 +13,7 @@ import mihon.domain.reader.ReaderDirection
 import mihon.domain.reader.ReaderDualPageContentIdentity
 import mihon.domain.reader.ReaderDualPageIdentity
 import mihon.domain.reader.ReaderImageOrientation
+import mihon.domain.reader.ReaderOriginalPageSampling
 import mihon.domain.reader.ReaderPageAnalysisEvidence
 import mihon.domain.reader.ReaderPageFact
 import mihon.domain.reader.ReaderPageSideHint
@@ -36,6 +37,32 @@ import java.io.InputStream
 @Config(sdk = [35], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AndroidReaderSpreadSamplerTest {
+    @Test
+    fun `original regions retain common structure across a tone change`() = runBlocking {
+        val bitmap = Bitmap.createBitmap(400, 600, Bitmap.Config.ARGB_8888)
+        repeat(600) { y ->
+            val shade = 20 + (y / 25 * 73 % 155)
+            repeat(400) { x ->
+                val value = if (x < 200) shade else shade + 35
+                bitmap.setPixel(x, y, (255 shl 24) or (value * 0x010101))
+            }
+        }
+        val encoded = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        bitmap.recycle()
+        val page = ReaderPage(1, stream = { encoded.inputStream() })
+        val owner = session(page, rawWidth = 400, rawHeight = 600)
+        try {
+            val request = requireNotNull(owner.requestOriginalAnalysis(id(1)))
+            val result = AndroidReaderSpreadSampler.sampleOriginal(page, request, 400, 600, {
+                decodedRegionFactory(it)
+            })
+            val edges = requireNotNull(result?.edges)
+            assertNotNull(SharedSpreadMatching.score(edges, edges, ReaderDirection.RTL))
+        } finally {
+            owner.close()
+        }
+    }
+
     @Test
     fun `O7 diagnostics bind actual original calls and native regions only when enabled`() = runBlocking {
         val bitmap = Bitmap.createBitmap(40, 60, Bitmap.Config.ARGB_8888)
@@ -293,6 +320,11 @@ class AndroidReaderSpreadSamplerTest {
             plan.left.map { (x, y) -> bitmap.getPixel(x, y) },
             plan.right.map { (x, y) -> bitmap.getPixel(x, y) },
         )
+        val original = requireNotNull(ReaderOriginalPageSampling.plan(bitmap.width, bitmap.height))
+        val expectedOriginal = original.samples(
+            original.left.map { (x, y) -> bitmap.getPixel(x, y) },
+            original.right.map { (x, y) -> bitmap.getPixel(x, y) },
+        )
         val encoded = ByteArrayOutputStream().also {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }.toByteArray()
@@ -314,8 +346,8 @@ class AndroidReaderSpreadSamplerTest {
         try {
             val request = requireNotNull(session.requestSpreadSample(id(1)))
             assertEquals(
-                expected,
-                AndroidReaderSpreadSampler.sampleOriginal(page, request, 400, 600, nativeCrop)?.edges,
+                expectedOriginal,
+                AndroidReaderSpreadSampler.sampleOriginal(page, request, 400, 600, nativeCrop),
             )
             assertEquals(expected, AndroidReaderSpreadSampler.sample(page, request, 400, 600, nativeCrop))
         } finally {

@@ -645,6 +645,8 @@ class ReaderOriginalPageSamplingNativeProbeTest {
                     assertEquals(1, nativeRecycles)
                     assertEquals(2, regions.size)
                     assertTrue(regions.all(Bitmap::isRecycled))
+                    // Compare just the raw spine colors. Legacy samplers have no multi-column profile.
+                    val spine = requireNotNull(result.edges).let { ReaderSpreadEdgeSamples(it.left, it.right) }
                     if (round == 0) {
                         val legacy = requireNotNull(
                             AndroidReaderSpreadSampler.sample(
@@ -663,7 +665,7 @@ class ReaderOriginalPageSamplingNativeProbeTest {
                                     edgePlan.left.map { (x, y) -> full.getPixel(x, y) },
                                     edgePlan.right.map { (x, y) -> full.getPixel(x, y) },
                                 )
-                                if (fullEdges != result.edges || legacy != fullEdges) {
+                                if (fullEdges != spine || legacy != fullEdges) {
                                     val difference = JSONObject().put("file", file.name).put("round", round)
                                         .put("nativeOriginalLeft", JSONArray(result.edges?.left))
                                         .put("nativeOriginalRight", JSONArray(result.edges?.right))
@@ -677,7 +679,7 @@ class ReaderOriginalPageSamplingNativeProbeTest {
                                 assertEquals(
                                     "Original regions must match exact native full pixels",
                                     fullEdges,
-                                    result.edges,
+                                    spine,
                                 )
                                 assertEquals("Legacy regions must also use exact raw coordinates", fullEdges, legacy)
                             } finally {
@@ -709,7 +711,7 @@ class ReaderOriginalPageSamplingNativeProbeTest {
                             oldEdges.left.map { (x, y) -> control.getPixel(x, y) },
                             oldEdges.right.map { (x, y) -> control.getPixel(x, y) },
                         )
-                        if (controlEdges != result.edges) {
+                        if (controlEdges != spine) {
                             val difference = JSONObject().put("file", file.name).put("round", round)
                                 .put("nativeLeft", JSONArray(result.edges?.left))
                                 .put("nativeRight", JSONArray(result.edges?.right))
@@ -718,7 +720,7 @@ class ReaderOriginalPageSamplingNativeProbeTest {
                             File(external, "pairing-r3-sampling-pixel-difference.json")
                                 .writeText(difference.toString(2), Charsets.UTF_8)
                         }
-                        assertEquals("Separate BitmapFactory decoder control", controlEdges, result.edges)
+                        assertEquals("Separate BitmapFactory decoder control", controlEdges, spine)
                     } finally {
                         control.recycle()
                     }

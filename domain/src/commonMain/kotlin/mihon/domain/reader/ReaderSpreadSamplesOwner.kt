@@ -150,7 +150,7 @@ class ReaderSpreadSamplesOwner(
         if (!owns(request)) return false
         val pageId = request.content.pageId
         samples.remove(pageId)
-        samples[pageId] = ReaderSpreadEdgeSamples(value.left.toList(), value.right.toList())
+        samples[pageId] = value.copy(left = value.left.toList(), right = value.right.toList())
         if (includeOpening) originalSamples += pageId else originalSamples -= pageId
         val ordered = identity.pageIds
         val index = ordinalByPage.getValue(pageId)

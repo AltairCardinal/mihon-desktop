@@ -22,7 +22,12 @@ class ReaderOriginalPageSamplingPlan internal constructor(
             ReaderPageSideHints.classify(leftArgb.take(sidePoints), rightArgb.take(sidePoints))
         }
         val edges = if (hasEdges) {
-            ReaderSpreadEdgeSamples(leftArgb.drop(sidePoints), rightArgb.drop(sidePoints))
+            ReaderSpreadEdgeSamples(
+                leftArgb.drop(sidePoints),
+                rightArgb.drop(sidePoints),
+                ReaderSeamProfile.from(leftArgb),
+                ReaderSeamProfile.from(rightArgb),
+            )
         } else {
             null
         }
@@ -34,7 +39,7 @@ class ReaderOriginalPageSamplingPlan internal constructor(
 data class ReaderOriginalPageSamples(val sideHint: ReaderPageSideHint, val edges: ReaderSpreadEdgeSamples?)
 
 object ReaderOriginalPageSampling {
-    const val ALGORITHM_VERSION = 1
+    const val ALGORITHM_VERSION = 2
 
     fun plan(
         rawWidth: Int,

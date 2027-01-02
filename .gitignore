@@ -21,6 +21,7 @@ local.properties
 .DS_Store
 
 # Temporary scratch and experiment files
+/local-data/reader-seams/
 pig-vector/
 .worktrees/
 scripts/*.png

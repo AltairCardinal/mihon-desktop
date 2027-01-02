@@ -5,6 +5,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import mihon.domain.reader.PageDecodePurpose
 import mihon.domain.reader.PageRotation
+import mihon.domain.reader.ReaderDirection
 import mihon.domain.reader.ReaderImageOrientation
 import mihon.domain.reader.ReaderOriginalPageSamples
 import mihon.domain.reader.ReaderPageDecodeKey
@@ -31,6 +32,22 @@ import javax.imageio.ImageIO
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DesktopReaderSpreadSamplerTest {
+    @Test
+    fun `original regions retain common structure across a tone change`() = runTest {
+        val image = BufferedImage(400, 600, BufferedImage.TYPE_INT_ARGB)
+        repeat(600) { y ->
+            val shade = 20 + (y / 25 * 73 % 155)
+            repeat(400) { x ->
+                val value = if (x < 200) shade else shade + 35
+                image.setRGB(x, y, (255 shl 24) or (value * 0x010101))
+            }
+        }
+        val encoded = ByteArrayOutputStream().also { assertTrue(ImageIO.write(image, "png", it)) }.toByteArray()
+        sample(encoded, 400, 600, ReaderImageOrientation.NORMAL) { edges ->
+            assertTrue(SharedSpreadMatching.score(edges, edges, ReaderDirection.RTL) != null)
+        }
+    }
+
     @Test
     fun `square original regions read no encoded pixels in all four user rotations`() = runTest {
         val encoded = largePng(40, 40)
