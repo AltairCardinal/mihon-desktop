@@ -1,0 +1,14 @@
+--- a/SeamBench.java
++++ b/SeamBench.java
+@@ -88 +88,4 @@
+-                case "samples": return b.plan.samples(b.left, b.right);
++                case "prepared":
++                    ReaderOriginalPageSamples prepared = b.plan.samples(b.left, b.right);
++                    put(B, b, prepared);
++                    return cached();
+@@ -90 +93 @@
+-                case "lookup": return cached();
++                case "plan": return plan(b.w, b.h);
+@@ -122 +125 @@
+-        String[] stages = {"samples", "score", "publish", "lookup", "pipeline"};
++        String[] stages = {"prepared", "score", "publish", "plan", "pipeline"};
