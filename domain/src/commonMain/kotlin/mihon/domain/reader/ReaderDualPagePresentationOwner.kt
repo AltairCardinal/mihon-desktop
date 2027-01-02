@@ -24,7 +24,7 @@ data class ReaderDualPagePresentationFrame(
 internal class ReaderDualPagePresentationOwner(
     private val identity: () -> ReaderDualPageIdentity,
     private val facts: Map<ReaderPageId, ReaderPageFact>,
-    private val distance: (ReaderPageId, ReaderPageId) -> Double?,
+    private val originals: () -> ReaderSpreadSamplesOwner,
     private var direction: ReaderDirection,
     private val preferred: (ReaderPageId) -> ReaderDualPagePresentationSelection?,
     private val currentPage: () -> ReaderPageId?,
@@ -129,7 +129,7 @@ internal class ReaderDualPagePresentationOwner(
                 manualPairStarts,
                 openingMode,
                 automatic,
-                distance,
+                originals(),
             )
         }
         ).map { proposed ->

@@ -1,0 +1,21 @@
+id	split	source	pageIds	mustJoin	mustSeparate	reason
+al-incident	dev	natural	W,al-176-full-clean,al-177-full-clean,al-178-full-clean	2	1,3	W 代表真实 175 宽图；176 与 177 的书脊标题和图案相接，178 为版权页；175 不与邻页合排，176/177 合排后 178 单独。
+bl-029-natural	dev	natural	W,bl-027-full-clean,bl-028-full-clean,bl-029-full-clean,bl-030-full-clean,bl-031-full-clean	4	1,3,5	W 为模拟宽图锚点；29/30 的两格刀刃及人物跨缝；相邻竞争边因该对必须合排而不能同时合排，其余普通邻边未约束。
+bl-081-natural	dev	natural	W,bl-079-full-clean,bl-080-full-clean,bl-081-full-clean,bl-082-full-clean,bl-083-full-clean	4	1,3,5	W 为模拟宽图锚点；81/82 的马群与马蹄跨越多格；相邻竞争边因该对必须合排而不能同时合排。
+bl-ordinary	dev	natural	W,bl-021-full-clean,bl-022-full-clean,bl-023-full-clean	-	1	W 为模拟宽图锚点；自然连续页的画面各自闭合且留有白边，没有跨缝证据，但普通邻页仍可合排。
+ss-ordinary	dev	natural	W,ss-005-full-clean,ss-006-full-clean,ss-007-full-clean,ss-008-full-clean	-	1	W 为模拟宽图锚点；彩页及黑白页有不同纸色与边框，普通邻接缺少跨缝证据，不据此要求拆开。
+on-ordinary	dev	natural	W,on-002-full-clean,on-003-full-clean,on-004-full-clean,on-005-full-clean	-	1	W 为模拟宽图锚点；连续页有重复人物和条纹但构图独立；普通相邻边不指定分组。
+on-cut-competition	dev	controlled-cut	W,on-010-R-clean,on-010-L-clean,on-011-full-clean	2	1,3	W 为模拟宽图锚点；同一原图中央受控切分，两半连贯；与下一自然页的竞争边不能同时合排，不声称原版曾以此方式分页。
+bx-ordinary	holdout	natural	W,bx-010-full-clean,bx-011-full-clean,bx-012-full-clean,bx-013-full-clean	-	1	W 为模拟宽图锚点；标题页与后续拳击分镜连续但构图独立，普通邻页不以缺少跨缝要求拆开。
+bx-cut-competition	holdout	controlled-cut	W,bx-010-R-clean,bx-010-L-clean,bx-011-full-clean	2	1,3	W 为模拟宽图锚点；标题图中央受控切分，两半人物及文字构图连续；后一竞争边不能同时合排，不代表原版分页。
+aa-ordinary	holdout	natural	W,aa-004-full-clean,aa-005-full-clean,aa-006-full-clean,aa-007-full-clean	-	1	W 为模拟宽图锚点；连续分镜留白且各自闭合，不能仅凭无跨缝证据指定必拆；来源媒介未证实。
+ag-ordinary	holdout	natural	W,ag-001-full-clean,ag-002-full-clean,ag-003-full-clean,ag-004-full-clean	-	1	W 为模拟宽图锚点；连续电子页含重复人物、栏杆和印章，画面独立但普通邻边不指定分组。
+dd-ordinary	holdout	natural	W,dd-001-full-clean,dd-002-full-clean,dd-003-full-clean,dd-004-full-clean	-	1	W 为模拟宽图锚点；连续战斗页含重复人物及密集纹理，普通邻边不指定分组。
+sn-ordinary	holdout	natural	W,sn-009-full-clean,sn-010-full-clean,sn-011-full-clean,sn-012-full-clean	-	1	W 为模拟宽图锚点；连续页带相同侧边声明但画面各自闭合，不将相似文字当跨缝证据；纸张来源待考。
+dd-alternating	holdout	natural	W,dd-005-full-clean,dd-006-full-clean,dd-007-full-clean,dd-008-full-clean,dd-009-full-clean,dd-010-full-clean,dd-011-full-clean	3,5,7	1,2,4,6	W 为模拟锚点。连续的外边出血与内侧留白交替，6/7、8/9、10/11 保持原书左右位置。仅标页侧，不声称画面跨缝。
+bx-alternating	holdout	natural	W,bx-014-full-clean,bx-015-full-clean,bx-016-full-clean,bx-017-full-clean,bx-018-full-clean	3	1,2,4	W 为模拟锚点。14 的右白边与 15 的左白边相背，15/16 的内侧留白相向，验证普通页侧。
+ag-alternating	holdout	natural	W,ag-008-full-clean,ag-009-full-clean,ag-010-full-clean,ag-011-full-clean,ag-012-full-clean	4	1,3,5	W 为模拟锚点。10/11 外侧图案出血，白边相向，不应与邻页换组。
+bl-cut-veto	dev	controlled-cut	W,bl-014-R-clean,bl-014-L-clean	2	1	W 为模拟锚点。同图切分，单侧白边冲突。
+ss-cut-veto	dev	controlled-cut	W,ss-019-R-clean,ss-019-L-clean	2	1	W 为模拟锚点。同图切分，两侧白边冲突。
+bx-cut-veto	holdout	controlled-cut	W,bx-018-R-clean,bx-018-L-clean	2	1	W 为模拟锚点。同图切分，单侧白边冲突。
+bx-cut-veto2	holdout	controlled-cut	W,bx-032-R-clean,bx-032-L-clean	2	1	W 为模拟锚点。同图切分，单侧白边冲突。

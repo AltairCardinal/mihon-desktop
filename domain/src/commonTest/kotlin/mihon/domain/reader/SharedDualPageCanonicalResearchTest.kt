@@ -103,7 +103,7 @@ class SharedDualPageCanonicalResearchTest {
             owner.releaseViewport(neighbour)
             assertTrue(owner.reportDrawn(previous, owner.frame(previous)!!.unit.pageIds.toSet()))
             owner.releaseViewport(previous)
-            // Recorded original-image classifications. All unlisted pages are UNKNOWN; no edge samples exist.
+            // Recorded original-image classifications. All unlisted pages are UNKNOWN.
             for ((page, side) in mapOf(
                 112 to ReaderPageSideHint.LEFT,
                 113 to ReaderPageSideHint.RIGHT,
@@ -112,8 +112,10 @@ class SharedDualPageCanonicalResearchTest {
             )) {
                 owner.acceptFact(owner.requestFact(owner.id(page)), portrait.copy(sideHint = side))
             }
+            owner.publishOriginalSides(113)
             owner.goToPage(owner.id(113), true)
             assertEquals(listOf(113, 114), owner.group())
+            owner.drawCurrentPair()
             assertTrue(owner.navigate(true))
             assertEquals(listOf(115, 116), owner.group())
             assertPartition(owner)
@@ -171,6 +173,7 @@ class SharedDualPageCanonicalResearchTest {
             assertTrue(owner.preparePage(current, owner.id(93)))
             assertTrue(owner.reportDrawn(current, setOf(owner.id(93))))
             assertTrue(owner.releaseViewport(current))
+            owner.publishOriginalSides(93)
             assertTrue(owner.goToPage(owner.id(93), true))
             assertEquals(listOf(93, 94), owner.group())
             val returned = owner.captureViewport(preparingPageIds = emptySet())!!
@@ -192,6 +195,7 @@ class SharedDualPageCanonicalResearchTest {
             val incoming = owner.captureViewport(owner.id(126), preparingPageIds = emptySet())!!
             assertTrue(owner.acceptDecodedFact(incoming, owner.id(126), 980, 1403, ReaderPageSideHint.LEFT))
             owner.acceptFact(owner.requestFact(owner.id(127)), portrait.copy(sideHint = ReaderPageSideHint.RIGHT))
+            owner.publishOriginalSides(126)
             assertTrue(owner.goToPage(owner.id(126), true))
             assertEquals(listOf(125, 126), owner.group())
             assertFalse(
@@ -220,12 +224,41 @@ class SharedDualPageCanonicalResearchTest {
             )) {
                 assertTrue(owner.acceptFact(owner.requestFact(owner.id(page)), portrait.copy(sideHint = side)))
             }
+            owner.publishOriginalSides(113)
             owner.goToPage(owner.id(113), true)
             assertEquals(listOf(113, 114), owner.group())
+            owner.drawCurrentPair()
             assertTrue(owner.navigate(true))
             assertEquals(listOf(115, 116), owner.group())
             assertPartition(owner)
         }
+    }
+
+    // A displayed hint or header can update the provisional plan, but only original analysis
+    // certifies a physical pair. Recreate the recorded sides with blank and solid synthetic ink.
+    private fun SharedDualPageSession.publishOriginalSides(target: Int) {
+        assertTrue(certifyPairing(id(target)) is ReaderPairingCertification.NeedFacts)
+        assertTrue(id(target) in presentationUnitForPage(id(target))!!.pageIds)
+        val plan = requireNotNull(ReaderOriginalPageSampling.plan(portrait.width, portrait.height))
+        val white = List(plan.left.size) { -1 }
+        val ink = List(plan.left.size) { 0xff808080.toInt() }
+        val samples = ReaderPageSideHint.entries.associateWith { hint ->
+            plan.samples(
+                if (hint == ReaderPageSideHint.RIGHT) white else ink,
+                if (hint == ReaderPageSideHint.LEFT) white else ink,
+            ).also { assertEquals(hint, it.sideHint) }
+        }
+        for (page in identity.pageIds) {
+            val fact = requireNotNull(pageFact(page))
+            val request = requireNotNull(requestOriginalAnalysis(page))
+            assertTrue(acceptOriginalAnalysis(request, fact, samples.getValue(fact.sideHint)))
+        }
+        assertTrue(certifyPairing(id(target)) is ReaderPairingCertification.Certified)
+    }
+
+    private fun SharedDualPageSession.drawCurrentPair() {
+        val ticket = requireNotNull(captureViewport())
+        assertTrue(reportDrawn(ticket, frame(ticket)!!.unit.pageIds.toSet()))
     }
 
     private fun session(page: Int, count: Int): SharedDualPageSession {

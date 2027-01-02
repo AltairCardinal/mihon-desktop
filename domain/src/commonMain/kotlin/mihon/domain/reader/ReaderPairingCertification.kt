@@ -8,6 +8,7 @@ sealed interface ReaderPageAnalysisEvidence {
         val content: ReaderDualPageContentIdentity,
         val fact: ReaderPageFact,
         val algorithmVersion: Int = ReaderOriginalPageSampling.ALGORITHM_VERSION,
+        val hasMarginDetail: Boolean = false,
     ) : ReaderPageAnalysisEvidence
     data class RetryableFailure(
         val content: ReaderDualPageContentIdentity,
@@ -24,6 +25,7 @@ sealed interface ReaderEdgeAnalysisEvidence {
         val second: ReaderDualPageContentIdentity,
         val score: Double?,
         val algorithmVersion: Int = ReaderOriginalPageSampling.ALGORITHM_VERSION,
+        val marginContinuity: Boolean = false,
     ) : ReaderEdgeAnalysisEvidence
     data class RetryableFailure(
         val first: ReaderDualPageContentIdentity,
@@ -251,26 +253,16 @@ object ReaderPairingCertifier {
             analyses[page] = computed
             return computed.fact.sideHint
         }
-        val scan = ReaderCanonicalPairingScan(
-            pages,
-            ::dimension,
-            ::side,
-            settings.direction,
-            settings.forcedSinglePages,
-            settings.manualPairStarts,
-            settings.openingMode,
-            settings.automatic,
-            ::resolvedSide,
-        ) { a, b ->
+        fun edge(a: ReaderPageId, b: ReaderPageId): ReaderEdgeAnalysisEvidence.Computed? {
             val evidence = owner.edgeAnalysis(a, b, settings.direction)
             reads?.record(
                 ReaderPairingReadKey.Edge(a, b, settings.direction),
                 ReaderPairingReadValue.Edge(evidence),
             )
-            when (evidence) {
+            return when (evidence) {
                 is ReaderEdgeAnalysisEvidence.Computed -> {
                     edges[a to b] = evidence
-                    evidence.score
+                    evidence
                 }
                 is ReaderEdgeAnalysisEvidence.RetryableFailure -> {
                     failures.putAll(evidence.failures)
@@ -283,6 +275,35 @@ object ReaderPairingCertifier {
                 }
             }
         }
+        fun marginContinuity(index: Int, veto: Int): Boolean {
+            // resolvedSide already recorded the vetoing analysis. Reject a weak margin
+            // before asking for its neighbour, even if the edge happens to be cached.
+            val vetoing = analyses.getValue(pages[veto])
+            if (!vetoing.hasMarginDetail) return false
+            val other = if (index == veto) index + 1 else index
+            if (pages[other] !in analyses) side(other)
+            val partner = analyses[pages[other]] ?: return false
+            // Two opposite vetoes point at the same seam. Either weak profile
+            // disproves continuity even when the two originals were never co-resident.
+            if (partner.fact.sideHint != ReaderPageSideHint.UNKNOWN &&
+                partner.fact.sideHint != vetoing.fact.sideHint && !partner.hasMarginDetail
+            ) {
+                return false
+            }
+            return edge(pages[index], pages[index + 1])?.marginContinuity == true
+        }
+        val scan = ReaderCanonicalPairingScan(
+            pages,
+            ::dimension,
+            ::side,
+            settings.direction,
+            settings.forcedSinglePages,
+            settings.manualPairStarts,
+            settings.openingMode,
+            settings.automatic,
+            ::resolvedSide,
+            ::marginContinuity,
+        ) { a, b -> edge(a, b)?.score }
         data class State(val index: Int, val opening: Boolean, val reserved: Boolean)
         val memo = mutableMapOf<State, ReaderDualPageUnit?>()
         var steps = 0

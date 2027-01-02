@@ -39,7 +39,7 @@ class ReaderOriginalPageSamplingPlan internal constructor(
 data class ReaderOriginalPageSamples(val sideHint: ReaderPageSideHint, val edges: ReaderSpreadEdgeSamples?)
 
 object ReaderOriginalPageSampling {
-    const val ALGORITHM_VERSION = 2
+    const val ALGORITHM_VERSION = 3
 
     fun plan(
         rawWidth: Int,

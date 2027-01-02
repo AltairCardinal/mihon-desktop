@@ -4,7 +4,7 @@
 
 ## 2027-01-02 接缝评分与白边冲突
 
-[两期设计与验收边界](2027-01-02-seam-matching.md)区分接缝识别与最终组页。后续优化先按[素材维护与回放说明](../../../scripts/reader-seams/README.md)复测，再对照[首轮样本、误判和性能](../../evidence/reader-seams-2027-01-02/README.md)。白边优先级另行评审。
+[两期设计与验收边界](2027-01-02-seam-matching.md)区分接缝识别与最终组页。后续优化先按[素材维护与回放说明](../../../scripts/reader-seams/README.md)复测，再分别对照[第一期接缝评分](../../evidence/reader-seams-2027-01-02/README.md)和[第二期白边冲突、整组验证与平板对照](../../evidence/reader-margins-2027-01-02/README.md)。评分命中、原图认证、准备显示帧与用户实际看到像素分开记录。
 
 ## 全历史 R1～R10 处置
 

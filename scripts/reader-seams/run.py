@@ -34,21 +34,21 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def dex(args):
+def dex(args, types=TYPES, libraries=()):
     sdk = Path(os.environ["ANDROID_HOME"])
     subset = args.out / "reader.jar"
     out = args.out / "bench.zip"
     with zipfile.ZipFile(subset, "w") as jar, zipfile.ZipFile(args.jar) as domain:
         for name in domain.namelist():
             if name.endswith(".class") and name.startswith("mihon/domain/reader/") and \
-                    name.removeprefix("mihon/domain/reader/").startswith(TYPES):
+                    name.removeprefix("mihon/domain/reader/").startswith(types):
                 jar.writestr(name, domain.read(name))
-        for cls in (args.out / "classes").glob("SeamBench*.class"):
+        for cls in (args.out / "classes").glob("*Bench*.class"):
             jar.write(cls, cls.name)
     with (args.out / "d8.log").open("wb") as log:
         run("java", "-Xmx1024m", "-cp", sdk / "build-tools/37.0.0/lib/d8.jar",
             "com.android.tools.r8.D8", "--release", "--min-api", "31", "--lib",
-            sdk / "platforms/android-36/android.jar", "--output", out, subset, args.stdlib, stderr=log)
+            sdk / "platforms/android-36/android.jar", "--output", out, subset, args.stdlib, *libraries, stderr=log)
     if (args.out / "d8.log").stat().st_size:
         print("Review D8 output:", args.out / "d8.log", flush=True)
     return out

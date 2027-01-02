@@ -92,12 +92,7 @@ def performance(timings):
                    cpuNsPerOp=aggregate("cpuNs"), bytesPerOp=aggregate("bytes"))
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("out", type=Path)
-    parser.add_argument("runs", nargs="+", help="Ordered base=path or candidate=path entries")
-    parser.add_argument("--baseline-only", action="store_true", help="Archive a baseline without claiming a comparison")
-    args = parser.parse_args()
+def load_corpus():
     cases = read(DATA / "cases.tsv", "\t")
     inputs = read(DATA / "pages.tsv", "\t")
     sizes = {p["id"]: (int(p["width"]), int(p["height"])) for p in inputs}
@@ -119,6 +114,17 @@ def main():
     ids = [r["id"] for r in cases]
     if len(set(ids)) != len(ids) or any(r["label"] not in ("0", "1") for r in cases):
         raise ValueError("Duplicate id or unresolved label")
+    return cases, sizes, pages, splits
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out", type=Path)
+    parser.add_argument("runs", nargs="+", help="Ordered base=path or candidate=path entries")
+    parser.add_argument("--baseline-only", action="store_true", help="Archive a baseline without claiming a comparison")
+    args = parser.parse_args()
+    cases, sizes, pages, _ = load_corpus()
+    ids = [r["id"] for r in cases]
     manifests, timings, builds, scores = [], [], {}, {}
     common = None
     for index, entry in enumerate(args.runs):
@@ -174,7 +180,7 @@ def main():
                 raise ValueError("Invalid distance")
             row[build + "Version"] = data[i]["version"]
             row[build + "Score"] = score
-            if data[i]["version"] == "2":
+            if data[i]["version"] in ("2", "3"):
                 row[build + "Agreement"] = (
                     round((30 - float(score)) * 100, 6)
                     if score != "null" and row["rawRgbMean"] >= 30 else "NA"

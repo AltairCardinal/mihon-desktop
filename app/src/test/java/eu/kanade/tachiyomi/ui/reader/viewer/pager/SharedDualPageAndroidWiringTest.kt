@@ -432,7 +432,7 @@ class SharedDualPageAndroidWiringTest {
     private var replaceViewerDuringMatching = false
 
     @Test
-    fun `real key input turns whole loading groups and exact jump keeps its entered second source`() {
+    fun `real key input visits an undrawn partner then turns a drawn pair and keeps an exact jump`() {
         val chapter = chapter(9)
         val pages = requireNotNull(chapter.pages)
         viewer.config.usePageTransitions = false
@@ -445,6 +445,11 @@ class SharedDualPageAndroidWiringTest {
         fun next() = viewer.handleKeyEvent(
             android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_LEFT),
         )
+        // The promised but undrawn second page must be activated once before leaving this frame.
+        assertTrue(next())
+        assertEquals(2, owner.location!!.pageId.sourcePageIndex)
+        assertEquals(listOf(1, 2), owner.targetUnit!!.pageIds.map { it.sourcePageIndex })
+        assertEquals(setOf(owner.identity.pageIds[1]), requireNotNull(owner.frame(current)).drawnPageIds)
         assertTrue(next())
         assertEquals(3, owner.location!!.pageId.sourcePageIndex)
         assertEquals(
@@ -453,14 +458,20 @@ class SharedDualPageAndroidWiringTest {
                 it.index
             },
         )
+        for (index in 3..4) viewer.adapter.updatePageDimensions(pages[index], 100, 200)
+        val pair = requireNotNull(owner.captureViewport())
+        assertTrue(owner.reportDrawn(pair, owner.identity.pageIds.slice(3..4).toSet()))
         assertTrue(next())
         assertEquals(5, owner.location!!.pageId.sourcePageIndex)
+        assertTrue(owner.releaseViewport(pair))
         assertTrue(
             viewer.handleKeyEvent(
                 android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_RIGHT),
             ),
         )
         assertEquals(listOf(3, 4), owner.targetUnit!!.pageIds.map { it.sourcePageIndex })
+        viewer.moveToPage(pages[3])
+        assertEquals(3, owner.location!!.pageId.sourcePageIndex)
         viewer.moveToPage(pages[4])
         assertEquals(4, owner.location!!.pageId.sourcePageIndex)
         assertEquals(listOf(3, 4), owner.targetUnit!!.pageIds.map { it.sourcePageIndex })

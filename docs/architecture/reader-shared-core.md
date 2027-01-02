@@ -94,6 +94,8 @@ Android 双向双页复用现有 viewer、adapter、holder 和共享配对会话
 
 原始分析绑定内容身份、原编码几何、EXIF／旋转及算法版本，按共同原图坐标采样；Android／Desktop adapter提供受限解码和事实，不维护各自配对规则。裁边、显示缩略图、颜色转换后的普通位图或它们的到达顺序不能直接替代原始事实。换内容、取消或旧批迟到时按捕获身份和整批有效性拒收，不用旧画面回调证明新内容可用。
 
+2027-01-02 起，原图分析版本 3 在相邻标量分数之外保存每页的冲突侧笔画条件、每条边两个方向的连续性。完整计划使用同一份 `ReaderSpreadSamplesOwner`，只传距离无法改变原有页侧判定。有限认证读取相同的原图事实，缺失、失败和已算不匹配仍分别处理。自动匹配中，两侧互补可以提前确定。单侧或双侧否决仅在有分数且两组轮廓均有分散的同向笔画时允许复核，不能抢占互补白边、宽图、开篇或手动规则。评分与优先级、已绘保护及复测入口见[接缝和白边冲突设计](../research/reader-pairing/2027-01-02-seam-matching.md)。
+
 Android的真实ChapterLoader／PageLoader、ReaderPage、adapter与native holder，以及Desktop的image pipeline／session／model／native presentation均接入同一认证协议。Android已对下载JNI和Ready文件取证路径核验实际字节计量；Desktop普通Ready图片流水线已证实存在绕过可选读取permit的路径，计数器为零不代表没有I/O，32MiB实际Source读取预算的完整接线尚待补齐。每个有效位置保留16页／32MiB等既有限额，不通过后台制造导航、退款实际字节或自动续预算绕过限制。
 
 新有效导航会解除上一位置留下的RESOURCE瞬态页面／边失败，并保留Computed、标量结果与READ／UNSUPPORTED等其他失败；同一位置不会因此无限重试。运行期向量自然淘汰不应删除仍有效的标量事实。取消要等物理JNI／流工作退出再完成释放，不能以逻辑取消冒称原生资源已回收。

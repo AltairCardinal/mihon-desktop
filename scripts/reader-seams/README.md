@@ -34,3 +34,31 @@ python "$tool/capture.py" $cp 'local-data/reader-seams/v1' "$dir/recaptured"
 
 4. 每个对照都审查 scores.csv 里的新误报、丢失的旧命中、方向对称及低置信样本。脚本会逐项打印由正确变为错误的用例。rawRgbMean 是按实际方向读取不透明 RGB 后的未截断平均色差，仅供诊断。v2 的 Agreement 按文档的距离编码还原，只有结构命中才有值。是否命中和排序距离均取自生产实现。quality.csv 分原始组、作品、媒介、分区、扰动，空分母用 NA。不要只报混合准确率。
 5. 报告逐阶段中位数、尾部、CPU、分配、次数、运行环境及干扰。原始计时留在 timings.csv，构建和输入哈希留在 runs.json。输入、平台间得分、页侧、owner 或批次数不一致时停止比较。性能需在同一次评估内以相同参数复测旧版，跨机历史结果仅作参考。仅需归档无法配对的旧基线时可以用 `python "$tool/report.py" "$dir/baseline-only" "base=$dir/A1" --baseline-only`，不可将不同设备汇入一次对比。若修改页侧策略、解码或请求，需另做布局、I/O 和交互验收。
+
+## 多页布局、白边与平板原图回放
+
+[第二期实测](../../docs/evidence/reader-margins-2027-01-02/README.md)以 v2 为基线，v3 只改组页优先级。后续变更组页、原图认证或复用策略时，保留单条接缝回归，同时重放以下窗口。
+
+- [layouts.tsv](../../domain/src/commonTest/resources/reader/seams/v1/layouts.tsv) 一行一个 RTL 窗口。用 `id` 标识，`split` 沿用作品分区，`source` 区分自然页序和同图切分。按阅读顺序把 pages.tsv 中的 ID 填入 `pageIds`。第一项 W 是起始宽图边界，现场窗口对应 175，其他窗口用模拟宽图隔离前文。后续页为竖图。边号从 1 开始，编号 i 连接第 i 和 i+1 项。把必须同组和必须分开的边号分别写入 `mustJoin` 和 `mustSeparate`，用逗号分隔，空集写 `-`。边 1 必拆且不计分。每行 `reason` 写明目视依据、竞争关系与模拟部分。
+- 没有连续画面的普通页也可以同屏，不能直接把 cases.tsv 的负例当成必拆。未标边记 NA，只查变更。以 `-ordinary` 结尾的窗口保存普通相邻页，以 `-alternating` 结尾的窗口检验白边相向的原书页侧，均纳入普通开销。首个竖页即发生冲突的受控切分用含 `veto` 的 ID，加上 `al-incident` 单独计时。中途冲突由全入口审计覆盖。新增类别时同步更新两个驱动的分组规则、例数断言和报告。
+- 对每个竖页做一次从该处打开的审计。完整计划、有原图的局部认证、从空分析逐次补齐后获取的物理帧必须一致。页侧、接缝分数、布局判断分开审查。记录冷启动补齐的唯一页数、认证依赖、缓存命中和扫描步数。新增真实失败时先保留案发页及邻接竞争页，补标签和回归测试，确认旧版本的失败。保持同源分区，另留未见过的作品做泛化验证。
+
+沿用上节的冻结 jar、`$tool`、`$dir`、`$stdlib` 和设备参数。另设 `$aar` 为项目实际使用的 image-decoder AAR 的路径。即使只跑 JVM，本驱动编译仍需要 AAR 和 Android SDK 36。只做离线窗口回放时设 `$native = @()`。核对设备和授权原件后，平板原图模式可设 `$native = @('--originals', 'local-data/reader-seams/v1')`，要求 al-176.jpg 到 al-178.jpg 与登记哈希一致。每次使用新目录，勿把同名旧输出混入结果。
+
+```powershell
+foreach ($order in 'ABBA','BAAB') {
+    $warm = if ($order -eq 'ABBA') { 8 } else { 32 }
+    $runs = @()
+    for ($i = 0; $i -lt $order.Length; $i++) {
+        $build = if ($order[$i] -eq 'A') { 'base' } else { 'candidate' }
+        $out = "$dir/$order-$i"
+        python "$tool/layout.py" "$dir/$build.jar" $stdlib $aar $out --warmup $warm --processes 2 --rounds 21 @device @native
+        if ($LASTEXITCODE) { throw "回放失败 $out" }
+        $runs += "$build=$out"
+    }
+    python "$tool/layout_report.py" "$dir/summary-$order" @runs
+    if ($LASTEXITCODE) { throw "对照失败 $order" }
+}
+```
+
+布局报告要求同一组内驱动、输入、设备、参数相同，各版本在 JVM、ART 和各次重复中的结果一致。白边优先级对照还要求页侧和原始分数不变。若有意修改评分或取样，先用第一节的独立评分工具核对变更，再按新版本记录预期差异，勿直接取消一致性检查。原图模式只核验该卷已知尾页，其他窗口使用稀疏观测。它测到已认证帧，无法推算触摸至屏幕显示延迟。清理失败时按真机指南核实本轮唯一临时目录和进程后收尾。

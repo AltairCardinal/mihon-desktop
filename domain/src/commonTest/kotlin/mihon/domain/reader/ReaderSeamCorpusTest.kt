@@ -34,7 +34,7 @@ class ReaderSeamCorpusTest {
     }
 
     @Test
-    fun `recover title strokes and scanned action while preserving the white margin veto`() {
+    fun `title strokes keep their original sides and correct the certified frame even after sample eviction`() {
         val chapter = ReaderChapterId(17)
         val pages = List(5) { ReaderPageId(chapter, it) }
         val identity = ReaderDualPageIdentity(7, 1, pages.map { ReaderDualPageContentIdentity(it, "s$it") })
@@ -55,14 +55,240 @@ class ReaderSeamCorpusTest {
         assertNull(owner.distance(pages[2], pages[3], ReaderDirection.LTR, facts))
         assertEquals(ReaderPageSideHint.LEFT, first.fact.sideHint)
         assertEquals(ReaderPageSideHint.RIGHT, second.fact.sideHint)
-        val units = SharedDualPageRules.canonicalPlan(pages, facts, rtl, automatic = true) { a, b ->
-            owner.distance(a, b, rtl, facts)
+        val settings = ReaderPairingSettings(rtl, true)
+        fun unit(index: Int, options: ReaderPairingSettings = settings): ReaderDualPageUnit {
+            val proof = ReaderPairingCertifier.certify(identity, facts, owner, options, pages[index])
+            return (proof as ReaderPairingCertification.Certified).segment.unit
         }
-        assertEquals(listOf(pages[2]), units[2].pageIds)
-        assertEquals(ReaderDualPageSingleReason.MATCH_BOUNDARY, units[2].singleReason)
-        assertEquals(ReaderPortraitSingleSlot.LEFT, units[2].slots.single().position)
-        assertEquals(listOf(pages[3], pages[4]), units[3].pageIds)
+        assertEquals(pages.slice(2..3), unit(2).pageIds)
+        assertEquals(unit(2), unit(3))
+        assertEquals(ReaderDualPageSingleReason.CHAPTER_TAIL, unit(4).singleReason)
+        assertEquals(listOf(pages[2]), unit(2, settings.copy(forcedSinglePages = setOf(pages[2]))).pageIds)
+        assertEquals(pages.slice(3..4), unit(3, settings.copy(manualPairStarts = setOf(3))).pageIds)
         owner.close()
+    }
+
+    private val wide = ReaderPageFact.dimensions(1600, 1200)
+
+    private fun sessionFor(
+        names: List<String>,
+        direction: ReaderDirection,
+        start: Int,
+        order: List<Int> = names.indices.toList(),
+    ): SharedDualPageSession {
+        val chapter = ReaderChapterId(27)
+        val ids = names.indices.map { ReaderPageId(chapter, it) }
+        val identity = ReaderDualPageIdentity(1, 1, ids.map { ReaderDualPageContentIdentity(it, "s$it") })
+        val session = SharedDualPageSession(identity, direction, ids[start])
+        session.configure(direction, true)
+        for (index in order) {
+            val page = names[index].takeUnless { it == "W" }?.let(observations::getValue)
+            val fact = page?.fact ?: wide
+            val samples = ReaderOriginalPageSamples(fact.sideHint, page?.edges)
+            val request = requireNotNull(session.requestOriginalAnalysis(ids[index]))
+            assertTrue(session.acceptOriginalAnalysis(request, fact, samples))
+        }
+        return session
+    }
+
+    @Test
+    fun `physical slots and canonical layout agree on both entries and navigation directions`() {
+        for (rtl in listOf(true, false)) {
+            val direction = if (rtl) ReaderDirection.RTL else ReaderDirection.LTR
+            val pair = listOf("al-176-full-clean", "al-177-full-clean")
+            val names = listOf("W") + (if (rtl) pair else pair.reversed()) + "al-178-full-clean"
+            for (start in 1..2) {
+                val session = sessionFor(names, direction, start, listOf(start, 3, 0, 3 - start))
+                try {
+                    val ids = session.identity.pageIds
+                    val expected = ids.slice(1..2)
+                    assertEquals(expected, session.canonicalTargetUnit!!.pageIds)
+                    val ticket = requireNotNull(session.captureCertifiedViewport(ids[start]))
+                    val frame = requireNotNull(session.frame(ticket))
+                    assertEquals(expected, frame.unit.pageIds)
+                    assertNull(frame.blankPaperSlot)
+                    val right = frame.unit.slots.single { it.position == ReaderPortraitSingleSlot.RIGHT }
+                    assertEquals("al-176-full-clean", names[right.pageId.sourcePageIndex])
+                    expected.forEach { assertTrue(session.preparePage(ticket, it)) }
+                    assertTrue(session.reportDrawn(ticket, expected.toSet()))
+                    assertTrue(session.navigate(true))
+                    assertTrue(session.releaseViewport(ticket))
+                    assertEquals(listOf(ids[3]), session.targetUnit!!.pageIds)
+                    val tail = requireNotNull(session.captureViewport())
+                    assertTrue(session.reportDrawn(tail, setOf(ids[3])))
+                    assertTrue(session.navigate(false))
+                    assertTrue(session.releaseViewport(tail))
+                    assertEquals(expected, session.targetUnit!!.pageIds)
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `cold volume tail can retry a missing original without crossing the preceding spread`() {
+        val names = List(174) { "unobserved" } +
+            listOf("W", "al-176-full-clean", "al-177-full-clean", "al-178-full-clean")
+        val session = sessionFor(names, ReaderDirection.RTL, 175, listOf(175, 177))
+        val ids = session.identity.pageIds
+        try {
+            val partner = observations.getValue(names[176])
+            val headers = mapOf(
+                173 to ReaderPageFact.dimensions(1180, 1600),
+                174 to ReaderPageFact.dimensions(1500, 1282),
+                176 to partner.fact.copy(sideHint = ReaderPageSideHint.UNKNOWN),
+            )
+            for ((index, fact) in headers) assertTrue(session.acceptFact(session.requestFact(ids[index]), fact))
+            val missing = session.certifyPairing() as ReaderPairingCertification.NeedFacts
+            assertTrue(missing.facts.any { it.pageId == ids[176] || it.secondPageId == ids[176] })
+            val request = requireNotNull(session.requestOriginalAnalysis(ids[176]))
+            assertTrue(session.failOriginalAnalysis(request, ReaderAnalysisFailure.CANCELLED))
+            assertTrue(session.certifyPairing() is ReaderPairingCertification.RetryableBlocked)
+            assertTrue(session.retryFacts())
+            val samples = ReaderOriginalPageSamples(partner.fact.sideHint, partner.edges)
+            assertTrue(!session.acceptOriginalAnalysis(request, partner.fact, samples))
+            val retry = requireNotNull(session.requestOriginalAnalysis(ids[176]))
+            assertTrue(session.acceptOriginalAnalysis(retry, partner.fact, samples))
+            for (index in 175..177) {
+                val result = session.certifyPairing(ids[index]) as ReaderPairingCertification.Certified
+                val expected = if (index == 177) listOf(ids[177]) else ids.slice(175..176)
+                assertEquals(expected, result.segment.unit.pageIds)
+                assertTrue(result.segment.dependentPageIds.all { it.sourcePageIndex >= 173 })
+            }
+            assertEquals(ReaderPageAnalysisEvidence.NotAnalyzed, session.originalAnalysis(ids[173]))
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `a weak second veto needs no edge re-read after the first original was evicted`() {
+        val pages = List(6) { ReaderPageId(ReaderChapterId(52), it) }
+        val identity = ReaderDualPageIdentity(1, 1, pages.map { ReaderDualPageContentIdentity(it, "s$it") })
+        val owner = ReaderSpreadSamplesOwner(identity, sampleCapacity = 2)
+        val detail = observations.getValue("al-176-full-clean")
+        val plan = requireNotNull(ReaderOriginalPageSampling.plan(512, 768))
+        val weak = plan.samples(List(plan.left.size) { -1 }, List(plan.right.size) { 0xff808080.toInt() })
+        assertEquals(ReaderPageSideHint.RIGHT, weak.sideHint)
+        val flat = ReaderPageFact.dimensions(512, 768).copy(sideHint = weak.sideHint)
+        val headers = pages.associateWith { wide }.toMutableMap()
+        val settings = ReaderPairingSettings(ReaderDirection.RTL, true)
+        try {
+            for (index in listOf(1, 4, 5, 2)) {
+                val fact = if (index == 1) detail.fact else flat
+                val edges = if (index == 1) detail.edges else weak.edges
+                headers[pages[index]] = fact.copy(sideHint = ReaderPageSideHint.UNKNOWN)
+                assertTrue(owner.acceptOriginal(owner.request(pages[index]), fact, edges))
+            }
+            assertEquals(
+                ReaderEdgeAnalysisEvidence.NotAnalyzed,
+                owner.edgeAnalysis(pages[1], pages[2], settings.direction),
+            )
+            repeat(2) {
+                val result = ReaderPairingCertifier.certify(identity, headers, owner, settings, pages[1])
+                assertTrue(result is ReaderPairingCertification.Certified, result.toString())
+                assertEquals(listOf(pages[1]), (result as ReaderPairingCertification.Certified).segment.unit.pageIds)
+                assertTrue(owner.failOriginal(owner.request(pages[2]), ReaderAnalysisFailure.RESOURCE))
+            }
+        } finally {
+            owner.close()
+        }
+    }
+
+    @Test
+    fun `two complementary white margins beat a conflicting seam without reading the next original`() {
+        val names = listOf("W", "on-002-full-clean", "al-176-full-clean", "al-177-full-clean", "on-003-full-clean")
+        val session = sessionFor(names, ReaderDirection.RTL, 1, listOf(0, 1, 2))
+        try {
+            val ids = session.identity.pageIds
+            for (i in 3..4) {
+                val header = observations.getValue(names[i]).fact.copy(sideHint = ReaderPageSideHint.UNKNOWN)
+                assertTrue(session.acceptFact(session.requestFact(ids[i]), header))
+            }
+            val proof = session.certifyPairing(ids[1])
+            assertTrue(proof is ReaderPairingCertification.Certified, proof.toString())
+            assertEquals(ids.slice(1..2), (proof as ReaderPairingCertification.Certified).segment.unit.pageIds)
+            assertEquals(ReaderPageAnalysisEvidence.NotAnalyzed, session.originalAnalysis(ids[3]))
+        } finally {
+            session.close()
+        }
+        val withoutFirst = names.filterNot { it.startsWith("on-002") }
+        val withUncertainFirst = listOf("W", "al-178-full-clean") + names.drop(2)
+        for (window in listOf(names, withoutFirst, withUncertainFirst)) {
+            val complete = sessionFor(window, ReaderDirection.RTL, 1)
+            try {
+                val ids = complete.identity.pageIds
+                assertEquals(ids.takeLast(2), complete.canonicalUnits.last().pageIds)
+                if (window.size == 5) assertEquals(ids.slice(1..2), complete.canonicalUnits[1].pageIds)
+                for (id in ids) {
+                    val proof = complete.certifyPairing(id) as ReaderPairingCertification.Certified
+                    assertEquals(complete.canonicalUnits.single { id in it.pageIds }, proof.segment.unit)
+                }
+            } finally {
+                complete.close()
+            }
+        }
+    }
+
+    @Test
+    fun `identical single column score cannot reverse sides when neighbouring strokes disagree`() {
+        val names = listOf("W", "a", "b")
+        val session = sessionFor(names, ReaderDirection.RTL, 1, listOf(0))
+        val ids = session.identity.pageIds
+        val plan = requireNotNull(ReaderOriginalPageSampling.plan(512, 768))
+        val white = List(plan.left.size) { -1 }
+        val ink = List(plan.left.size) { index ->
+            val v = 20 + ((index + 7) * (index + 23) * 31 % 180)
+            (255 shl 24) or (v * 0x010101)
+        }
+        val opposite = ink.mapIndexed { i, color -> if (i < 144) color xor 0xffffff else color }
+        val first = plan.samples(ink, white)
+        val second = plan.samples(white, opposite)
+        assertEquals(ReaderPageSideHint.LEFT, first.sideHint)
+        assertEquals(ReaderPageSideHint.RIGHT, second.sideHint)
+        assertEquals(0.0, SharedSpreadMatching.score(first.edges!!, second.edges!!, ReaderDirection.RTL))
+        try {
+            for ((i, sample) in listOf(first, second).withIndex()) {
+                val request = requireNotNull(session.requestOriginalAnalysis(ids[i + 1]))
+                assertTrue(session.acceptOriginalAnalysis(request, ReaderPageFact.dimensions(512, 768), sample))
+            }
+            val proof = session.certifyPairing(ids[1]) as ReaderPairingCertification.Certified
+            assertEquals(listOf(ids[1]), proof.segment.unit.pageIds)
+            assertEquals(proof.segment.unit, session.canonicalUnits[1])
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `labelled layouts preserve ordinary margins and recover natural and controlled spreads`() {
+        val failures = mutableListOf<String>()
+        val layouts = rows("layouts")
+        assertEquals(20, layouts.map { it[0] }.toSet().size)
+        for (row in layouts) {
+            val names = row[3].split(',')
+            val session = sessionFor(names, ReaderDirection.RTL, 1)
+            try {
+                val units = session.canonicalUnits
+                val ids = session.identity.pageIds
+                assertEquals(ids, units.flatMap { it.pageIds })
+                val joined = units.filter { it.slots.size == 2 }.map { it.anchor.sourcePageIndex + 1 }.toSet()
+                for (column in 4..5) {
+                    for (edge in row[column].split(',').filter { it != "-" }.map(String::toInt)) {
+                        assertTrue(edge in 1 until ids.size)
+                        if ((edge in joined) != (column == 4)) failures += "${row[0]} edge $edge"
+                    }
+                }
+                for (id in ids.reversed()) {
+                    val proof = session.certifyPairing(id) as ReaderPairingCertification.Certified
+                    assertEquals(units.single { id in it.pageIds }, proof.segment.unit, row[0])
+                }
+            } finally {
+                session.close()
+            }
+        }
+        assertTrue(failures.isEmpty(), failures.toString())
     }
 
     @Test

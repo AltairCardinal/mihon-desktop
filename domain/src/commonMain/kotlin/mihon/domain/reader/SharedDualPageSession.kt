@@ -126,7 +126,7 @@ class SharedDualPageSession(
     private val presentation = ReaderDualPagePresentationOwner(
         { this.identity },
         facts,
-        { first, second -> spreadSamples.distance(first, second, this.direction, facts) },
+        { spreadSamples },
         direction,
         { currentPresentationSelection(it) },
         { location?.pageId },

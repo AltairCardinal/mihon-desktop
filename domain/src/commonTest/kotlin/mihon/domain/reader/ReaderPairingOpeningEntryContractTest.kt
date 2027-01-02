@@ -40,6 +40,7 @@ class ReaderPairingOpeningEntryContractTest {
                     ReaderChapterOpeningMode.AUTO,
                     true,
                     { facts[pages[it]]?.sideHint },
+                    { _, _ -> false },
                 ) { _, _ -> null }
                 val entry = scan.step(ReaderPairingScanCursor(0, true))
                 assertEquals(listOf(pages[0]), entry.unit!!.pageIds)

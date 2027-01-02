@@ -16,6 +16,7 @@ internal class ReaderCanonicalPairingScan(
     private val openingMode: ReaderChapterOpeningMode,
     private val automatic: Boolean,
     private val resolvedSideHint: (Int) -> ReaderPageSideHint?,
+    private val marginContinuity: (start: Int, veto: Int) -> Boolean,
     private val distance: (ReaderPageId, ReaderPageId) -> Double?,
 ) {
     private val leading = if (direction == ReaderDirection.RTL) ReaderPageSideHint.RIGHT else ReaderPageSideHint.LEFT
@@ -64,9 +65,12 @@ internal class ReaderCanonicalPairingScan(
         }
         if (manual(i)) return true
         if (manual(i - 1) || manual(i + 1)) return false
-        // A resolved veto needs no analysis of the other side. Manual and geometry rules above
-        // still take priority; null here is missing evidence, never a computed UNKNOWN hint.
-        if (automatic && (resolvedSideHint(i) == trailing || resolvedSideHint(i + 1) == leading)) return false
+        // Only an original, independently corroborated seam can challenge a side veto.
+        // Keep the opening exception and all hard/manual boundaries stronger than that evidence.
+        if (automatic) {
+            if (resolvedSideHint(i) == trailing) return canReverseMargin(i, i)
+            if (resolvedSideHint(i + 1) == leading) return canReverseMargin(i, i + 1)
+        }
         if (i == 0 &&
             (
                 openingMode != ReaderChapterOpeningMode.AUTO || !known(0) || !known(1) || side(1) != trailing ||
@@ -78,15 +82,35 @@ internal class ReaderCanonicalPairingScan(
         return side(i) != trailing && side(i + 1) != leading
     }
 
-    private fun strength(i: Int): Int = when {
-        !allowed(i) -> -1
-        manual(i) -> 3
-        side(i) == leading || side(i + 1) == trailing -> 2
-        else -> 0
+    private fun canReverseMargin(i: Int, veto: Int): Boolean {
+        if (i == 0 || !marginContinuity(i, veto)) return false
+        // Check before a preceding orphan can reserve this seam. A reservation
+        // bypasses laterWins on the next step and would otherwise split an intact pair.
+        val next = i + 2
+        if (next > pages.lastIndex || side(i + 1) != leading || pages[next] in forced ||
+            wide(next) || manual(next)
+        ) {
+            return true
+        }
+        return side(next) != trailing
+    }
+
+    private fun strength(i: Int): Int {
+        if (!allowed(i)) return -1
+        if (manual(i)) return 4
+        val first = side(i)
+        val second = side(i + 1)
+        if (first == leading && second == trailing) return 3
+        // A corroborated exception competes at single-hint priority. A better
+        // neighbouring seam still wins the same distance comparison and reservation.
+        return if (first != ReaderPageSideHint.UNKNOWN || second != ReaderPageSideHint.UNKNOWN) 2 else 0
     }
 
     private fun laterWins(i: Int): Boolean {
         val near = strength(i)
+        // An overlapping manual pair would already have vetoed this edge. The middle
+        // page cannot support two complementary pairs, so the third original is unnecessary.
+        if (near >= 3) return false
         val later = strength(i + 1)
         if (later != near) return later > near
         if (!automatic || later < 0 || i + 2 > pages.lastIndex) return false

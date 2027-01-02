@@ -12,6 +12,37 @@ internal class ReaderSeamProfile private constructor(
     private val bright: Boolean,
     private val dark: Boolean,
 ) {
+    // A necessary condition on just the vetoing page. Weak margins can still stop a
+    // partial scan without requiring any original analysis of the adjacent page.
+    fun hasMarginDetail(): Boolean = transitions(null, 0, ROWS) && transitions(null, ROWS, SPINE)
+
+    // Independent of distance ranking. A shifted correlation or a matching frame line
+    // alone cannot reverse a page side. Both grids must show aligned, distributed strokes.
+    fun continuesAcrossMargin(other: ReaderSeamProfile): Boolean =
+        transitions(other, 0, ROWS) && transitions(other, ROWS, SPINE)
+
+    private fun transitions(other: ReaderSeamProfile?, start: Int, size: Int): Boolean {
+        var aligned = 0
+        var opposed = 0
+        var quarters = 0
+        for (offset in 0 until size - 1) {
+            val i = start + offset
+            val first = values[i + 1] - values[i]
+            if (abs(first) < MARGIN_CHANGE) continue
+            if (other != null) {
+                val second = other.values[i + 1] - other.values[i]
+                if (abs(second) < MARGIN_CHANGE) continue
+                if ((first < 0) != (second < 0)) {
+                    opposed++
+                    continue
+                }
+            }
+            aligned++
+            quarters = quarters or (1 shl (offset * 4 / (size - 1)))
+        }
+        return aligned >= 8 && quarters.countOneBits() >= 3 && aligned >= 3 * opposed
+    }
+
     fun agreement(other: ReaderSeamProfile, first: List<Int>, second: List<Int>): Double? {
         if ((bright && other.bright) || (dark && other.dark)) return null
         // The two grids have slightly different pitches. Require both to agree on a single
@@ -90,6 +121,7 @@ internal class ReaderSeamProfile private constructor(
         private const val MAX_TINT = 40
         private const val MIN_DEVIATION = 14
         private const val MIN_CORRELATION = .40
+        private const val MARGIN_CHANGE = 32
 
         fun from(pixels: List<Int>): ReaderSeamProfile? {
             if (pixels.size != 3 * ROWS + SPINE) return null

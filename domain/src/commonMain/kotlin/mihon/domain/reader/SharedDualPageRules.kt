@@ -123,7 +123,8 @@ object SharedDualPageRules {
         manualPairStarts: Set<Int> = emptySet(),
         openingMode: ReaderChapterOpeningMode = ReaderChapterOpeningMode.AUTO,
         automatic: Boolean = false,
-        distance: (ReaderPageId, ReaderPageId) -> Double? = { _, _ -> null },
+        originals: ReaderSpreadSamplesOwner? = null,
+        distance: (ReaderPageId, ReaderPageId) -> Double? = { a, b -> originals?.distance(a, b, direction, facts) },
     ): List<ReaderDualPageUnit> {
         require(direction != ReaderDirection.VERTICAL)
         require(pages.distinct().size == pages.size)
@@ -134,6 +135,10 @@ object SharedDualPageRules {
             { index -> facts[pages[index]]?.sideHint ?: ReaderPageSideHint.UNKNOWN },
             direction, forcedSinglePages, manualPairStarts, openingMode, automatic,
             { index -> facts[pages[index]]?.sideHint },
+            { index, _ ->
+                val edge = originals?.edgeAnalysis(pages[index], pages[index + 1], direction)
+                (edge as? ReaderEdgeAnalysisEvidence.Computed)?.marginContinuity == true
+            },
             distance,
         )
         return buildList {

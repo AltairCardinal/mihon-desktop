@@ -26,7 +26,13 @@ class ReaderSpreadSamplesOwner(
     private val requests = mutableMapOf<ReaderPageId, ReaderSpreadSampleRequest>()
     private val samples = linkedMapOf<ReaderPageId, ReaderSpreadEdgeSamples>()
     private val originalSamples = mutableSetOf<ReaderPageId>()
-    private data class Scores(val rtl: Double?, val ltr: Double?, val original: Boolean)
+    private data class Scores(
+        val rtl: Double?,
+        val ltr: Double?,
+        val original: Boolean,
+        val rtlContinuity: Boolean,
+        val ltrContinuity: Boolean,
+    )
     private val scores = mutableMapOf<Pair<ReaderPageId, ReaderPageId>, Scores>()
     private val analyses = mutableMapOf<ReaderPageId, ReaderPageAnalysisEvidence>()
     private val sampleFailures = mutableMapOf<ReaderPageId, ReaderAnalysisFailure>()
@@ -71,13 +77,8 @@ class ReaderSpreadSamplesOwner(
         return ReaderEdgeAnalysisEvidence.Computed(
             a.content,
             b.content,
-            if (direction ==
-                ReaderDirection.RTL
-            ) {
-                score.rtl
-            } else {
-                score.ltr
-            },
+            if (direction == ReaderDirection.RTL) score.rtl else score.ltr,
+            marginContinuity = if (direction == ReaderDirection.RTL) score.rtlContinuity else score.ltrContinuity,
         )
     }
 
@@ -108,8 +109,17 @@ class ReaderSpreadSamplesOwner(
         value: ReaderSpreadEdgeSamples?,
     ): Boolean {
         if (!canAcceptOriginal(request, fact, value)) return false
-        if (value != null && !acceptSamples(request, value, includeOpening = true)) return false
-        analyses[request.content.pageId] = ReaderPageAnalysisEvidence.Computed(request.content, fact)
+        if (value != null && !acceptSamples(request, value, fact.sideHint)) return false
+        val marginProfile = when (fact.sideHint) {
+            ReaderPageSideHint.LEFT -> value?.leftProfile
+            ReaderPageSideHint.RIGHT -> value?.rightProfile
+            ReaderPageSideHint.UNKNOWN -> null
+        }
+        analyses[request.content.pageId] = ReaderPageAnalysisEvidence.Computed(
+            request.content,
+            fact,
+            hasMarginDetail = marginProfile?.hasMarginDetail() == true,
+        )
         sampleFailures.remove(request.content.pageId)
         return true
     }
@@ -139,30 +149,44 @@ class ReaderSpreadSamplesOwner(
 
     fun accept(request: ReaderSpreadSampleRequest, value: ReaderSpreadEdgeSamples): Boolean {
         if (pageAnalysis(request.content.pageId) is ReaderPageAnalysisEvidence.Computed) return false
-        return acceptSamples(request, value, includeOpening = false)
+        return acceptSamples(request, value, originalSide = null)
     }
 
     private fun acceptSamples(
         request: ReaderSpreadSampleRequest,
         value: ReaderSpreadEdgeSamples,
-        includeOpening: Boolean,
+        originalSide: ReaderPageSideHint?,
     ): Boolean {
         if (!owns(request)) return false
         val pageId = request.content.pageId
         samples.remove(pageId)
         samples[pageId] = value.copy(left = value.left.toList(), right = value.right.toList())
-        if (includeOpening) originalSamples += pageId else originalSamples -= pageId
+        if (originalSide != null) originalSamples += pageId else originalSamples -= pageId
+        fun hint(id: ReaderPageId) = if (id == pageId) {
+            originalSide
+        } else {
+            (analyses[id] as? ReaderPageAnalysisEvidence.Computed)?.fact?.sideHint
+        }
         val ordered = identity.pageIds
         val index = ordinalByPage.getValue(pageId)
         for (firstIndex in listOf(index - 1, index)) {
-            if (firstIndex < (if (includeOpening) 0 else 1) || firstIndex + 1 >= ordered.size) continue
+            if (firstIndex < (if (originalSide != null) 0 else 1) || firstIndex + 1 >= ordered.size) continue
             val pair = ordered[firstIndex] to ordered[firstIndex + 1]
             val first = samples[pair.first] ?: continue
             val second = samples[pair.second] ?: continue
+            val rtl = SharedSpreadMatching.score(first, second, ReaderDirection.RTL)
+            val ltr = SharedSpreadMatching.score(first, second, ReaderDirection.LTR)
+            val original = pair.first in originalSamples && pair.second in originalSamples
             scores[pair] = Scores(
-                SharedSpreadMatching.score(first, second, ReaderDirection.RTL),
-                SharedSpreadMatching.score(first, second, ReaderDirection.LTR),
-                pair.first in originalSamples && pair.second in originalSamples,
+                rtl,
+                ltr,
+                original,
+                original && rtl != null && first.leftProfile != null && second.rightProfile != null &&
+                    (hint(pair.first) == ReaderPageSideHint.LEFT || hint(pair.second) == ReaderPageSideHint.RIGHT) &&
+                    first.leftProfile.continuesAcrossMargin(second.rightProfile),
+                original && ltr != null && first.rightProfile != null && second.leftProfile != null &&
+                    (hint(pair.first) == ReaderPageSideHint.RIGHT || hint(pair.second) == ReaderPageSideHint.LEFT) &&
+                    first.rightProfile.continuesAcrossMargin(second.leftProfile),
             )
         }
         while (samples.size > sampleCapacity) {
