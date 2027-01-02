@@ -716,6 +716,7 @@ class DesktopReaderMaterializePortsIntegrationTest {
             val first = "https://cdn-msp3.jmdanjonproxy.vip/media/photos/1234567/00027.webp?t=1799012345"
             val next = first.replace("cdn-msp3.jmdanjonproxy.vip", "cdn-msp.jmapiproxy3.cc")
             val numbered = next.replace("cdn-msp.", "cdn-msp3.")
+            val provider = first.replace("cdn-msp3.jmdanjonproxy.vip", "tencent.jmdanjonproxy.xyz")
             suspend fun read(url: String, refresh: Boolean = false): ByteArray? {
                 val store = DesktopReaderEncodedPageStore(directory)
                 store.beginSessionFast(emptySet())
@@ -736,6 +737,7 @@ class DesktopReaderMaterializePortsIntegrationTest {
             }
             assertArrayEquals(firstBytes, read(first))
             assertArrayEquals(firstBytes, read(numbered))
+            assertArrayEquals(firstBytes, read(provider))
             assertArrayEquals(firstBytes, read(next))
             assertArrayEquals(refreshed, read(next, refresh = true))
             assertArrayEquals(refreshed, read(first))
@@ -767,6 +769,8 @@ class DesktopReaderMaterializePortsIntegrationTest {
             ).findEncodedPage(ReaderPageFetchRequest(pageId, 1L, "", url))
         assertEquals(legacy, lookup(next))
         assertEquals(legacy, lookup(next.replace("cdn-msp.", "cdn-msp4.")))
+        assertEquals(legacy, lookup(next.replace("cdn-msp.", "tencent.")))
+        assertNull(lookup(next.replace("cdn-msp.", "tencent.").replace("xyz", "xyz.example")))
         assertNull(lookup(next.replace("cdn-msp.", "cdn-msp4.extra.")))
         assertNull(lookup(next.replace("cdn-msp.", "cdn-msp-test.")))
         assertNull(lookup(next.replace("cdn-msp.", "other.")))
