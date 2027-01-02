@@ -5,6 +5,10 @@ description: A traceable history of public feature documentation, separate from 
 
 # Changelog
 
+## January 3, 2027 — Android spread matching and tap navigation
+
+The user accepted Android `0.19.4-aex.172` (190) on January 3. The reader now keeps more spreads together when tones differ or margins conflict. With **Double tap to zoom** off, single and double pages turn on finger lift in page-turn zones. Webtoon and menu gestures are unchanged.
+
 ## January 3, 2027 — Windows online reader
 
 The user accepted visible-page priority, single-page retry after 8 seconds and cache reuse across recognized Jinman Tiantang mirrors in Windows preview `0.11.24.12.b701da6` on January 3. Loading time still depends on the source and your connection.

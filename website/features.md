@@ -95,7 +95,9 @@ Read adjacent pages side by side, display landscape pages, and adjust pairing ma
 
 **Android reading direction:** Reader settings → Reading mode offers **Double page (right to left)** and **Double page (left to right)**. In Simplified Chinese these appear as **双页式（从右到左）** and **双页式（从左到右）**. Page placement and navigation follow the selected direction. Older clients that do not recognize the new left-to-right two-page setting fall back to single-page left-to-right when reading its saved work setting.
 
-**Android reading settings:** Auto Spread Matching is available for horizontal Auto and Double page modes. Saved choices persist when reopening the reader. The settings acceptance does not establish that the matching algorithm recognizes every layout.
+**Android spread matching** works in horizontal Auto and Double page modes. Turn on **Auto Spread Matching** to let the reader compare margins, lines and shading across the seam. It can keep a spread together even when the two halves differ in tone or the margins suggest a different pairing. The setting persists when you reopen the reader. You can still adjust severely cropped or misaligned scans by hand.
+
+**Android tap navigation** turns the page on finger lift when you switch off **Double tap to zoom** under **Reader settings → General** in paged mode. Each quick tap in a page-turn zone counts separately. Single and double pages share this setting. Webtoon mode has its own switch. Pinch zoom and the menu zone’s tap confirmation still work as before.
 
 **Desktop assistance:** image-edge information from adjacent pages helps identify spreads. This is an aid to pairing, not a guarantee that every scan or layout can be recognized. Manual adjustment remains part of the reading workflow.
 
